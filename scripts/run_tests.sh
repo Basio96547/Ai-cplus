@@ -9,9 +9,9 @@ OUT="${TMPDIR:-/tmp}/aicplus-build"
 mkdir -p "$OUT"
 LIB="core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
 compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp \
-nn/llama.cpp nn/lora_io.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp"
+nn/llama.cpp nn/lora_io.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp runtime/thermal.cpp"
 echo "compiler: $CXX"
-for t in test_ops test_graph test_io; do
+for t in test_ops test_graph test_io test_thermal; do
   echo "== building $t"
   $CXX -std=c++20 -O2 -I. $LIB tests/$t.cpp -o "$OUT/$t"
   echo "== running $t"

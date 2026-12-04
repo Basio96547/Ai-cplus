@@ -23,6 +23,7 @@ add_library(aicplus_core STATIC
   compiler/autodiff.cpp
   compiler/memory_planner.cpp
   runtime/executor.cpp
+  runtime/thermal.cpp
   train/optimizer.cpp
   nn/llama.cpp
   nn/lora_io.cpp
@@ -43,6 +44,9 @@ if(AICPLUS_BUILD_TESTS)
   add_executable(test_io tests/test_io.cpp)
   target_link_libraries(test_io PRIVATE aicplus_core)
   add_test(NAME io COMMAND test_io)
+  add_executable(test_thermal tests/test_thermal.cpp)
+  target_link_libraries(test_thermal PRIVATE aicplus_core)
+  add_test(NAME thermal COMMAND test_thermal)
   add_executable(test_llama tests/test_llama.cpp)
   target_link_libraries(test_llama PRIVATE aicplus_adreno)
   add_test(NAME llama COMMAND test_llama)

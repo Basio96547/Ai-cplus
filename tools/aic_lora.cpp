@@ -5,6 +5,8 @@
 //                     [--lr X] [--batch B] [--seq S] [--seed N]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
+//                     [--thermal auto|off] [--temp-soft C] [--temp-hard C] [--min-duty F]   (thermal pacing, default auto)
+//   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
 //
@@ -16,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 
@@ -25,6 +28,8 @@
 #include "io/tokenizer.h"
 #include "nn/llama.h"
 #include "nn/lora_io.h"
+#include "runtime/thermal.h"
+#include <thread>
 
 using namespace aic;
 namespace fs = std::filesystem;
@@ -201,10 +206,19 @@ int cmd_train(const Args& a, cl::Device& dev) {
   const float before = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
   std::printf("%s loss before training: %.4f\n", hold ? "held-out" : "text", before);
 
+  ThermalConfig tc;
+  tc.enabled = a.str("thermal", "auto") != "off";
+  tc.soft_hot = a.num("temp-soft", tc.soft_hot); tc.hard_hot = a.num("temp-hard", tc.hard_hot);
+  tc.min_duty = a.num("min-duty", tc.min_duty);
+  ThermalGovernor gov = ThermalGovernor::for_system(tc);
+  if (!tc.enabled) std::printf("thermal governor: off\n");
+  else if (gov.sensor_count() > 0) std::printf("thermal governor: on, %d sensors readable (GPU/CPU soft %.0fC hard %.0fC, min duty %.0f%%)\n", gov.sensor_count(), tc.soft_hot, tc.hard_hot, 100 * tc.min_duty);
+  else std::printf("thermal governor: on, no readable sensors -> pacing from step-time feedback only\n");
+
   const int B = cfg.batch, S = cfg.seq;
   Tensor ids({B * S}), labels({B * S});
   size_t cursor = 0;
-  double acc = 0; int cnt = 0;
+  double acc = 0, acc_compute = 0, acc_duty = 0, last_temp = std::numeric_limits<double>::quiet_NaN(); int cnt = 0;
   t0 = std::chrono::steady_clock::now();
   auto tlog = t0;
   for (int step = 0; step < steps; ++step) {
@@ -214,14 +228,25 @@ int cmd_train(const Args& a, cl::Device& dev) {
     fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
     r.gpu->set_input(r.model.ids, ids);
     r.gpu->set_input(r.model.labels, labels);
+    const auto step_t0 = std::chrono::steady_clock::now();
     const float loss = r.gpu->train_step();
+    const double step_ms = 1000 * seconds_since(step_t0);
+    if (tc.enabled) {
+      const double sleep_ms = gov.after_step(step_ms, seconds_since(t0));
+      if (sleep_ms > 1.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(sleep_ms));
+      acc_duty += gov.duty();
+      if (!std::isnan(gov.hottest())) last_temp = gov.hottest();
+    }
+    acc_compute += step_ms;
     if (!std::isfinite(loss)) throw std::runtime_error("loss became non-finite at step " + std::to_string(step) + ": lower --lr");
     acc += loss; ++cnt;
     if ((step + 1) % log_every == 0 || step + 1 == steps) {
       const double dt = seconds_since(tlog);
-      std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step  %.0f tok/s\n", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, cnt * B * S / dt);
+      std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step (compute %.0f)  %.0f tok/s", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, acc_compute / cnt, cnt * B * S / dt);
+      if (tc.enabled) { std::printf("  duty %.0f%%", 100 * acc_duty / cnt); if (!std::isnan(last_temp)) std::printf("  hottest %.0fC", last_temp); }
+      std::printf("\n");
       std::fflush(stdout);
-      acc = 0; cnt = 0; tlog = std::chrono::steady_clock::now();
+      acc = 0; acc_compute = 0; acc_duty = 0; cnt = 0; tlog = std::chrono::steady_clock::now();
     }
   }
   const float after = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
@@ -350,6 +375,14 @@ int cmd_profile(const Args& a, cl::Device& dev) {
   return 0;
 }
 
+int cmd_thermal() {
+  const auto sensors = discover_thermal_sensors();
+  if (sensors.empty()) { std::printf("no readable temperature sensors (the OS hides them from this process); the governor will use step-time feedback only\n"); return 0; }
+  std::printf("%zu readable sensors:\n", sensors.size());
+  for (const auto& s : sensors) { double c = 0; read_thermal_sensor(s, &c); std::printf("  %-28s %-6s %5.1f C\n", s.name.c_str(), s.skin ? "skin" : "hot", c); }
+  return 0;
+}
+
 int cmd_make_tiny(const Args& a) {
   const std::string out = a.str("out", "tiny_model");
   fs::create_directories(out);
@@ -390,6 +423,7 @@ int main(int argc, char** argv) {
   try {
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
+    if (a.mode == "thermal") return cmd_thermal();
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
     if (a.mode != "generate" && a.mode != "profile" && !a.has("text")) throw std::runtime_error("--text FILE is required");

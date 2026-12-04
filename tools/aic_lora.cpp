@@ -2,7 +2,7 @@
 // entirely on the OpenCL device (Adreno on Snapdragon phones).
 //
 //   aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A]
-//                     [--lr X] [--batch B] [--seq S] [--seed N]
+//                     [--lr X] [--batch B] [--seq S] [--seed N] [--accum N] [--clip G]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T] [--cache on|off]
 //                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
@@ -232,9 +232,12 @@ int cmd_train(const Args& a, cl::Device& dev) {
   else std::printf("thermal governor: on, no readable sensors -> pacing from step-time feedback only\n");
 
   const int B = cfg.batch, S = cfg.seq;
+  const int accum = std::max(1, static_cast<int>(a.num("accum", 1)));  // micro-batches per optimizer step
+  const double clip = a.num("clip", 0.0);                              // max global gradient norm (0 = off)
+  if (accum > 1 || clip > 0) std::printf("effective batch %d x %d = %d sequences per step%s\n", B, accum, B * accum, clip > 0 ? ", gradient clipping on" : "");
   Tensor ids({B * S}), labels({B * S});
   size_t cursor = 0;
-  double acc = 0, acc_compute = 0, acc_duty = 0; int cnt = 0;
+  double acc = 0, acc_compute = 0, acc_duty = 0, acc_gnorm = 0; int cnt = 0, gcnt = 0, clipped = 0;
   double cpu_mark = cpu_seconds();
   t0 = std::chrono::steady_clock::now();
   auto tlog = t0;
@@ -242,11 +245,31 @@ int cmd_train(const Args& a, cl::Device& dev) {
     const float f = step < warm ? static_cast<float>(step + 1) / static_cast<float>(warm)
                                 : 0.1f + 0.45f * (1.0f + std::cos(3.14159265f * static_cast<float>(step - warm) / static_cast<float>(std::max(1, steps - warm))));
     r.gpu->set_lr(base_lr * f);
-    fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
-    r.gpu->set_input(r.model.ids, ids);
-    r.gpu->set_input(r.model.labels, labels);
     const auto step_t0 = std::chrono::steady_clock::now();
-    const float loss = r.gpu->train_step();
+    float loss = 0;
+    if (accum == 1 && clip <= 0) {
+      fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
+      r.gpu->set_input(r.model.ids, ids);
+      r.gpu->set_input(r.model.labels, labels);
+      loss = r.gpu->train_step();
+    } else {  // accumulate `accum` micro-batches into one optimizer step, optionally clipping the global gradient norm
+      for (int mb = 0; mb < accum; ++mb) {
+        fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
+        r.gpu->set_input(r.model.ids, ids);
+        r.gpu->set_input(r.model.labels, labels);
+        r.gpu->run();
+        r.gpu->accumulate_grads(1.0f / static_cast<float>(accum));
+        loss += r.gpu->loss() / static_cast<float>(accum);
+      }
+      float scale = 1.0f;
+      if (clip > 0) {
+        const double gn = r.gpu->grad_norm();
+        if (!std::isfinite(gn)) throw std::runtime_error("gradient norm became non-finite at step " + std::to_string(step) + ": lower --lr");
+        acc_gnorm += gn; ++gcnt;
+        if (gn > clip) { scale = static_cast<float>(clip / gn); ++clipped; }
+      }
+      r.gpu->apply_update(scale);
+    }
     const double step_ms = 1000 * seconds_since(step_t0);
     if (tc.enabled) {
       const double sleep_ms = gov.after_step(step_ms, seconds_since(t0));
@@ -258,7 +281,8 @@ int cmd_train(const Args& a, cl::Device& dev) {
     acc += loss; ++cnt;
     if ((step + 1) % log_every == 0 || step + 1 == steps) {
       const double dt = seconds_since(tlog);
-      std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step (compute %.0f)  %.0f tok/s", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, acc_compute / cnt, cnt * B * S / dt);
+      std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step (compute %.0f)  %.0f tok/s", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, acc_compute / cnt, cnt * B * S * accum / dt);
+      if (gcnt) std::printf("  gnorm %.2f (clipped %d/%d)", acc_gnorm / gcnt, clipped, gcnt);
       if (tc.enabled) {
         std::printf("  duty %.0f%%", 100 * acc_duty / cnt);
         const char* nm[3] = {"gpu", "cpu", "skin"};
@@ -268,7 +292,7 @@ int cmd_train(const Args& a, cl::Device& dev) {
       std::printf("  host cpu %.0f%%\n", 100 * (cpu_now - cpu_mark) / dt);
       cpu_mark = cpu_now;
       std::fflush(stdout);
-      acc = 0; acc_compute = 0; acc_duty = 0; cnt = 0; tlog = std::chrono::steady_clock::now();
+      acc = 0; acc_compute = 0; acc_duty = 0; acc_gnorm = 0; cnt = 0; gcnt = 0; clipped = 0; tlog = std::chrono::steady_clock::now();
     }
   }
   const float after = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
@@ -473,7 +497,7 @@ int cmd_make_tiny(const Args& a) {
 void usage() {
   std::fprintf(stderr,
                "usage:\n"
-               "  aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A] [--lr X] [--batch B] [--seq S]\n"
+               "  aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A] [--lr X] [--batch B] [--seq S] [--accum N] [--clip G]\n"
                "  aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]\n"
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora make-tiny --out DIR\n");

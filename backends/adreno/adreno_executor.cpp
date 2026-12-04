@@ -129,6 +129,8 @@ AdrenoExecutor::~AdrenoExecutor() {
   for (size_t i = 0; i < buf_.size(); ++i) dev_.release(buf_[i]);  // sub-buffers before their parent
   for (cl_mem m : state1_) dev_.release(m);
   for (cl_mem m : state2_) dev_.release(m);
+  for (cl_mem m : gacc_) dev_.release(m);
+  if (gnorm_) dev_.release(gnorm_);
   for (auto& t : tslot_) if (t.buf) dev_.release(t.buf);
   for (cl_mem m : bt_) if (m) dev_.release(m);
   for (cl_mem m : hw_) if (m) dev_.release(m);
@@ -436,23 +438,66 @@ void AdrenoExecutor::use_adamw(GpuAdamW cfg) {
   }
 }
 
-float AdrenoExecutor::train_step() {
-  if (opt_ == Opt::None) throw std::logic_error("gpu: no optimizer selected");
-  run();
+void AdrenoExecutor::optimizer_update(const std::vector<cl_mem>& grads) {
   ++step_;
   for (size_t i = 0; i < prog_.param_grads.size(); ++i) {
-    const int pn = prog_.param_grads[i].first, gn = prog_.param_grads[i].second;
+    const int pn = prog_.param_grads[i].first;
     const int n = static_cast<int>(numel_of(prog_.graph.node(pn).shape));
     const std::vector<size_t> glob{up(static_cast<size_t>(n), 64)};
     if (opt_ == Opt::SGD) {
-      dev_.launch("sgd_update", {n, buf_[pn], buf_[gn], state1_[i], sgd_.lr, sgd_.momentum, sgd_.weight_decay}, glob, {64});
+      dev_.launch("sgd_update", {n, buf_[pn], grads[i], state1_[i], sgd_.lr, sgd_.momentum, sgd_.weight_decay}, glob, {64});
     } else {
       const float bc1 = 1.0f - std::pow(adamw_.beta1, static_cast<float>(step_));
       const float bc2 = 1.0f - std::pow(adamw_.beta2, static_cast<float>(step_));
-      dev_.launch("adamw_update", {n, buf_[pn], buf_[gn], state1_[i], state2_[i], adamw_.lr, adamw_.beta1, adamw_.beta2, adamw_.eps, adamw_.weight_decay, bc1, bc2}, glob, {64});
+      dev_.launch("adamw_update", {n, buf_[pn], grads[i], state1_[i], state2_[i], adamw_.lr, adamw_.beta1, adamw_.beta2, adamw_.eps, adamw_.weight_decay, bc1, bc2}, glob, {64});
     }
   }
+}
+
+float AdrenoExecutor::train_step() {
+  if (opt_ == Opt::None) throw std::logic_error("gpu: no optimizer selected");
+  run();
+  std::vector<cl_mem> grads;
+  for (auto& pg : prog_.param_grads) grads.push_back(buf_[pg.second]);
+  optimizer_update(grads);
   return loss();
+}
+
+void AdrenoExecutor::accumulate_grads(float weight) {
+  if (gacc_.empty()) {
+    for (auto& pg : prog_.param_grads) gacc_.push_back(dev_.alloc(bytes(pg.first)));
+    gnorm_ = dev_.alloc(sizeof(float) * std::max<size_t>(1, prog_.param_grads.size()));
+  }
+  for (size_t i = 0; i < prog_.param_grads.size(); ++i) {
+    const int n = static_cast<int>(numel_of(prog_.graph.node(prog_.param_grads[i].first).shape));
+    dev_.launch("grad_acc", {n, weight, gacc_fresh_ ? 1 : 0, buf_[prog_.param_grads[i].second], gacc_[i]}, {up(static_cast<size_t>(n), 64)}, {64});
+  }
+  gacc_fresh_ = false;
+}
+
+double AdrenoExecutor::grad_norm() {
+  if (gacc_fresh_) throw std::logic_error("gpu: grad_norm before accumulate_grads");
+  for (size_t i = 0; i < gacc_.size(); ++i) {
+    const int n = static_cast<int>(numel_of(prog_.graph.node(prog_.param_grads[i].first).shape));
+    dev_.launch("sumsq_k", {n, gacc_[i], gnorm_, static_cast<int>(i)}, {256}, {256});
+  }
+  std::vector<float> part(gacc_.size());
+  dev_.read(gnorm_, part.data(), part.size() * sizeof(float));
+  double s = 0;
+  for (float v : part) s += static_cast<double>(v);
+  return std::sqrt(s);
+}
+
+void AdrenoExecutor::apply_update(float scale) {
+  if (opt_ == Opt::None) throw std::logic_error("gpu: no optimizer selected");
+  if (gacc_fresh_) throw std::logic_error("gpu: apply_update before accumulate_grads");
+  if (scale != 1.0f)
+    for (size_t i = 0; i < gacc_.size(); ++i) {
+      const int n = static_cast<int>(numel_of(prog_.graph.node(prog_.param_grads[i].first).shape));
+      dev_.launch("scale_k", {n, gacc_[i], scale, gacc_[i]}, {up(static_cast<size_t>(n), 64)}, {64});
+    }
+  optimizer_update(gacc_);
+  gacc_fresh_ = true;
 }
 
 }  // namespace aic

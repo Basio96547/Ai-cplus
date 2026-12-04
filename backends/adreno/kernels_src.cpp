@@ -302,6 +302,18 @@ __kernel void rope(const int R, const int T, const int nh, const int D, const in
   y[base + i] = x1 * c - x2 * s;
   y[base + i + half_] = x2 * c + x1 * s;
 }
+// ---- gradient accumulation / clipping ----
+__kernel void grad_acc(const int n, const float w, const int first, __global const float* g, __global float* acc) {
+  const int i = get_global_id(0); if (i >= n) return;
+  acc[i] = (first ? 0.0f : acc[i]) + w * g[i];
+}
+__kernel void sumsq_k(const int n, __global const float* x, __global float* out, const int slot) {  // one 256-lane group
+  const int l = get_local_id(0);
+  float s = 0.0f; for (int i = l; i < n; i += 256) s += x[i] * x[i];
+  __local float red[256]; red[l] = s; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  if (l == 0) out[slot] = red[0];
+}
 // ---- KV-cache decoding (one token per run) ----
 __kernel void rope_pos(const int R, const int nh, const int D, const float theta, __global const float* pos,
                        __global const float* x, __global float* y) {

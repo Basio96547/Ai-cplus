@@ -236,6 +236,60 @@ static void test_lora_training_gpu(cl::Device& dev) {
   check(last < 0.5f * first && last < 1.0f, msg);
 }
 
+// Gradient accumulation over two micro-batches == one batch of both; grad_norm() == host norm; apply_update(scale) scales the step.
+static void test_grad_accumulation(cl::Device& dev) {
+  nn::LlamaConfig c4; c4.lora_rank = 4; c4.lora_alpha = 16; c4.layers = 2; c4.batch = 4; c4.seq = 8;
+  nn::LlamaConfig c2 = c4; c2.batch = 2;
+  nn::LlamaModel m4 = nn::build_llama(c4), m2 = nn::build_llama(c2);
+  const int64_t al = AdrenoExecutor::program_alignment_floats(dev);
+  AdrenoExecutor full(compile(m4.g, m4.loss, {}, al), dev), micro(compile(m2.g, m2.loss, {}, al), dev);
+  auto init_by_name = [&](AdrenoExecutor& ex, nn::LlamaModel& m) {  // same values in both graphs: seeded by parameter name
+    for (auto& [name, id] : m.params) {
+      Tensor t = Tensor::randn(m.g.node(id).shape, std::hash<std::string>{}(name) % 100003 + 1, 0.3f);
+      for (size_t i = 0; i < t.numel(); ++i) t[i] = half_to_float(float_to_half(t[i]));
+      if (name.find("layernorm") != std::string::npos || name.find("model.norm") != std::string::npos)
+        for (size_t i = 0; i < t.numel(); ++i) t[i] = 1.0f + 0.2f * t[i];
+      ex.set_param(id, t);
+    }
+  };
+  init_by_name(full, m4); init_by_name(micro, m2);
+  full.use_sgd({0.1f, 0.0f, 0.0f}); micro.use_sgd({0.1f, 0.0f, 0.0f});
+  const int rows = c4.batch * c4.seq, half = rows / 2;
+  Tensor ids({rows}), labels({rows});
+  for (int i = 0; i < rows; ++i) { ids[i] = static_cast<float>((i * 7 + 2) % c4.vocab); labels[i] = static_cast<float>((i * 3 + 5) % c4.vocab); }
+  full.set_input(m4.ids, ids); full.set_input(m4.labels, labels);
+  full.run();
+  double host_norm2 = 0;
+  std::vector<Tensor> before, expect;
+  for (auto& [pn, gn] : full.program().param_grads) {
+    Tensor g = full.read(gn), p0 = full.get_param(pn), e = p0;
+    for (size_t i = 0; i < g.numel(); ++i) { host_norm2 += static_cast<double>(g[i]) * g[i]; e[i] = p0[i] - 0.1f * g[i]; }
+    expect.push_back(e);
+  }
+  for (int part = 0; part < 2; ++part) {
+    Tensor i2({half}), l2({half});
+    for (int i = 0; i < half; ++i) { i2[i] = ids[part * half + i]; l2[i] = labels[part * half + i]; }
+    micro.set_input(m2.ids, i2); micro.set_input(m2.labels, l2);
+    micro.run(); micro.accumulate_grads(0.5f);
+  }
+  const double gn = micro.grad_norm();
+  char msg[140];
+  std::snprintf(msg, sizeof msg, "grad_norm of 2 accumulated micro-batches == host norm of the full batch: %.5f vs %.5f", gn, std::sqrt(host_norm2));
+  check(std::fabs(gn - std::sqrt(host_norm2)) < 2e-3 * std::max(1.0, gn), msg);
+  micro.apply_update(1.0f);
+  double worst = 0; size_t k = 0;
+  for (auto& [pn, g2] : micro.program().param_grads) {
+    // parameters are matched by name between the two graphs
+    const std::string& nm = m2.g.node(pn).name;
+    Tensor got = micro.get_param(pn), want = expect[0];
+    size_t idx = 0; for (auto& [pn4, g4] : full.program().param_grads) { if (m4.g.node(pn4).name == nm) { want = expect[idx]; break; } ++idx; }
+    for (size_t i = 0; i < got.numel(); ++i) worst = std::max<double>(worst, std::fabs(got[i] - want[i]));
+    ++k;
+  }
+  std::snprintf(msg, sizeof msg, "accumulated step == full-batch step (%zu tensors, max abs diff %.1e)", k, worst);
+  check(worst < 2e-5, msg);
+}
+
 // Logits computed for a single chosen row must equal that row of the full logits (CPU and GPU).
 static void test_last_row_logits(cl::Device* dev) {
   nn::LlamaConfig c; c.layers = 2; c.batch = 2; c.seq = 8; c.lora_rank = 0;
@@ -324,6 +378,7 @@ int main() {
     test_decode_matches_full(&*dev, "head_dim=128 LoRA, 70 steps", dg, 70);
     nn::LlamaConfig dn = b; dn.lora_rank = 0;
     test_decode_matches_full(&*dev, "full weights", dn, 9);
+    test_grad_accumulation(*dev);
     test_last_row_logits(&*dev);
     test_lora_training_gpu(*dev);
   }

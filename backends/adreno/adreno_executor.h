@@ -54,13 +54,20 @@ class AdrenoExecutor {
   const Pacing& pacing() const { return pacing_; }
   void set_lr(float lr) { sgd_.lr = lr; adamw_.lr = lr; }  // for schedules / warmup
   float train_step();               // run + optimizer update + loss read
+  // Gradient accumulation and clipping. After each run(): accumulate_grads(w) adds w * (that run's gradients) to
+  // private buffers (the first call after an update overwrites them). grad_norm() is the L2 norm of the
+  // accumulated gradients (syncs); apply_update(scale) multiplies them by `scale` (e.g. clip / norm) and steps the optimizer.
+  void accumulate_grads(float weight);
+  double grad_norm();
+  void apply_update(float scale = 1.0f);
   const Program& program() const { return prog_; }
 
  private:
   void launch_matmul(const Node& n, int id);
   // 2-D GEMM launch, cut into row slices when pacing is on and the kernel would run longer than the slice budget.
   void launch_gemm2d(const char* kernel, std::initializer_list<cl::Arg> args, size_t gx, size_t gy, std::vector<size_t> local, double flops);
-  void maybe_yield();               // pacing: after enough queued work, wait for it and pause
+  void maybe_yield();
+  void optimizer_update(const std::vector<cl::cl_mem>& grads);  // one optimizer step from the given gradient buffers (one per param_grads entry)               // pacing: after enough queued work, wait for it and pause
   cl::cl_mem transposed_a(int node, int M, int K);  // [K][M] copy of a [M][K] activation, cached within one run()
   size_t bytes(int node) const;
   Program prog_;
@@ -80,6 +87,9 @@ class AdrenoExecutor {
   TSlot tslot_[3];
   uint64_t tclock_ = 0;
   size_t tcap_floats_ = 0;
+  std::vector<cl::cl_mem> gacc_;         // accumulated gradients (lazily allocated)
+  cl::cl_mem gnorm_ = nullptr;           // per-parameter sum of squares
+  bool gacc_fresh_ = true;
   bool profile_ = false;
   Pacing pacing_;
   bool pace_on_ = false;

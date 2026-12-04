@@ -26,12 +26,17 @@ struct LlamaConfig {
   // `decode_ctx` positions per layer. Inputs: ids[1], pos[1] (position of this token) and the cache Inputs
   // (LlamaModel::kcache/vcache). batch and seq are ignored. Logits are [1, vocab].
   int decode_ctx = 0;
+  // Sequence classification: instead of the language-model head, pool the final hidden states of each sequence
+  // (selection matrix input `pool` [batch, batch*seq]: one-hot at the last token, or 1/len over the tokens) and apply a
+  // trainable linear head `score.weight` [num_classes, hidden]. Labels are [batch] class ids.
+  int num_classes = 0;
   int head_dim() const { return hidden / heads; }
 };
 
 struct LlamaModel {
   Graph g;
   std::vector<int> kcache, vcache;      // decode graphs: per-layer cache inputs [decode_ctx, kv_heads*head_dim]
+  int pool = -1, score = -1;            // classification graphs: pooling-matrix input, head parameter
   int ids = -1, labels = -1, logits = -1, loss = -1, pos = -1;
   std::map<std::string, int> params;    // all parameters by name (base + adapters)
   std::vector<int> lora_params;         // adapter parameter nodes, in creation order

@@ -38,6 +38,7 @@ struct Builder {
 }  // namespace
 
 LlamaModel build_llama(const LlamaConfig& c) {
+  if (c.num_classes > 0 && (c.decode_ctx > 0 || c.last_row_logits)) throw std::invalid_argument("llama: num_classes excludes decode_ctx / last_row_logits");
   if (c.decode_ctx > 1024) throw std::invalid_argument("llama: decode_ctx must be <= 1024");
   if (c.hidden % c.heads || c.heads % c.kv_heads || c.head_dim() % 2) throw std::invalid_argument("llama: bad head configuration");
   LlamaModel m;
@@ -48,7 +49,10 @@ LlamaModel build_llama(const LlamaConfig& c) {
 
   m.ids = g.input({R}, "ids");
   if (decode) m.pos = g.input({1}, "pos");
-  else {
+  else if (c.num_classes > 0) {
+    m.labels = g.input({c.batch}, "labels");
+    m.pool = g.input({c.batch, R}, "pool");
+  } else {
     m.labels = g.input({c.last_row_logits ? c.batch : R}, "labels");
     if (c.last_row_logits) m.pos = g.input({c.batch}, "pos");
   }
@@ -83,6 +87,12 @@ LlamaModel build_llama(const LlamaConfig& c) {
     h = g.add(h, b.linear(mid, p + "mlp.down_proj", c.inter, c.hidden, c.lora_mlp));
   }
   h = b.norm(h, "model.norm");
+  if (c.num_classes > 0) {
+    m.score = b.param("score.weight", {c.num_classes, c.hidden}, true);
+    m.logits = g.matmul(g.matmul(m.pool, h), m.score, false, true);  // pooled [batch, hidden] -> class scores
+    m.loss = g.softmax_ce(m.logits, m.labels);
+    return m;
+  }
   if (c.last_row_logits && !decode) h = g.embedding(h, m.pos);  // gather the rows that are actually needed
   m.logits = g.matmul(h, embed, false, true);  // tied output head: logits = h E^T
   m.loss = decode ? m.logits : g.softmax_ce(m.logits, m.labels);

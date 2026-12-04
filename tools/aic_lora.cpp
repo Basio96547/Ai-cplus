@@ -3,12 +3,14 @@
 //
 //   aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A]
 //                     [--lr X] [--batch B] [--seq S] [--seed N] [--accum N] [--clip G] [--power any|plugged]
+//                     classification: --data FILE (lines: label<TAB>text) instead of --text, [--pool last|mean]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T] [--cache on|off]
 //                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
 //   (all GPU modes)   [--gpu-share F] [--slice-ms MS]   graphics-friendly pacing: keep the GPU F busy (default 0.75, 1 = full speed;
 //                     profile defaults to 1), work in ~MS bursts (default 6) so the display / other apps never starve;
 //                     env AIC_GPU_PRIORITY=normal skips the low-priority context hint
+//   aic_lora predict  --model DIR --adapter DIR (--text TEXT | --file FILE)   (classify with a model trained by train --data)
 //   aic_lora power                                                         (battery / charger state)
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
@@ -95,7 +97,7 @@ void load_base(Runner& r, const std::string& dir) {
   if (!fs::exists(path)) throw std::runtime_error(path + " not found (sharded checkpoints are not supported yet)");
   io::SafetensorsFile st(path);
   for (auto& [name, id] : r.model.params) {
-    if (name.find(".lora_") != std::string::npos) continue;
+    if (name.find(".lora_") != std::string::npos || name == "score.weight") continue;
     if (!st.has(name)) throw std::runtime_error("checkpoint is missing " + name);
     Tensor t = st.load(name);
     if (t.shape() != r.model.g.node(id).shape) throw std::runtime_error("shape mismatch for " + name);
@@ -110,7 +112,7 @@ Runner make_runner(cl::Device& dev, const std::string& dir, nn::LlamaConfig cfg,
   r.cfg = cfg;
   r.model = nn::build_llama(cfg);
   std::vector<int> keep;
-  if (!with_backward) keep.push_back(r.model.logits);
+  if (!with_backward || cfg.num_classes > 0) keep.push_back(r.model.logits);
   r.gpu = std::make_unique<AdrenoExecutor>(
       compile(r.model.g, r.model.loss, keep, AdrenoExecutor::program_alignment_floats(dev), with_backward), dev);
   r.gpu->set_pacing(g_pacing);
@@ -187,6 +189,77 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// ---- text classification (--data FILE with "label<TAB>text" lines) ----
+struct ClsData {
+  std::vector<std::vector<int>> x;   // token ids per example (truncated to seq, never empty)
+  std::vector<int> y;                // class index
+  std::vector<std::string> names;    // class names, sorted
+};
+
+ClsData load_cls_data(const io::Tokenizer& tok, const std::string& file, int seq) {
+  std::ifstream f(file);
+  if (!f) throw std::runtime_error("cannot open " + file);
+  std::vector<std::pair<std::string, std::string>> rows;
+  std::string line;
+  while (std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t tab = line.find('\t');
+    if (tab == std::string::npos || tab == 0) continue;
+    rows.emplace_back(line.substr(0, tab), line.substr(tab + 1));
+  }
+  ClsData d;
+  std::map<std::string, int> ids;
+  for (const auto& r : rows) ids.emplace(r.first, 0);
+  for (auto& kv : ids) { kv.second = static_cast<int>(d.names.size()); d.names.push_back(kv.first); }
+  for (const auto& r : rows) {
+    std::vector<int> t = tok.encode(r.second);
+    if (t.empty()) t.push_back(tok.eos_id());
+    if (static_cast<int>(t.size()) > seq) t.resize(static_cast<size_t>(seq));
+    d.x.push_back(std::move(t));
+    d.y.push_back(ids[r.first]);
+  }
+  return d;
+}
+
+// Fills one batch: sequences right-padded with eos (causal attention keeps real tokens unaffected) and the pooling
+// matrix selecting the last real token (or averaging all real tokens).
+void fill_cls_batch(const ClsData& d, const std::vector<size_t>& idx, size_t first, int B, int S, bool mean_pool, int eos,
+                    Tensor& ids, Tensor& labels, Tensor& pool) {
+  pool = Tensor({B, B * S}, 0.0f);
+  for (int b = 0; b < B; ++b) {
+    const size_t e = idx[(first + static_cast<size_t>(b)) % idx.size()];
+    const auto& t = d.x[e];
+    for (int i = 0; i < S; ++i) ids[static_cast<size_t>(b * S + i)] = static_cast<float>(i < static_cast<int>(t.size()) ? t[static_cast<size_t>(i)] : eos);
+    labels[static_cast<size_t>(b)] = static_cast<float>(d.y[e]);
+    const int len = static_cast<int>(t.size());
+    if (mean_pool) for (int i = 0; i < len; ++i) pool[static_cast<size_t>(b * B * S + b * S + i)] = 1.0f / static_cast<float>(len);
+    else pool[static_cast<size_t>(b * B * S + b * S + len - 1)] = 1.0f;
+  }
+}
+
+// Loss and accuracy over the examples idx[lo, hi).
+std::pair<double, double> cls_eval(Runner& r, const ClsData& d, const std::vector<size_t>& idx, size_t lo, size_t hi, bool mean_pool, int eos) {
+  const int B = r.cfg.batch, S = r.cfg.seq, C = r.cfg.num_classes;
+  Tensor ids({B * S}), labels({B}), pool;
+  double loss = 0; size_t correct = 0, n = 0;
+  std::vector<size_t> sub(idx.begin() + static_cast<std::ptrdiff_t>(lo), idx.begin() + static_cast<std::ptrdiff_t>(hi));
+  for (size_t i = 0; i < sub.size(); i += static_cast<size_t>(B)) {
+    fill_cls_batch(d, sub, i, B, S, mean_pool, eos, ids, labels, pool);
+    r.gpu->set_input(r.model.ids, ids); r.gpu->set_input(r.model.labels, labels); r.gpu->set_input(r.model.pool, pool);
+    r.gpu->run();
+    const Tensor lg = r.gpu->read(r.model.logits);
+    for (int b = 0; b < B && i + static_cast<size_t>(b) < sub.size(); ++b) {
+      int best = 0; double mx = lg[static_cast<size_t>(b * C)], z = 0;
+      for (int k = 1; k < C; ++k) if (lg[static_cast<size_t>(b * C + k)] > lg[static_cast<size_t>(b * C + best)]) best = k;
+      mx = lg[static_cast<size_t>(b * C + best)];
+      for (int k = 0; k < C; ++k) z += std::exp(lg[static_cast<size_t>(b * C + k)] - mx);
+      loss += std::log(z) - (lg[static_cast<size_t>(b * C + static_cast<int>(labels[static_cast<size_t>(b)]))] - mx);
+      correct += best == static_cast<int>(labels[static_cast<size_t>(b)]); ++n;
+    }
+  }
+  return {loss / static_cast<double>(n), static_cast<double>(correct) / static_cast<double>(n)};
+}
+
 int cmd_train(const Args& a, cl::Device& dev) {
   const std::string dir = a.str("model");
   nn::LlamaConfig cfg = read_config(dir);
@@ -197,17 +270,41 @@ int cmd_train(const Args& a, cl::Device& dev) {
   if (a.has("adapter")) read_adapter_config(a.str("adapter"), cfg);
   g_rng ^= static_cast<uint64_t>(a.num("seed", 1)) * 0x9E3779B97F4A7C15ull;
   io::Tokenizer tok = io::Tokenizer::from_dir(dir);
-  std::vector<int> toks = tokenize_file(tok, a.str("text"));
-  const size_t need = static_cast<size_t>(cfg.seq) + 2;
-  if (toks.size() < need) throw std::runtime_error("text is too short: " + std::to_string(toks.size()) + " tokens, need at least " + std::to_string(need));
-  for (int t : toks) if (t >= cfg.vocab) throw std::runtime_error("tokenizer produced an id outside the model vocabulary");
-  const size_t hold = toks.size() / 10 > need ? toks.size() / 10 : 0;  // last 10% held out when there is enough text
-  const size_t train_hi = toks.size() - hold;
-  std::printf("tokens: %zu (train %zu, held-out %zu)  batch %d x seq %d  LoRA r=%d alpha=%g\n", toks.size(), train_hi, hold, cfg.batch, cfg.seq, cfg.lora_rank, cfg.lora_alpha);
+  const bool cls = a.has("data");  // text classification instead of language modelling
+  const bool mean_pool = a.str("pool", "last") == "mean";
+  ClsData cd; std::vector<size_t> order; size_t cls_hold = 0, cls_train = 0;
+  std::vector<int> toks; size_t hold = 0, train_hi = 0, need = 0;
+  if (cls) {
+    cd = load_cls_data(tok, a.str("data"), cfg.seq);
+    if (cd.names.size() < 2) throw std::runtime_error("--data needs at least two different labels (lines: label<TAB>text)");
+    if (cd.x.size() < 8) throw std::runtime_error("--data needs at least 8 examples");
+    cfg.num_classes = static_cast<int>(cd.names.size());
+    order.resize(cd.x.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    for (size_t i = order.size() - 1; i > 0; --i) std::swap(order[i], order[next_rand() % (i + 1)]);
+    cls_hold = order.size() >= 20 ? order.size() / 10 : 0;
+    cls_train = order.size() - cls_hold;
+    std::printf("examples: %zu (train %zu, held-out %zu), %d classes:", order.size(), cls_train, cls_hold, cfg.num_classes);
+    for (const auto& n : cd.names) std::printf(" %s", n.c_str());
+    std::printf("\nbatch %d x seq %d  LoRA r=%d alpha=%g  pooling: %s\n", cfg.batch, cfg.seq, cfg.lora_rank, cfg.lora_alpha, mean_pool ? "mean" : "last token");
+  } else {
+    toks = tokenize_file(tok, a.str("text"));
+    need = static_cast<size_t>(cfg.seq) + 2;
+    if (toks.size() < need) throw std::runtime_error("text is too short: " + std::to_string(toks.size()) + " tokens, need at least " + std::to_string(need));
+    for (int t : toks) if (t >= cfg.vocab) throw std::runtime_error("tokenizer produced an id outside the model vocabulary");
+    hold = toks.size() / 10 > need ? toks.size() / 10 : 0;  // last 10% held out when there is enough text
+    train_hi = toks.size() - hold;
+    std::printf("tokens: %zu (train %zu, held-out %zu)  batch %d x seq %d  LoRA r=%d alpha=%g\n", toks.size(), train_hi, hold, cfg.batch, cfg.seq, cfg.lora_rank, cfg.lora_alpha);
+  }
 
   auto t0 = std::chrono::steady_clock::now();
   Runner r = make_runner(dev, dir, cfg, true);
   if (a.has("adapter")) apply_adapter(r, a.str("adapter")); else init_lora(r);
+  if (cls) {  // the classification head starts small and random (or comes from a previous run)
+    const std::string hp = a.str("adapter") + "/classifier.safetensors";
+    if (a.has("adapter") && fs::exists(hp)) r.gpu->set_param(r.model.score, io::SafetensorsFile(hp).load("score.weight"));
+    else r.gpu->set_param(r.model.score, Tensor::randn(r.model.g.node(r.model.score).shape, 12345 + g_rng % 1000, 0.02f));
+  }
   std::printf("model loaded in %.1fs (%zu trainable LoRA tensors)\n", seconds_since(t0), r.model.lora_params.size());
 
   const int steps = static_cast<int>(a.num("steps", 100));
@@ -217,8 +314,17 @@ int cmd_train(const Args& a, cl::Device& dev) {
   r.gpu->use_adamw({base_lr, 0.9f, 0.999f, 1e-8f, 0.0f});
   const size_t eval_lo = hold ? train_hi : 0, eval_hi = hold ? toks.size() : toks.size();
   const int eval_batches = static_cast<int>(a.num("eval-batches", 4));
-  const float before = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
-  std::printf("%s loss before training: %.4f\n", hold ? "held-out" : "text", before);
+  const int eos = tok.eos_id();
+  float before = 0;
+  if (cls) {
+    const size_t lo = cls_hold ? cls_train : 0;
+    const auto e = cls_eval(r, cd, order, lo, order.size(), mean_pool, eos);
+    before = static_cast<float>(e.first);
+    std::printf("%s loss before training: %.4f  accuracy %.1f%%\n", cls_hold ? "held-out" : "training-set", e.first, 100 * e.second);
+  } else {
+    before = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
+    std::printf("%s loss before training: %.4f\n", hold ? "held-out" : "text", before);
+  }
 
   ThermalConfig tc;
   tc.enabled = a.str("thermal", "auto") != "off";
@@ -237,8 +343,9 @@ int cmd_train(const Args& a, cl::Device& dev) {
   const bool power_plugged_only = a.str("power", "any") == "plugged";  // only train while a charger is connected
   const double clip = a.num("clip", 0.0);                              // max global gradient norm (0 = off)
   if (accum > 1 || clip > 0) std::printf("effective batch %d x %d = %d sequences per step%s\n", B, accum, B * accum, clip > 0 ? ", gradient clipping on" : "");
-  Tensor ids({B * S}), labels({B * S});
-  size_t cursor = 0;
+  Tensor ids({B * S}), labels({cls ? B : B * S}), pool;
+  size_t cursor = 0, cls_pos = 0;
+  std::vector<size_t> train_idx(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(cls_train));
   double acc = 0, acc_compute = 0, acc_duty = 0, acc_gnorm = 0; int cnt = 0, gcnt = 0, clipped = 0;
   double cpu_mark = cpu_seconds();
   t0 = std::chrono::steady_clock::now();
@@ -257,13 +364,15 @@ int cmd_train(const Args& a, cl::Device& dev) {
     const auto step_t0 = std::chrono::steady_clock::now();
     float loss = 0;
     if (accum == 1 && clip <= 0) {
-      fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
+      if (cls) { fill_cls_batch(cd, train_idx, cls_pos, B, S, mean_pool, eos, ids, labels, pool); cls_pos += static_cast<size_t>(B); r.gpu->set_input(r.model.pool, pool); }
+      else fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
       r.gpu->set_input(r.model.ids, ids);
       r.gpu->set_input(r.model.labels, labels);
       loss = r.gpu->train_step();
     } else {  // accumulate `accum` micro-batches into one optimizer step, optionally clipping the global gradient norm
       for (int mb = 0; mb < accum; ++mb) {
-        fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
+        if (cls) { fill_cls_batch(cd, train_idx, cls_pos, B, S, mean_pool, eos, ids, labels, pool); cls_pos += static_cast<size_t>(B); r.gpu->set_input(r.model.pool, pool); }
+        else fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
         r.gpu->set_input(r.model.ids, ids);
         r.gpu->set_input(r.model.labels, labels);
         r.gpu->run();
@@ -309,13 +418,26 @@ int cmd_train(const Args& a, cl::Device& dev) {
       acc = 0; acc_compute = 0; acc_duty = 0; acc_gnorm = 0; cnt = 0; gcnt = 0; clipped = 0; tlog = std::chrono::steady_clock::now();
     }
   }
-  const float after = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
-  std::printf("%s loss after training: %.4f  (before %.4f)  total %.1fs\n", hold ? "held-out" : "text", after, before, seconds_since(t0));
+  if (cls) {
+    const size_t lo = cls_hold ? cls_train : 0;
+    const auto e = cls_eval(r, cd, order, lo, order.size(), mean_pool, eos);
+    std::printf("%s loss after training: %.4f  accuracy %.1f%%  (loss before %.4f)  total %.1fs\n", cls_hold ? "held-out" : "training-set", e.first, 100 * e.second, before, seconds_since(t0));
+  } else {
+    const float after = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
+    std::printf("%s loss after training: %.4f  (before %.4f)  total %.1fs\n", hold ? "held-out" : "text", after, before, seconds_since(t0));
+  }
 
   const std::string out = a.str("out", "adapter_out");
   std::map<std::string, Tensor> vals;
   for (int id : r.model.lora_params) vals[r.model.g.node(id).name] = r.gpu->get_param(id);
   nn::save_lora(out, cfg, dir, vals);
+  if (cls) {  // the head and what the class ids mean, next to the PEFT adapter
+    io::write_safetensors(out + "/classifier.safetensors", {{"score.weight", r.gpu->get_param(r.model.score)}});
+    std::ofstream cj(out + "/classifier.json");
+    cj << "{\n  \"seq\": " << cfg.seq << ",\n  \"pool\": \"" << (mean_pool ? "mean" : "last") << "\",\n  \"labels\": [";
+    for (size_t i = 0; i < cd.names.size(); ++i) cj << (i ? ", " : "") << "\"" << cd.names[i] << "\"";
+    cj << "]\n}\n";
+  }
   std::printf("adapter saved to %s/ (PEFT format)\n", out.c_str());
   return 0;
 }
@@ -419,6 +541,52 @@ int cmd_generate(const Args& a, cl::Device& dev) {
   if (cached) std::fprintf(stderr, "[%d new tokens, KV cache %d, prompt %zu tokens in %.2fs, then %.1f tok/s]\n", made, ctx, prompt_len, prefill_s,
                            (made - 1) / std::max(1e-9, total - prefill_s));
   else std::fprintf(stderr, "[%d new tokens, seq %d (no cache), %.2fs, %.1f tok/s]\n", made, cfg.seq, total, made / std::max(1e-9, total));
+  return 0;
+}
+
+// Classifies --text "..." (or every line of --file FILE) with a model trained by `train --data`.
+int cmd_predict(const Args& a, cl::Device& dev) {
+  const std::string dir = a.str("model"), ad = a.str("adapter");
+  if (ad.empty()) throw std::runtime_error("--adapter DIR (a classification run's output) is required");
+  const io::Json cj = io::parse_json(io::read_file(ad + "/classifier.json"));
+  const io::Json* labels = cj.get("labels");
+  const io::Json* pj = cj.get("pool");
+  if (!labels || labels->a.empty()) throw std::runtime_error(ad + "/classifier.json has no labels");
+  nn::LlamaConfig cfg = read_config(dir);
+  cfg.batch = 1;
+  cfg.seq = static_cast<int>(cj.num("seq", 128));
+  cfg.num_classes = static_cast<int>(labels->a.size());
+  read_adapter_config(ad, cfg);
+  const bool mean_pool = pj && pj->s == "mean";
+  io::Tokenizer tok = io::Tokenizer::from_dir(dir);
+  Runner r = make_runner(dev, dir, cfg, false);
+  apply_adapter(r, ad);
+  r.gpu->set_param(r.model.score, io::SafetensorsFile(ad + "/classifier.safetensors").load("score.weight"));
+  std::vector<std::string> texts;
+  if (a.has("file")) { std::ifstream f(a.str("file")); std::string l; while (std::getline(f, l)) if (!l.empty()) texts.push_back(l); }
+  else texts.push_back(a.str("text"));
+  const int C = cfg.num_classes;
+  for (const std::string& text : texts) {
+    ClsData d; d.names.resize(static_cast<size_t>(C));
+    std::vector<int> t = tok.encode(text);
+    if (t.empty()) t.push_back(tok.eos_id());
+    if (static_cast<int>(t.size()) > cfg.seq) t.resize(static_cast<size_t>(cfg.seq));
+    d.x.push_back(t); d.y.push_back(0);
+    Tensor ids({cfg.seq}), lab({1}), pool;
+    fill_cls_batch(d, {0}, 0, 1, cfg.seq, mean_pool, tok.eos_id(), ids, lab, pool);
+    r.gpu->set_input(r.model.ids, ids); r.gpu->set_input(r.model.labels, lab); r.gpu->set_input(r.model.pool, pool);
+    r.gpu->run();
+    const Tensor lg = r.gpu->read(r.model.logits);
+    std::vector<std::pair<double, int>> p;
+    double mx = lg[0], z = 0;
+    for (int k = 1; k < C; ++k) mx = std::max<double>(mx, lg[static_cast<size_t>(k)]);
+    for (int k = 0; k < C; ++k) z += std::exp(lg[static_cast<size_t>(k)] - mx);
+    for (int k = 0; k < C; ++k) p.emplace_back(std::exp(lg[static_cast<size_t>(k)] - mx) / z, k);
+    std::sort(p.rbegin(), p.rend());
+    std::printf("%s", labels->a[static_cast<size_t>(p[0].second)].s.c_str());
+    for (size_t k = 0; k < p.size() && k < 3; ++k) std::printf("%s %s %.1f%%", k ? "," : "  (", labels->a[static_cast<size_t>(p[k].second)].s.c_str(), 100 * p[k].first);
+    std::printf(")%s%s\n", texts.size() > 1 ? "  <- " : "", texts.size() > 1 ? text.c_str() : "");
+  }
   return 0;
 }
 
@@ -547,9 +715,9 @@ int main(int argc, char** argv) {
     if (a.mode == "thermal") return cmd_thermal();
     if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
-    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile") { usage(); return 1; }
+    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
-    if (a.mode != "generate" && a.mode != "profile" && !a.has("text")) throw std::runtime_error("--text FILE is required");
+    if (a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !a.has("text") && !(a.mode == "train" && a.has("data"))) throw std::runtime_error("--text FILE is required");
     if (a.mode == "generate" && !a.has("prompt")) throw std::runtime_error("--prompt TEXT is required");
     std::unique_ptr<cl::Device> dev;
     try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::fprintf(stderr, "no OpenCL device: %s\n", e.what()); return 2; }
@@ -561,6 +729,7 @@ int main(int argc, char** argv) {
     if (a.mode == "train") return cmd_train(a, *dev);
     if (a.mode == "eval") return cmd_eval(a, *dev);
     if (a.mode == "profile") return cmd_profile(a, *dev);
+    if (a.mode == "predict") return cmd_predict(a, *dev);
     return cmd_generate(a, *dev);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

@@ -25,6 +25,7 @@ static void init_model(Executor* cpu, AdrenoExecutor* gpu, nn::LlamaModel& m, co
     if (cpu) cpu->param(id) = t;
     if (gpu) gpu->set_param(id, t);
   }
+  if (c.num_classes > 0) return;  // classification tests bind their own inputs
   const int R = c.batch * c.seq;
   Tensor ids({R}), labels({R});
   for (int i = 0; i < R; ++i) { ids[i] = static_cast<float>((i * 5 + 1) % c.vocab); labels[i] = static_cast<float>((i * 5 + 6) % c.vocab); }
@@ -290,6 +291,50 @@ static void test_grad_accumulation(cl::Device& dev) {
   check(worst < 2e-5, msg);
 }
 
+// Sequence classification: GPU == CPU (loss and every gradient incl. the head), and the head + LoRA learn a toy task.
+static void test_classifier(cl::Device* dev) {
+  nn::LlamaConfig c; c.layers = 2; c.batch = 4; c.seq = 8; c.lora_rank = 4; c.num_classes = 3;
+  nn::LlamaModel m = nn::build_llama(c);
+  const int R = c.batch * c.seq;
+  Tensor ids({R}), labels({c.batch}), pool({c.batch, R}, 0.0f);
+  for (int b = 0; b < c.batch; ++b) {
+    const int len = 3 + b;  // last-token pooling of different lengths
+    for (int t = 0; t < c.seq; ++t) ids[b * c.seq + t] = static_cast<float>((b * 7 + t * 3 + 1) % c.vocab);
+    pool[static_cast<size_t>(b * R + b * c.seq + len - 1)] = 1.0f;
+    labels[b] = static_cast<float>(b % c.num_classes);
+  }
+  Executor cpu(compile(m.g, m.loss));
+  init_model(&cpu, nullptr, m, c, 41);
+  cpu.set_input(m.ids, ids); cpu.set_input(m.labels, labels); cpu.set_input(m.pool, pool);
+  cpu.run();
+  check(cpu.program().param_grads.size() == m.lora_params.size() + 1, "classifier: LoRA adapters and the head receive gradients, base frozen");
+  if (!dev) return;
+  AdrenoExecutor gpu(compile(m.g, m.loss, {m.logits}, AdrenoExecutor::program_alignment_floats(*dev)), *dev);
+  init_model(nullptr, &gpu, m, c, 41);
+  gpu.set_input(m.ids, ids); gpu.set_input(m.labels, labels); gpu.set_input(m.pool, pool);
+  gpu.run();
+  double worst = std::fabs(cpu.loss() - gpu.loss()) / std::max(1.0f, std::fabs(cpu.loss()));
+  for (auto& [pn, gn] : cpu.program().param_grads) {
+    Tensor gg = gpu.read(gn); const float* cg = cpu.value(gn);
+    for (size_t i = 0; i < gg.numel(); ++i) worst = std::max<double>(worst, std::fabs(cg[i] - gg[i]) / std::max(1.0f, std::fabs(cg[i]) + std::fabs(gg[i])));
+  }
+  char msg[140];
+  std::snprintf(msg, sizeof msg, "classifier GPU == CPU: loss %.4f, max rel err %.1e", cpu.loss(), worst);
+  check(worst < 3e-3, msg);
+  gpu.use_adamw({0.02f, 0.9f, 0.999f, 1e-8f, 0.0f});
+  float first = gpu.train_step(), last = first;
+  for (int i = 0; i < 150; ++i) last = gpu.train_step();
+  Tensor lg = gpu.read(m.logits);
+  int correct = 0;
+  for (int b = 0; b < c.batch; ++b) {
+    int best = 0;
+    for (int k = 1; k < c.num_classes; ++k) if (lg[static_cast<size_t>(b * c.num_classes + k)] > lg[static_cast<size_t>(b * c.num_classes + best)]) best = k;
+    correct += best == static_cast<int>(labels[b]);
+  }
+  std::snprintf(msg, sizeof msg, "classifier trains on the GPU: loss %.3f -> %.4f, %d/%d correct", first, last, correct, c.batch);
+  check(last < 0.3f * first && correct == c.batch, msg);
+}
+
 // Logits computed for a single chosen row must equal that row of the full logits (CPU and GPU).
 static void test_last_row_logits(cl::Device* dev) {
   nn::LlamaConfig c; c.layers = 2; c.batch = 2; c.seq = 8; c.lora_rank = 0;
@@ -378,6 +423,7 @@ int main() {
     test_decode_matches_full(&*dev, "head_dim=128 LoRA, 70 steps", dg, 70);
     nn::LlamaConfig dn = b; dn.lora_rank = 0;
     test_decode_matches_full(&*dev, "full weights", dn, 9);
+    test_classifier(&*dev);
     test_grad_accumulation(*dev);
     test_last_row_logits(&*dev);
     test_lora_training_gpu(*dev);

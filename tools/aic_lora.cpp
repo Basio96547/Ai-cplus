@@ -2,13 +2,14 @@
 // entirely on the OpenCL device (Adreno on Snapdragon phones).
 //
 //   aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A]
-//                     [--lr X] [--batch B] [--seq S] [--seed N] [--accum N] [--clip G]
+//                     [--lr X] [--batch B] [--seq S] [--seed N] [--accum N] [--clip G] [--power any|plugged]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T] [--cache on|off]
 //                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
 //   (all GPU modes)   [--gpu-share F] [--slice-ms MS]   graphics-friendly pacing: keep the GPU F busy (default 0.75, 1 = full speed;
 //                     profile defaults to 1), work in ~MS bursts (default 6) so the display / other apps never starve;
 //                     env AIC_GPU_PRIORITY=normal skips the low-priority context hint
+//   aic_lora power                                                         (battery / charger state)
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
@@ -233,6 +234,7 @@ int cmd_train(const Args& a, cl::Device& dev) {
 
   const int B = cfg.batch, S = cfg.seq;
   const int accum = std::max(1, static_cast<int>(a.num("accum", 1)));  // micro-batches per optimizer step
+  const bool power_plugged_only = a.str("power", "any") == "plugged";  // only train while a charger is connected
   const double clip = a.num("clip", 0.0);                              // max global gradient norm (0 = off)
   if (accum > 1 || clip > 0) std::printf("effective batch %d x %d = %d sequences per step%s\n", B, accum, B * accum, clip > 0 ? ", gradient clipping on" : "");
   Tensor ids({B * S}), labels({B * S});
@@ -245,6 +247,13 @@ int cmd_train(const Args& a, cl::Device& dev) {
     const float f = step < warm ? static_cast<float>(step + 1) / static_cast<float>(warm)
                                 : 0.1f + 0.45f * (1.0f + std::cos(3.14159265f * static_cast<float>(step - warm) / static_cast<float>(std::max(1, steps - warm))));
     r.gpu->set_lr(base_lr * f);
+    if (power_plugged_only) {  // wait for a charger instead of draining the battery
+      bool told = false;
+      while (!read_power_state().plugged) {
+        if (!told) { std::printf("no charger connected: waiting (--power any to train on battery)\n"); std::fflush(stdout); told = true; }
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+      }
+    }
     const auto step_t0 = std::chrono::steady_clock::now();
     float loss = 0;
     if (accum == 1 && clip <= 0) {
@@ -287,6 +296,11 @@ int cmd_train(const Args& a, cl::Device& dev) {
         std::printf("  duty %.0f%%", 100 * acc_duty / cnt);
         const char* nm[3] = {"gpu", "cpu", "skin"};
         for (int k = 0; k < 3; ++k) { const double t = gov.hottest(static_cast<ThermalClass>(k)); if (!std::isnan(t)) std::printf(" %s %.0fC", nm[k], t); }
+      }
+      const PowerState ps = read_power_state();
+      if (ps.known) {
+        std::printf("  batt %d%% %s", ps.capacity, ps.status.c_str());
+        if (!std::isnan(ps.current_ma)) std::printf(" %+.0fmA", ps.current_ma);
       }
       const double cpu_now = cpu_seconds();
       std::printf("  host cpu %.0f%%\n", 100 * (cpu_now - cpu_mark) / dt);
@@ -470,6 +484,15 @@ int cmd_tokenize(const Args& a) {
   return 0;
 }
 
+int cmd_power() {
+  const PowerState p = read_power_state();
+  if (!p.known) { std::printf("battery state is not readable here (the OS hides /sys/class/power_supply from this process)\n"); return 0; }
+  std::printf("battery %d%%  status: %s  charger connected: %s", p.capacity, p.status.c_str(), p.plugged ? "yes" : "no");
+  if (!std::isnan(p.current_ma)) std::printf("  battery current: %+.0f mA (%s)", p.current_ma, p.current_ma < -5 ? "draining" : p.current_ma > 5 ? "charging" : "idle: the phone runs from the charger");
+  std::printf("\n");
+  return 0;
+}
+
 int cmd_thermal() {
   const auto sensors = discover_thermal_sensors();
   if (sensors.empty()) { std::printf("no readable temperature sensors (the OS hides them from this process); the governor will use step-time feedback only\n"); return 0; }
@@ -522,6 +545,7 @@ int main(int argc, char** argv) {
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();
+    if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

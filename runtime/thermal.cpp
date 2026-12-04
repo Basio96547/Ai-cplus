@@ -1,5 +1,7 @@
 #include "runtime/thermal.h"
 
+#include <cstdlib>
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -109,6 +111,35 @@ double ThermalGovernor::after_step(double compute_ms, double now_s) {
   if (target < duty_) duty_ = std::max(target, duty_ - cfg_.down_rate);
   else duty_ = std::min(target, duty_ + cfg_.up_rate);
   return compute_ms * (1.0 / duty_ - 1.0);
+}
+
+static bool read_text(const std::string& path, std::string* out) {
+  std::ifstream f(path);
+  return f && std::getline(f, *out);
+}
+
+PowerState read_power_state(const std::string& root) {
+  PowerState st;
+  const std::string bat = root + "/power_supply/battery";
+  std::string v;
+  if (!read_text(bat + "/status", &st.status) && !read_text(bat + "/capacity", &v)) return st;
+  st.known = true;
+  if (read_text(bat + "/capacity", &v)) st.capacity = std::atoi(v.c_str());
+  // "Not charging" while a cable is connected is what a charge limit (e.g. Samsung "Protect battery") reports:
+  // the phone then runs from the charger and the battery is left alone.
+  st.plugged = st.status == "Charging" || st.status == "Full" || st.status == "Not charging";
+  std::error_code ec;
+  for (fs::directory_iterator it(root + "/power_supply", ec), end; !ec && it != end; it.increment(ec)) {
+    std::string type, online;
+    const std::string dir = it->path().string();
+    if (!read_text(dir + "/type", &type) || type == "Battery") continue;
+    if (read_text(dir + "/online", &online) && std::atoi(online.c_str()) > 0) st.plugged = true;
+  }
+  if (read_text(bat + "/current_now", &v)) {  // microamps; vendors disagree on the sign, so use `status` for it
+    const double ma = std::fabs(std::atof(v.c_str())) / 1000.0;
+    st.current_ma = st.status == "Discharging" ? -ma : st.status == "Charging" ? ma : st.status == "Not charging" || st.status == "Full" ? 0.0 : std::numeric_limits<double>::quiet_NaN();
+  }
+  return st;
 }
 
 }  // namespace aic

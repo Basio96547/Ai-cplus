@@ -37,6 +37,24 @@ static void test_discovery() {
   check(discover_thermal_sensors("/nonexistent/path").empty(), "missing sysfs tree -> no sensors, no crash");
 }
 
+static void test_power() {
+  const auto root = std::filesystem::temp_directory_path() / "aic_fake_power";
+  std::filesystem::remove_all(root);
+  check(!read_power_state(root.string()).known, "no power_supply tree -> unknown, no crash");
+  write(root / "power_supply/battery/status", "Discharging"); write(root / "power_supply/battery/capacity", "64"); write(root / "power_supply/battery/current_now", "-850000");
+  write(root / "power_supply/usb/type", "USB"); write(root / "power_supply/usb/online", "0");
+  PowerState p = read_power_state(root.string());
+  check(p.known && !p.plugged && p.capacity == 64 && std::fabs(p.current_ma + 850) < 1e-6, "on battery: unplugged, 64%, -850 mA");
+  write(root / "power_supply/battery/status", "Charging"); write(root / "power_supply/battery/current_now", "1200000"); write(root / "power_supply/usb/online", "1");
+  p = read_power_state(root.string());
+  check(p.plugged && std::fabs(p.current_ma - 1200) < 1e-6, "charging: plugged, +1200 mA");
+  write(root / "power_supply/battery/status", "Not charging"); write(root / "power_supply/battery/current_now", "-30000");
+  p = read_power_state(root.string());
+  check(p.plugged && p.current_ma == 0.0, "'Not charging' with a cable (charge limit): plugged, battery untouched");
+  write(root / "power_supply/battery/status", "Discharging"); write(root / "power_supply/usb/online", "1");
+  check(read_power_state(root.string()).plugged, "a supply reporting online counts as plugged even if the gauge says Discharging");
+}
+
 // A toy phone: heat in proportion to busy time, cool towards ambient continuously, and drop to half speed
 // (a cliff) when the die passes `hw_limit`, until it has cooled by `hysteresis`.
 struct Phone {
@@ -141,6 +159,7 @@ static void test_classes() {
 
 int main() {
   std::cout << "[discovery]\n"; test_discovery();
+  std::cout << "[power]\n"; test_power();
   std::cout << "[closed loop]\n"; test_closed_loop();
   std::cout << "[smoothness]\n"; test_duty_smoothness();
   std::cout << "[classes]\n"; test_classes();

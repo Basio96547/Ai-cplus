@@ -5,6 +5,7 @@
 // cooled. Signals: sensor temperatures (when the OS lets this process read them), their trend, and the
 // slow-down of the step's own compute time (a throttling detector that works with no sensors at all).
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -71,5 +72,17 @@ class ThermalGovernor {
   int steps_ = 0;
   double last_t_ = -1, last_worst_ = 0, slope_ = 0;  // slope: change of the normalised temperature pressure per second
 };
+
+// ---- power source ------------------------------------------------------------------------------
+// What the phone says about charging, from /sys/class/power_supply. Software cannot switch the phone to
+// "bypass" charging; this only observes it (and lets training wait until a charger is connected).
+struct PowerState {
+  bool known = false;          // the battery node was readable
+  bool plugged = false;        // some charger / USB / wireless supply reports online (or the battery says Charging/Full/Not charging)
+  std::string status;          // "Charging", "Discharging", "Not charging", "Full", ...
+  int capacity = -1;           // percent
+  double current_ma = std::numeric_limits<double>::quiet_NaN();  // battery current, + = charging, - = discharging (sign is normalised from `status`)
+};
+PowerState read_power_state(const std::string& root = "/sys/class");
 
 }  // namespace aic

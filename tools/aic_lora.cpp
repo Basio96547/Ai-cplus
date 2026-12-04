@@ -458,6 +458,18 @@ int cmd_profile(const Args& a, cl::Device& dev) {
   return 0;
 }
 
+// Prints the token ids of every string in a JSON array file (one line per string): for checking the tokenizer
+// against the Hugging Face one (scripts/check_tokenizer.py).
+int cmd_tokenize(const Args& a) {
+  io::Tokenizer tok = io::Tokenizer::from_dir(a.str("model"));
+  const io::Json arr = io::parse_json(io::read_file(a.str("text")));
+  for (const io::Json& j : arr.a) {
+    for (int id : tok.encode(j.s)) std::printf("%d ", id);
+    std::printf("\n");
+  }
+  return 0;
+}
+
 int cmd_thermal() {
   const auto sensors = discover_thermal_sensors();
   if (sensors.empty()) { std::printf("no readable temperature sensors (the OS hides them from this process); the governor will use step-time feedback only\n"); return 0; }
@@ -510,6 +522,7 @@ int main(int argc, char** argv) {
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();
+    if (a.mode == "tokenize") return cmd_tokenize(a);
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
     if (a.mode != "generate" && a.mode != "profile" && !a.has("text")) throw std::runtime_error("--text FILE is required");

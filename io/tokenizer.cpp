@@ -47,6 +47,21 @@ unsigned decode_cp(const std::string& s, size_t i, size_t& len) {
   return cp;
 }
 
+#include "io/unicode_tables.inc"
+
+bool in_ranges(const unsigned (*t)[2], size_t n, unsigned cp) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (cp < t[mid][0]) hi = mid;
+    else if (cp > t[mid][1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+// \p{L}, \p{N} and \s exactly as the Hugging Face byte-level pre-tokenizer sees them; anything else (punctuation,
+// symbols, combining marks, emoji, control characters) is "Punct", i.e. [^\s\p{L}\p{N}].
 Cls classify(unsigned cp) {
   if (cp < 128) {
     if (cp >= '0' && cp <= '9') return Cls::Digit;
@@ -54,13 +69,10 @@ Cls classify(unsigned cp) {
     if (cp == ' ' || (cp >= 9 && cp <= 13)) return Cls::Space;
     return Cls::Punct;
   }
-  if ((cp >= 0x660 && cp <= 0x669) || (cp >= 0x6F0 && cp <= 0x6F9)) return Cls::Digit;       // Arabic-Indic digits
-  if (cp == 0xA0 || cp == 0x2028 || cp == 0x2029 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x3000) return Cls::Space;
-  if ((cp >= 0xA1 && cp <= 0xBF && cp != 0xAA && cp != 0xB5 && cp != 0xBA) || (cp >= 0x2010 && cp <= 0x206F) ||
-      cp == 0x60C || cp == 0x61B || cp == 0x61F || (cp >= 0x66A && cp <= 0x66D) || (cp >= 0x3001 && cp <= 0x303F) ||
-      (cp >= 0xD7 && cp <= 0xD7) || cp == 0xF7)
-    return Cls::Punct;
-  return Cls::Letter;  // everything else (Latin/Arabic/CJK letters, emoji, ...) is treated as a letter
+  if (in_ranges(kSpace, kSpace_N, cp)) return Cls::Space;
+  if (in_ranges(kNumber, kNumber_N, cp)) return Cls::Digit;
+  if (in_ranges(kLetter, kLetter_N, cp)) return Cls::Letter;
+  return Cls::Punct;
 }
 
 struct Ch { size_t pos, len; Cls cls; unsigned cp; };

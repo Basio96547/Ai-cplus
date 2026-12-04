@@ -8,7 +8,7 @@ cd "$ROOT"
 CXX="${CXX:-$(command -v clang++ || command -v g++)}"
 OUT="${TMPDIR:-/tmp}/aicplus-build"; mkdir -p "$OUT"
 BIN="$OUT/aic_lora"
-if [ ! -x "$BIN" ] || [ -n "$(find . \( -name '*.cpp' -o -name '*.h' \) -newer "$BIN" | head -1)" ]; then
+if [ ! -x "$BIN" ] || [ -n "$(find . \( -name '*.cpp' -o -name '*.h' -o -name '*.inc' \) -newer "$BIN" | head -1)" ]; then
   echo "building aic_lora ..."
   $CXX -std=c++20 -O2 -I. core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
     compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp nn/llama.cpp \

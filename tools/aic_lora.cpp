@@ -5,6 +5,7 @@
 //                     [--lr X] [--batch B] [--seq S] [--seed N]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
+//   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
 //
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
@@ -44,6 +45,7 @@ Args parse_args(int argc, char** argv) {
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
     if (k.rfind("--", 0) != 0) throw std::runtime_error("unexpected argument: " + k);
+    if (std::string(argv[i]) == "--forward") { a.kv["forward"] = "1"; continue; }
     if (i + 1 >= argc) throw std::runtime_error("missing value for " + k);
     a.kv[k.substr(2)] = argv[++i];
   }
@@ -300,6 +302,53 @@ int cmd_generate(const Args& a, cl::Device& dev) {
   return 0;
 }
 
+int cmd_profile(const Args& a, cl::Device& dev) {
+  const std::string dir = a.str("model");
+  nn::LlamaConfig cfg = read_config(dir);
+  cfg.batch = static_cast<int>(a.num("batch", 2));
+  cfg.seq = static_cast<int>(a.num("seq", 128));
+  cfg.lora_rank = static_cast<int>(a.num("rank", 8));
+  cfg.lora_alpha = 2.0f * static_cast<float>(cfg.lora_rank);
+  const bool fwd = a.has("forward");
+  Runner r = make_runner(dev, dir, cfg, !fwd);
+  init_lora(r);
+  Tensor ids({cfg.batch * cfg.seq}, 5.0f), labels({cfg.batch * cfg.seq}, 7.0f);
+  r.gpu->set_input(r.model.ids, ids);
+  r.gpu->set_input(r.model.labels, labels);
+  r.gpu->run(); r.gpu->loss();  // warm-up (kernel compilation, caches)
+  auto t0 = std::chrono::steady_clock::now();
+  r.gpu->run(); r.gpu->loss();
+  const double plain_ms = 1000 * seconds_since(t0);
+  r.gpu->set_profile(true);
+  r.gpu->run(); r.gpu->loss();
+  const auto& ms = r.gpu->node_ms();
+  const Graph& pg = r.gpu->program().graph;
+  std::map<std::string, std::pair<double, int>> by_op, by_mm;
+  double total = 0;
+  for (size_t i = 0; i < ms.size(); ++i) {
+    const Node& n = pg.node(static_cast<int>(i));
+    if (n.op == Op::Input || n.op == Op::Param) continue;
+    total += ms[i];
+    auto& e = by_op[op_name(n.op)]; e.first += ms[i]; ++e.second;
+    if (n.op == Op::MatMul) {
+      const auto& sa = pg.node(n.in[0]).shape;
+      const int64_t M = n.attr[0] ? sa[1] : sa[0], K = n.attr[0] ? sa[0] : sa[1];
+      auto& m = by_mm["MatMul M=" + std::to_string(M) + " K=" + std::to_string(K) + " N=" + std::to_string(n.shape[1]) + (n.attr[0] ? " ta" : "") + (n.attr[1] ? " tb" : "")];
+      m.first += ms[i]; ++m.second;
+    }
+  }
+  std::printf("%s step, batch %d x seq %d: %.1f ms unprofiled, %.1f ms with per-node sync\n", fwd ? "forward" : "train", cfg.batch, cfg.seq, plain_ms, total);
+  auto print = [&](const char* title, std::map<std::string, std::pair<double, int>>& m, size_t top) {
+    std::vector<std::pair<std::string, std::pair<double, int>>> v(m.begin(), m.end());
+    std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second.first > y.second.first; });
+    std::printf("\n%s\n", title);
+    for (size_t i = 0; i < v.size() && i < top; ++i) std::printf("  %-44s %8.1f ms %5.1f%%  x%d\n", v[i].first.c_str(), v[i].second.first, 100 * v[i].second.first / total, v[i].second.second);
+  };
+  print("time by op:", by_op, 12);
+  print("matmul by shape:", by_mm, 10);
+  return 0;
+}
+
 int cmd_make_tiny(const Args& a) {
   const std::string out = a.str("out", "tiny_model");
   fs::create_directories(out);
@@ -340,15 +389,16 @@ int main(int argc, char** argv) {
   try {
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
-    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate") { usage(); return 1; }
+    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
-    if (a.mode != "generate" && !a.has("text")) throw std::runtime_error("--text FILE is required");
+    if (a.mode != "generate" && a.mode != "profile" && !a.has("text")) throw std::runtime_error("--text FILE is required");
     if (a.mode == "generate" && !a.has("prompt")) throw std::runtime_error("--prompt TEXT is required");
     std::unique_ptr<cl::Device> dev;
     try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::fprintf(stderr, "no OpenCL device: %s\n", e.what()); return 2; }
     std::printf("device: %s\n", dev->name().c_str());
     if (a.mode == "train") return cmd_train(a, *dev);
     if (a.mode == "eval") return cmd_eval(a, *dev);
+    if (a.mode == "profile") return cmd_profile(a, *dev);
     return cmd_generate(a, *dev);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

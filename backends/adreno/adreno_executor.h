@@ -35,6 +35,9 @@ class AdrenoExecutor {
 
   void use_sgd(GpuSGD cfg);
   void use_adamw(GpuAdamW cfg);
+  // Profiling: when on, run() synchronises after every node and accumulates wall time per node (ms).
+  void set_profile(bool on) { profile_ = on; node_ms_.assign(prog_.graph.size(), 0.0); }
+  const std::vector<double>& node_ms() const { return node_ms_; }
   void set_lr(float lr) { sgd_.lr = lr; adamw_.lr = lr; }  // for schedules / warmup
   float train_step();               // run + optimizer update + loss read
   const Program& program() const { return prog_; }
@@ -52,6 +55,8 @@ class AdrenoExecutor {
   GpuSGD sgd_; GpuAdamW adamw_;
   std::vector<cl::cl_mem> state1_, state2_;
   long step_ = 0;
+  bool profile_ = false;
+  std::vector<double> node_ms_;
 };
 
 }  // namespace aic

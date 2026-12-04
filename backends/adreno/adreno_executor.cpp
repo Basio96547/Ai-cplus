@@ -1,6 +1,7 @@
 #include "backends/adreno/adreno_executor.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 
@@ -114,6 +115,7 @@ void AdrenoExecutor::run() {
     if (n.op == Op::Input || n.op == Op::Param) continue;
     const auto in = [&](int i) { return buf_[n.in[static_cast<size_t>(i)]]; };
     const auto shp = [&](int i) -> const std::vector<int64_t>& { return g.node(n.in[static_cast<size_t>(i)]).shape; };
+    const auto t_start = profile_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     cl_mem out = buf_[id];
     const long cnt = static_cast<long>(numel_of(n.shape));
     const std::vector<size_t> g1{up(static_cast<size_t>(cnt), 64)};
@@ -196,6 +198,10 @@ void AdrenoExecutor::run() {
         break;
       }
       default: throw std::logic_error("gpu: unhandled op");
+    }
+    if (profile_) {
+      dev_.finish();
+      node_ms_[static_cast<size_t>(id)] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
     }
   }
 }

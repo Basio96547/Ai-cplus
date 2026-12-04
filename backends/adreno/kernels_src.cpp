@@ -21,6 +21,22 @@ __kernel void gemm_blocked(const int M, const int K, const int N, __global const
   vstore4(c0, col, o); vstore4(c1, col, o + N); vstore4(c2, col, o + 2 * N); vstore4(c3, col, o + 3 * N);
   vstore4(c4, col, o + 4 * N); vstore4(c5, col, o + 5 * N); vstore4(c6, col, o + 6 * N); vstore4(c7, col, o + 7 * N);
 }
+// Same, with B (a frozen weight) stored as fp16: half the memory and bandwidth, fp32 accumulation.
+__kernel void gemm_blocked_h(const int M, const int K, const int N, __global const float* At,
+                             __global const half* B, __global float* C) {
+  const int col = get_global_id(0), row = get_global_id(1);
+  float4 c0 = (float4)(0.0f), c1 = c0, c2 = c0, c3 = c0, c4 = c0, c5 = c0, c6 = c0, c7 = c0;
+  for (int k = 0; k < K; ++k) {
+    const float4 b = vload_half4(col, B + (size_t)k * N);
+    const float4 a0 = vload4(row * 2, At + (size_t)k * M);
+    const float4 a1 = vload4(row * 2 + 1, At + (size_t)k * M);
+    c0 += a0.s0 * b; c1 += a0.s1 * b; c2 += a0.s2 * b; c3 += a0.s3 * b;
+    c4 += a1.s0 * b; c5 += a1.s1 * b; c6 += a1.s2 * b; c7 += a1.s3 * b;
+  }
+  __global float* o = C + (size_t)(8 * row) * N;
+  vstore4(c0, col, o); vstore4(c1, col, o + N); vstore4(c2, col, o + 2 * N); vstore4(c3, col, o + 3 * N);
+  vstore4(c4, col, o + 4 * N); vstore4(c5, col, o + 5 * N); vstore4(c6, col, o + 6 * N); vstore4(c7, col, o + 7 * N);
+}
 // Any shape, any transpose flags: one output per work-item.
 __kernel void gemm_generic(const int M, const int K, const int N, const int ta, const int tb,
                            __global const float* A, __global const float* B, __global float* C) {

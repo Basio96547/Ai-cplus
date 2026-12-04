@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace aic {
@@ -14,6 +15,39 @@ int64_t AdrenoExecutor::program_alignment_floats(const cl::Device& dev) {
   return std::max<int64_t>(16, static_cast<int64_t>(dev.sub_buffer_align_bytes() / sizeof(float)));
 }
 
+uint16_t float_to_half(float f) {  // round to nearest even
+  uint32_t x; std::memcpy(&x, &f, 4);
+  const uint32_t sign = (x >> 16) & 0x8000u;
+  int32_t e = static_cast<int32_t>((x >> 23) & 0xFF) - 127 + 15;
+  uint32_t m = x & 0x7FFFFFu;
+  if (((x >> 23) & 0xFF) == 0xFF) return static_cast<uint16_t>(sign | 0x7C00u | (m ? 0x200u : 0u));  // inf / nan
+  if (e >= 31) return static_cast<uint16_t>(sign | 0x7C00u);                                         // overflow
+  if (e <= 0) {                                                                                       // subnormal / zero
+    if (e < -10) return static_cast<uint16_t>(sign);
+    m |= 0x800000u;
+    const int shift = 14 - e;
+    uint32_t h = m >> shift;
+    const uint32_t rem = m & ((1u << shift) - 1), half = 1u << (shift - 1);
+    if (rem > half || (rem == half && (h & 1))) ++h;
+    return static_cast<uint16_t>(sign | h);
+  }
+  uint32_t h = (static_cast<uint32_t>(e) << 10) | (m >> 13);
+  const uint32_t rem = m & 0x1FFFu;
+  if (rem > 0x1000u || (rem == 0x1000u && (h & 1))) ++h;  // may carry into the exponent, which is correct
+  return static_cast<uint16_t>(sign | h);
+}
+
+float half_to_float(uint16_t h) {
+  const uint32_t sign = (h & 0x8000u) << 16;
+  uint32_t e = (h >> 10) & 0x1Fu, m = h & 0x3FFu, x;
+  if (e == 0) {
+    if (m == 0) x = sign;
+    else { e = 127 - 15 + 1; while (!(m & 0x400u)) { m <<= 1; --e; } x = sign | (e << 23) | ((m & 0x3FFu) << 13); }
+  } else if (e == 31) x = sign | 0x7F800000u | (m << 13);
+  else x = sign | ((e + 127 - 15) << 23) | (m << 13);
+  float f; std::memcpy(&f, &x, 4); return f;
+}
+
 size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cast<size_t>(numel_of(prog_.graph.node(node).shape)); }
 
 AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
@@ -21,12 +55,34 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
   if (sizeof(float) * prog_.plan.arena_floats > dev_.max_alloc_bytes())
     throw std::runtime_error("activation arena of " + std::to_string(sizeof(float) * prog_.plan.arena_floats >> 20) + " MiB exceeds the device's max single allocation of " + std::to_string(dev_.max_alloc_bytes() >> 20) + " MiB: reduce batch*seq");
   arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
+  // Frozen weights used only as the right operand of fast-path matmuls are stored as fp16 (as laid out and,
+  // when used as x W^T, transposed). Anything else that touches the weight keeps the fp32 buffer.
+  std::vector<char> updated(g.size(), 0), need_f32(g.size(), 0), need_w(g.size(), 0), need_wt(g.size(), 0);
+  for (const auto& pg : prog_.param_grads) updated[static_cast<size_t>(pg.first)] = 1;
+  for (int i = 0; i < static_cast<int>(g.size()); ++i) {
+    const Node& n = g.node(i);
+    for (size_t k = 0; k < n.in.size(); ++k) {
+      const size_t src = static_cast<size_t>(n.in[k]);
+      if (g.node(n.in[k]).op != Op::Param) continue;
+      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && n.shape[0] % 8 == 0 && n.shape[1] % 4 == 0;
+      if (!fast) need_f32[src] = 1;
+      else (n.attr[1] ? need_wt : need_w)[src] = 1;
+    }
+  }
+  hw_.assign(g.size(), nullptr); hwt_.assign(g.size(), nullptr); half_only_.assign(g.size(), 0);
   buf_.assign(g.size(), nullptr);
   external_.assign(g.size(), 0);
   size_t sa = 1, sb = 1, sr = 1;  // scratch sizes in floats
   for (int i = 0; i < static_cast<int>(g.size()); ++i) {
     const Node& n = g.node(i);
-    if (n.op == Op::Input || n.op == Op::Param) { buf_[i] = dev_.alloc(bytes(i)); external_[i] = 1; }
+    if (n.op == Op::Param && !updated[static_cast<size_t>(i)] && !need_f32[static_cast<size_t>(i)] && (need_w[static_cast<size_t>(i)] || need_wt[static_cast<size_t>(i)])) {
+      half_only_[static_cast<size_t>(i)] = 1;
+      buf_[i] = dev_.alloc(16); external_[i] = 1;  // placeholder; the values live in the fp16 copies
+      const size_t hb = bytes(i) / 2;
+      if (need_w[static_cast<size_t>(i)]) hw_[static_cast<size_t>(i)] = dev_.alloc(hb);
+      if (need_wt[static_cast<size_t>(i)]) hwt_[static_cast<size_t>(i)] = dev_.alloc(hb);
+    }
+    else if (n.op == Op::Input || n.op == Op::Param) { buf_[i] = dev_.alloc(bytes(i)); external_[i] = 1; }
     else buf_[i] = dev_.sub_buffer(arena_, sizeof(float) * static_cast<size_t>(prog_.plan.offset[i]), bytes(i));
     if (n.op == Op::MatMul) {  // transposed copies for the fast GEMM path
       const auto& sa_ = g.node(n.in[0]).shape; const auto& sb_ = g.node(n.in[1]).shape;
@@ -39,14 +95,12 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
   // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
   // [in][out] copy made once at upload time, so those products run on the coalesced 8x4 kernel.
   bt_.assign(g.size(), nullptr);
-  std::vector<char> updated(g.size(), 0);  // parameters the optimizer will change must not have a copy
-  for (const auto& pg : prog_.param_grads) updated[static_cast<size_t>(pg.first)] = 1;
   for (int i = 0; i < static_cast<int>(g.size()); ++i) {
     const Node& n = g.node(i);
     if (n.op != Op::MatMul || n.attr[0] || !n.attr[1]) continue;
     const Node& w = g.node(n.in[1]);
     const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]);
-    if (w.op == Op::Param && !updated[static_cast<size_t>(n.in[1])] && M % 8 == 0 && N % 4 == 0 && !bt_[static_cast<size_t>(n.in[1])])
+    if (w.op == Op::Param && !updated[static_cast<size_t>(n.in[1])] && !half_only_[static_cast<size_t>(n.in[1])] && M % 8 == 0 && N % 4 == 0 && !bt_[static_cast<size_t>(n.in[1])])
       bt_[static_cast<size_t>(n.in[1])] = dev_.alloc(bytes(n.in[1]));
   }
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
@@ -58,12 +112,26 @@ AdrenoExecutor::~AdrenoExecutor() {
   for (cl_mem m : state1_) dev_.release(m);
   for (cl_mem m : state2_) dev_.release(m);
   for (cl_mem m : bt_) if (m) dev_.release(m);
+  for (cl_mem m : hw_) if (m) dev_.release(m);
+  for (cl_mem m : hwt_) if (m) dev_.release(m);
   dev_.release(scratch_a_); dev_.release(scratch_b_); dev_.release(scratch_r_);
   dev_.release(arena_);
 }
 
 void AdrenoExecutor::set_param(int node, const Tensor& t) {
   if (prog_.graph.node(node).op != Op::Param || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad param");
+  if (half_only_[static_cast<size_t>(node)]) {
+    const size_t r = static_cast<size_t>(t.dim(0)), c = static_cast<size_t>(t.dim(1));
+    std::vector<uint16_t> h(r * c);
+    for (size_t i = 0; i < r * c; ++i) h[i] = float_to_half(t[i]);
+    if (hw_[static_cast<size_t>(node)]) dev_.write(hw_[static_cast<size_t>(node)], h.data(), h.size() * 2);
+    if (hwt_[static_cast<size_t>(node)]) {
+      std::vector<uint16_t> ht(r * c);
+      for (size_t i = 0; i < r; ++i) for (size_t j = 0; j < c; ++j) ht[j * r + i] = h[i * c + j];
+      dev_.write(hwt_[static_cast<size_t>(node)], ht.data(), ht.size() * 2);
+    }
+    return;
+  }
   dev_.write(buf_[node], t.data(), bytes(node));
   if (bt_[static_cast<size_t>(node)]) {
     const size_t r = static_cast<size_t>(t.dim(0)), c = static_cast<size_t>(t.dim(1));
@@ -73,7 +141,7 @@ void AdrenoExecutor::set_param(int node, const Tensor& t) {
   }
 }
 Tensor AdrenoExecutor::get_param(int node) {
-  if (prog_.graph.node(node).op != Op::Param) throw std::invalid_argument("gpu: not a param");
+  if (prog_.graph.node(node).op != Op::Param || half_only_[static_cast<size_t>(node)]) throw std::invalid_argument("gpu: not a readable param");
   return read(node);
 }
 void AdrenoExecutor::set_input(int node, const Tensor& t) {
@@ -104,6 +172,16 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
   const bool ta = n.attr[0], tb = n.attr[1];
   const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]), K = static_cast<int>(ta ? sa[0] : sa[1]);
   cl_mem A = buf_[n.in[0]], B = buf_[n.in[1]], C = buf_[id];
+  cl_mem hb = tb ? hwt_[static_cast<size_t>(n.in[1])] : hw_[static_cast<size_t>(n.in[1])];
+  if (hb) {  // frozen fp16 weight: [K][N] layout in both cases
+    cl_mem at = A;
+    if (!ta) { dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16}); at = scratch_a_; }
+    const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
+    std::vector<size_t> local;
+    if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
+    dev_.launch("gemm_blocked_h", {M, K, N, at, hb, C}, {gx, gy}, local);
+    return;
+  }
   cl_mem wt = tb ? bt_[static_cast<size_t>(n.in[1])] : nullptr;  // pre-transposed frozen weight, if any
   const bool use_wt = wt && M % 8 == 0 && N % 4 == 0 && K > 0;
   if (!use_wt && !ta && tb && M % 4 == 0 && N % 4 == 0 && K % 4 == 0 && K > 0) {  // C = A B^T, both read along K

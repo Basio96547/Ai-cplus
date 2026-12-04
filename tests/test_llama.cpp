@@ -19,6 +19,7 @@ static void init_model(Executor* cpu, AdrenoExecutor* gpu, nn::LlamaModel& m, co
   for (auto& [name, id] : m.params) {
     const Node& n = m.g.node(id);
     Tensor t = Tensor::randn(n.shape, seed + static_cast<uint64_t>(id) * 13, 0.3f);
+    for (size_t i = 0; i < t.numel(); ++i) t[i] = half_to_float(float_to_half(t[i]));  // the GPU stores frozen weights as fp16
     if (name.find("layernorm") != std::string::npos || name.find("model.norm") != std::string::npos)
       for (size_t i = 0; i < t.numel(); ++i) t[i] = 1.0f + 0.2f * t[i];
     if (cpu) cpu->param(id) = t;
@@ -187,7 +188,19 @@ static void test_lora_training_gpu(cl::Device& dev) {
   check(last < 0.5f * first && last < 1.0f, msg);
 }
 
+static void test_fp16_conversion() {
+  bool ok = float_to_half(1.0f) == 0x3C00 && float_to_half(-2.0f) == 0xC000 && float_to_half(65504.0f) == 0x7BFF &&
+            float_to_half(1e6f) == 0x7C00 && float_to_half(0.0f) == 0 && float_to_half(1e-9f) == 0;
+  ok = ok && half_to_float(0x3C00) == 1.0f && half_to_float(0x0001) == std::ldexp(1.0f, -24) && half_to_float(0xC000) == -2.0f;
+  ok = ok && float_to_half(1.0f + std::ldexp(1.0f, -11)) == 0x3C00;                                   // tie rounds to even (down)
+  ok = ok && float_to_half(1.0f + 3.0f * std::ldexp(1.0f, -11)) == 0x3C02;                            // tie rounds to even (up)
+  float worst = 0;                                                                                     // round trip within half an ulp
+  for (int i = 1; i < 20000; ++i) { const float v = 0.0003f * static_cast<float>(i); worst = std::max(worst, std::fabs(half_to_float(float_to_half(v)) - v) / v); }
+  check(ok && worst < 5e-4f, "fp16 conversion: exact values, ties-to-even, round trip < 2^-11");
+}
+
 int main() {
+  test_fp16_conversion();
   test_op_gradients();
   test_attention_is_causal();
   test_llama_gradients();

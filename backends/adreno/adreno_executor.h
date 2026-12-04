@@ -3,6 +3,7 @@
 // Same graph, same memory plan: one device arena, values are sub-buffers at the planned offsets.
 // The queue is in-order and nothing blocks until a value is read back, so a training step is
 // forward + backward + optimizer enqueued back to back.
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -13,6 +14,11 @@ namespace aic {
 
 struct GpuSGD { float lr = 0.1f, momentum = 0.0f, weight_decay = 0.0f; };
 struct GpuAdamW { float lr = 1e-3f, beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, weight_decay = 0.01f; };
+
+// fp16 conversion used for frozen-weight storage (round to nearest even). Exposed so tests can build
+// CPU references from exactly the weights the GPU holds.
+uint16_t float_to_half(float f);
+float half_to_float(uint16_t h);
 
 class AdrenoExecutor {
  public:
@@ -53,6 +59,8 @@ class AdrenoExecutor {
   cl::cl_mem scratch_a_ = nullptr, scratch_b_ = nullptr, scratch_r_ = nullptr;
   enum class Opt { None, SGD, AdamW } opt_ = Opt::None;
   GpuSGD sgd_; GpuAdamW adamw_;
+  std::vector<cl::cl_mem> hw_, hwt_;     // fp16 copies of frozen weights: as stored / transposed ([in][out])
+  std::vector<char> half_only_;          // 1 = the weight lives only as fp16 (no fp32 buffer)
   std::vector<cl::cl_mem> bt_;           // per node: transposed copy of a frozen weight (right operand of x W^T)
   std::vector<cl::cl_mem> state1_, state2_;
   long step_ = 0;

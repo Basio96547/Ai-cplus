@@ -247,6 +247,18 @@ tools/       CLI للتدريب والقياس على الجهاز
 7. دعم Rust لهدف Hexagon (فقط إن أردنا إعادة النظر في اللغة لاحقاً).
 8. شروط ترخيص وإعادة توزيع Hexagon SDK و QAIRT.
 
+### نتائج القياس الفعلي على Galaxy S25 Ultra (Termux، `scripts/probe.sh`)
+
+مقاسة من مخرجات الأداة على الجهاز، وليست من الذاكرة:
+
+- **Adreno 830:** ‏OpenCL 3.0 (driver build 0800.64.8)، و OpenCL C 3.0، و12 compute unit، وأكبر work-group = 1024، والذاكرة المحلية 32KiB.
+- **الذاكرة:** ‏5.43GiB تظهر للـ GPU، وأكبر حجز واحد 1GiB. الامتداد `cl_qcom_large_buffer` موجود وقد يرفع هذا الحد ⚠️ لم يُجرَّب.
+- **امتدادات متوفرة:** ‏`cl_khr_fp16`، `cl_khr_subgroups`، `cl_khr_integer_dot_product`، `cl_qcom_ml_ops`، `cl_qcom_recordable_queues`، `cl_qcom_dmabuf_host_ptr`، `cl_qcom_android_ahardwarebuffer_host_ptr`، `cl_qcom_perf_hint`، `cl_qcom_priority_hint`، `cl_qcom_bfloat16_product`، `cl_qcom_dot_product8`، `cl_qcom_subgroup_shuffle`، `cl_qcom_onchip_global_memory`، `cl_qcom_local_memory_control`.
+- **غير متوفر:** ‏`cl_khr_int64_base_atomics`.
+- **الوصول من Termux:** يعمل بعد ضبط `LD_LIBRARY_PATH` بترتيب `/system/lib64` أولاً ثم `/vendor/lib64`. بدون هذا الترتيب تفشل مكتبة النظام بسبب `libc++` القديمة في مجلد vendor.
+- **الأداء الأولي (GEMM بدقة 1024×1024):** نواة بسيطة بـ tiles في الذاكرة المحلية: 120 GFLOP/s بـ fp32 و 97 بـ fp16. هذا رقم بداية بعيد عن قدرة العتاد، وسنحسّنه بنوى register-blocked (قياساتها في المرحلة 2).
+- **تنبيه:** حقل التردد يظهر 1MHz، وهو غير صحيح ويُتجاهل. لم تُجرَّب أي نتيجة على S21 بعد.
+
 ## 12. الخطوة التالية
 
 1. بدء المرحلة 0 الآن: لا تحتاج جهازاً، كلها على الحاسوب.

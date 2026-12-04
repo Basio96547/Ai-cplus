@@ -80,14 +80,12 @@ static std::string dev_str(CL& c, cl_device_id d, cl_uint what) {
 template <class T> static T dev_num(CL& c, cl_device_id d, cl_uint what) { T v{}; c.GetDeviceInfo(d, what, sizeof v, &v, nullptr); return v; }
 static bool has_ext(const std::string& all, const char* e) { return (" " + all + " ").find(std::string(" ") + e + " ") != std::string::npos; }
 
-// ---- benchmark kernels: tiled GEMM C = A*B, TS x TS tiles in local memory ----------------
-static const char* kSrc = R"CLC(
-#ifdef USE_HALF
-#pragma OPENCL EXTENSION cl_khr_fp16 : enable
-typedef half T;
-#else
-typedef float T;
-#endif
+// ---- benchmark kernels ------------------------------------------------------------------
+// Variant 0: classic 16x16 tiles in local memory, one output per work-item (baseline).
+// Variants 1..: register-blocked 4x4 outputs per work-item with vector loads and no local memory.
+// A is passed transposed (At[k][m]) so both operands load as contiguous vectors; in training this
+// is free because the backward pass already needs op(A) with a transpose flag.
+static const char* kTiled = R"CLC(
 #define TS 16
 __kernel void gemm(const int N, __global const T* A, __global const T* B, __global T* C) {
   const int r = get_local_id(1), c = get_local_id(0);
@@ -105,6 +103,43 @@ __kernel void gemm(const int N, __global const T* A, __global const T* B, __glob
 }
 )CLC";
 
+static const char* kBlocked = R"CLC(
+__kernel void gemm(const int N, __global const T* At, __global const T* B, __global T* C) {
+  const int col = get_global_id(0), row = get_global_id(1);
+  ACC4 c0 = (ACC4)(0), c1 = (ACC4)(0), c2 = (ACC4)(0), c3 = (ACC4)(0);
+  for (int k = 0; k < N; ++k) {
+    const ACC4 a = TO_ACC4(vload4(row, At + (size_t)k * N));
+    const ACC4 b = TO_ACC4(vload4(col, B + (size_t)k * N));
+    c0 += a.s0 * b; c1 += a.s1 * b; c2 += a.s2 * b; c3 += a.s3 * b;
+  }
+  vstore4(FROM_ACC4(c0), col, C + (size_t)(4 * row + 0) * N);
+  vstore4(FROM_ACC4(c1), col, C + (size_t)(4 * row + 1) * N);
+  vstore4(FROM_ACC4(c2), col, C + (size_t)(4 * row + 2) * N);
+  vstore4(FROM_ACC4(c3), col, C + (size_t)(4 * row + 3) * N);
+}
+)CLC";
+
+struct Variant {
+  const char* name;
+  bool half_io;        // buffers hold fp16
+  bool half_acc;       // accumulate in fp16 (else fp32)
+  bool blocked;        // 4x4 register-blocked kernel
+  size_t lx, ly;       // work-group size
+  double tol;
+};
+
+static std::string variant_source(const Variant& v) {
+  std::string s;
+  if (v.half_io) s += "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n";
+  s += v.half_io ? "typedef half T;\n" : "typedef float T;\n";
+  if (v.blocked) {
+    s += v.half_acc ? "typedef half ACC; typedef half4 ACC4;\n#define TO_ACC4(x) (x)\n#define FROM_ACC4(x) (x)\n"
+        : v.half_io ? "typedef float ACC; typedef float4 ACC4;\n#define TO_ACC4(x) convert_float4(x)\n#define FROM_ACC4(x) convert_half4(x)\n"
+                    : "typedef float ACC; typedef float4 ACC4;\n#define TO_ACC4(x) (x)\n#define FROM_ACC4(x) (x)\n";
+  }
+  return s + (v.blocked ? kBlocked : kTiled);
+}
+
 static uint16_t to_half(float f) {  // round-to-nearest-even float -> IEEE half (normal range is enough here)
   uint32_t x; std::memcpy(&x, &f, 4);
   const uint32_t sign = (x >> 16) & 0x8000u; int exp = static_cast<int>((x >> 23) & 0xFF) - 127 + 15;
@@ -121,45 +156,46 @@ static float from_half(uint16_t h) {
   return (h & 0x8000) ? -v : v;
 }
 
-static void bench(CL& c, cl_context ctx, cl_command_queue q, cl_device_id dev, bool half, int N, const std::vector<float>& A, const std::vector<float>& B) {
-  const char* tag = half ? "fp16" : "fp32";
+static void run_variant(CL& c, cl_context ctx, cl_command_queue q, cl_device_id dev, const Variant& v, int N,
+                        const std::vector<float>& A, const std::vector<float>& At, const std::vector<float>& B,
+                        const std::vector<float>& ref) {
   cl_int err = 0;
-  const char* src = kSrc; size_t len = std::strlen(kSrc);
+  const std::string src_s = variant_source(v);
+  const char* src = src_s.c_str(); size_t len = src_s.size();
   cl_program prog = c.CreateProgram(ctx, 1, &src, &len, &err);
-  const char* opts = half ? "-DUSE_HALF" : "";
-  if (c.Build(prog, 1, &dev, opts, nullptr, nullptr) != 0) {
+  if (c.Build(prog, 1, &dev, "", nullptr, nullptr) != 0) {
     std::string log(4096, '\0'); c.BuildInfo(prog, dev, BUILD_LOG, log.size(), log.data(), nullptr);
-    std::printf("  %s: kernel build failed: %s\n", tag, log.c_str()); return;
+    std::printf("  %-34s build failed: %s\n", v.name, log.c_str()); return;
   }
   cl_kernel k = c.CreateKernel(prog, "gemm", &err);
-  const size_t elt = half ? 2 : 4, count = static_cast<size_t>(N) * N;
+  const size_t elt = v.half_io ? 2 : 4, count = static_cast<size_t>(N) * N;
+  const std::vector<float>& left = v.blocked ? At : A;
   std::vector<uint16_t> ha(count), hb(count);
-  if (half) for (size_t i = 0; i < count; ++i) { ha[i] = to_half(A[i]); hb[i] = to_half(B[i]); }
-  cl_mem ba = c.CreateBuffer(ctx, MEM_RO | MEM_COPY, count * elt, half ? static_cast<void*>(ha.data()) : const_cast<float*>(A.data()), &err);
-  cl_mem bb = c.CreateBuffer(ctx, MEM_RO | MEM_COPY, count * elt, half ? static_cast<void*>(hb.data()) : const_cast<float*>(B.data()), &err);
+  if (v.half_io) for (size_t i = 0; i < count; ++i) { ha[i] = to_half(left[i]); hb[i] = to_half(B[i]); }
+  cl_mem ba = c.CreateBuffer(ctx, MEM_RO | MEM_COPY, count * elt, v.half_io ? static_cast<void*>(ha.data()) : const_cast<float*>(left.data()), &err);
+  cl_mem bb = c.CreateBuffer(ctx, MEM_RO | MEM_COPY, count * elt, v.half_io ? static_cast<void*>(hb.data()) : const_cast<float*>(B.data()), &err);
   cl_mem bc = c.CreateBuffer(ctx, MEM_RW, count * elt, nullptr, &err);
   const cl_int n = N;
   c.SetArg(k, 0, sizeof n, &n); c.SetArg(k, 1, sizeof ba, &ba); c.SetArg(k, 2, sizeof bb, &bb); c.SetArg(k, 3, sizeof bc, &bc);
-  const size_t g[2] = {static_cast<size_t>(N), static_cast<size_t>(N)}, l[2] = {16, 16};
+  const size_t d = v.blocked ? static_cast<size_t>(N) / 4 : static_cast<size_t>(N);
+  const size_t g[2] = {d, d}, l[2] = {v.lx, v.ly};
   double best = 1e30;
-  for (int it = 0; it < 6; ++it) {  // first run warms up / compiles lazily
+  for (int it = 0; it < 8; ++it) {  // first run warms up / compiles lazily
     cl_event ev = nullptr;
-    if (c.Enqueue(q, k, 2, nullptr, g, l, 0, nullptr, &ev) != 0) { std::printf("  %s: enqueue failed\n", tag); return; }
+    if (c.Enqueue(q, k, 2, nullptr, g, l, 0, nullptr, &ev) != 0) { std::printf("  %-34s enqueue failed\n", v.name); return; }
     c.Finish(q);
     cl_ulong t0 = 0, t1 = 0; c.EventInfo(ev, PROF_START, 8, &t0, nullptr); c.EventInfo(ev, PROF_END, 8, &t1, nullptr);
     if (it > 0) best = std::min(best, static_cast<double>(t1 - t0) * 1e-9);
   }
-  std::vector<uint16_t> rh(half ? count : 0); std::vector<float> rf(half ? 0 : count);
-  c.Read(q, bc, 1, 0, count * elt, half ? static_cast<void*>(rh.data()) : rf.data(), 0, nullptr, nullptr);
-  // verify a sample of rows against the CPU kernel
-  std::vector<float> ref(count); aic::cpu::k::gemm(A.data(), B.data(), ref.data(), N, N, N, false, false);
+  std::vector<uint16_t> rh(v.half_io ? count : 0); std::vector<float> rf(v.half_io ? 0 : count);
+  c.Read(q, bc, 1, 0, count * elt, v.half_io ? static_cast<void*>(rh.data()) : rf.data(), 0, nullptr, nullptr);
   double worst = 0;
   for (size_t i = 0; i < count; i += 97) {
-    const double got = half ? from_half(rh[i]) : rf[i];
+    const double got = v.half_io ? from_half(rh[i]) : rf[i];
     worst = std::max(worst, std::fabs(got - ref[i]) / std::max(1.0, std::fabs(static_cast<double>(ref[i]))));
   }
-  std::printf("  device %s tiled gemm %dx%d: %.1f GFLOP/s (%.2f ms), max rel err vs CPU %.2e %s\n", tag, N, N,
-              2.0 * N * N * N / best * 1e-9, best * 1e3, worst, worst < (half ? 5e-2 : 1e-3) ? "[ok]" : "[MISMATCH]");
+  std::printf("  %-34s %7.1f GFLOP/s (%6.2f ms)  max rel err %.1e %s\n", v.name, 2.0 * N * N * N / best * 1e-9, best * 1e3,
+              worst, worst < v.tol ? "[ok]" : "[MISMATCH]");
 }
 
 int main() {
@@ -214,9 +250,24 @@ int main() {
   std::vector<float> A(static_cast<size_t>(N) * N), B(A.size());
   uint32_t s = 12345; auto rnd = [&]() { s = s * 1664525u + 1013904223u; return (static_cast<float>(s >> 8) / 16777216.0f - 0.5f); };
   for (auto& v : A) v = rnd(); for (auto& v : B) v = rnd();
-  bench(c, ctx, q, pick, false, N, A, B);
-  if (has_ext(dev_str(c, pick, DEV_EXT), "cl_khr_fp16")) bench(c, ctx, q, pick, true, N, A, B);
-  else std::printf("  fp16 skipped: cl_khr_fp16 not available\n");
+  std::vector<float> At(A.size()), ref(A.size());
+  for (int i = 0; i < N; ++i) for (int j = 0; j < N; ++j) At[static_cast<size_t>(j) * N + i] = A[static_cast<size_t>(i) * N + j];
+  aic::cpu::k::gemm(A.data(), B.data(), ref.data(), N, N, N, false, false);
+  const bool fp16 = has_ext(dev_str(c, pick, DEV_EXT), "cl_khr_fp16");
+  std::vector<Variant> vs = {
+      {"fp32 tiled-local 16x16 (baseline)", false, false, false, 16, 16, 1e-3},
+      {"fp32 4x4-blocked wg8x8", false, false, true, 8, 8, 1e-3},
+      {"fp32 4x4-blocked wg16x16", false, false, true, 16, 16, 1e-3},
+      {"fp32 4x4-blocked wg4x4", false, false, true, 4, 4, 1e-3},
+  };
+  if (fp16) {
+    vs.push_back({"fp16-in fp32-acc 4x4 wg8x8", true, false, true, 8, 8, 2e-2});
+    vs.push_back({"fp16-in fp32-acc 4x4 wg16x16", true, false, true, 16, 16, 2e-2});
+    vs.push_back({"fp16-in fp16-acc 4x4 wg8x8", true, true, true, 8, 8, 2e-1});
+    vs.push_back({"fp16-in fp16-acc 4x4 wg16x16", true, true, true, 16, 16, 2e-1});
+  } else std::printf("  fp16 variants skipped: cl_khr_fp16 not available\n");
+  std::printf("  matrix size %dx%d\n", N, N);
+  for (const Variant& v : vs) run_variant(c, ctx, q, pick, v, N, A, At, B, ref);
   // CPU reference speed on the same kernel code the tests use (single thread, naive)
   const int M = 256; std::vector<float> cc(static_cast<size_t>(M) * M), a2(cc.size(), 0.5f), b2(cc.size(), 0.5f);
   auto t0 = std::chrono::steady_clock::now(); aic::cpu::k::gemm(a2.data(), b2.data(), cc.data(), M, M, M, false, false);

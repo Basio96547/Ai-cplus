@@ -1,0 +1,96 @@
+#include "runtime/executor.h"
+
+#include <stdexcept>
+
+#include "backends/cpu/kernels.h"
+
+namespace aic {
+
+Program compile(Graph g, int loss, std::vector<int> extra_keep) {
+  Program p;
+  GradResult gr = build_backward(g, loss);
+  p.loss = loss;
+  p.param_grads = std::move(gr.param_grads);
+  std::vector<int> keep{loss};
+  keep.insert(keep.end(), extra_keep.begin(), extra_keep.end());
+  for (auto& pg : p.param_grads) keep.push_back(pg.second);
+  p.plan = plan_memory(g, keep);
+  p.graph = std::move(g);
+  return p;
+}
+
+Executor::Executor(Program p) : prog_(std::move(p)) {
+  arena_.assign(prog_.plan.arena_floats, 0.0f);
+  ext_.resize(prog_.graph.size());
+  for (size_t i = 0; i < prog_.graph.size(); ++i) {
+    const Node& n = prog_.graph.node(static_cast<int>(i));
+    if (n.op == Op::Input || n.op == Op::Param) ext_[i] = Tensor(n.shape);
+  }
+}
+
+float* Executor::ptr(int id) {
+  const Node& n = prog_.graph.node(id);
+  if (n.op == Op::Input || n.op == Op::Param) return ext_[static_cast<size_t>(id)].data();
+  return arena_.data() + prog_.plan.offset[static_cast<size_t>(id)];
+}
+const float* Executor::ptr(int id) const { return const_cast<Executor*>(this)->ptr(id); }
+
+Tensor& Executor::param(int node) {
+  if (prog_.graph.node(node).op != Op::Param) throw std::invalid_argument("executor: not a param");
+  return ext_[static_cast<size_t>(node)];
+}
+
+void Executor::set_input(int node, const Tensor& t) {
+  if (prog_.graph.node(node).op != Op::Input) throw std::invalid_argument("executor: not an input");
+  if (t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("executor: input shape mismatch");
+  ext_[static_cast<size_t>(node)] = t;
+}
+
+float Executor::loss() const { return *ptr(prog_.loss); }
+const float* Executor::value(int node) const { return ptr(node); }
+
+void Executor::run() {
+  namespace K = cpu::k;
+  const Graph& g = prog_.graph;
+  for (int id = 0; id < static_cast<int>(g.size()); ++id) {
+    const Node& n = g.node(id);
+    if (n.op == Op::Input || n.op == Op::Param) continue;
+    float* out = ptr(id);
+    auto in = [&](int i) { return ptr(n.in[static_cast<size_t>(i)]); };
+    auto shp = [&](int i) -> const std::vector<int64_t>& { return g.node(n.in[static_cast<size_t>(i)]).shape; };
+    const int64_t cnt = numel_of(n.shape);
+    auto conv_dims = [&](const std::vector<int64_t>& xs, const std::vector<int64_t>& ws, const std::vector<int64_t>& ys, int pad) {
+      return K::ConvDims{xs[0], xs[1], xs[2], xs[3], ws[0], ws[2], ws[3], pad, ys[2], ys[3]};
+    };
+    switch (n.op) {
+      case Op::MatMul: {
+        const auto& sa = shp(0);
+        const bool ta = n.attr[0];
+        const int64_t Kdim = ta ? sa[0] : sa[1];
+        K::gemm(in(0), in(1), out, n.shape[0], Kdim, n.shape[1], ta, n.attr[1]);
+        break;
+      }
+      case Op::AddBias: K::add_bias(in(0), in(1), out, n.shape[0], n.shape[1]); break;
+      case Op::Relu: K::relu(in(0), out, cnt); break;
+      case Op::Tanh: K::tanh_fwd(in(0), out, cnt); break;
+      case Op::Reshape: K::copy(in(0), out, cnt); break;
+      case Op::Conv2d: K::conv2d(in(0), in(1), in(2), out, conv_dims(shp(0), shp(1), n.shape, n.attr[0])); break;
+      case Op::MaxPool2: { const auto& s = shp(0); K::maxpool2(in(0), out, s[0], s[1], s[2], s[3]); break; }
+      case Op::SoftmaxCE: *out = K::softmax_ce(in(0), in(1), shp(0)[0], shp(0)[1]); break;
+      case Op::Mse: *out = K::mse(in(0), in(1), numel_of(shp(0))); break;
+      case Op::Add: K::add(in(0), in(1), out, cnt); break;
+      case Op::SumRows: K::sum_rows(in(0), out, shp(0)[0], shp(0)[1]); break;
+      case Op::ReluGrad: K::relu_grad(in(0), in(1), out, cnt); break;
+      case Op::TanhGrad: K::tanh_grad(in(0), in(1), out, cnt); break;
+      case Op::Conv2dGradX: K::conv2d_gx(in(0), in(1), out, conv_dims(n.shape, shp(0), shp(1), n.attr[0])); break;
+      case Op::Conv2dGradW: K::conv2d_gw(in(0), in(1), out, conv_dims(shp(0), n.shape, shp(1), n.attr[0])); break;
+      case Op::Conv2dGradB: { const auto& s = shp(0); K::conv2d_gb(in(0), out, K::ConvDims{s[0], 0, 0, 0, s[1], 0, 0, 0, s[2], s[3]}); break; }
+      case Op::MaxPool2Grad: { const auto& s = shp(0); K::maxpool2_grad(in(0), in(1), out, s[0], s[1], s[2], s[3]); break; }
+      case Op::SoftmaxCEGrad: K::softmax_ce_grad(in(0), in(1), out, shp(0)[0], shp(0)[1]); break;
+      case Op::MseGrad: K::mse_grad(in(0), in(1), out, cnt); break;
+      default: throw std::logic_error("executor: unhandled op");
+    }
+  }
+}
+
+}  // namespace aic

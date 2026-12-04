@@ -205,8 +205,8 @@ tools/       CLI للتدريب والقياس على الجهاز
 
 | المرحلة | المحتوى | معيار النجاح | المدة |
 |---|---|---|---|
-| 0. الأساس | CMake + NDK، CI، tensor، IR، CPU مرجعي | gradient-check ينجح لكل op | 3–4 أسابيع |
-| 1. المترجم | AOT autodiff، passes، memory planner، trainer | MLP و CNN يتدرّبان على CPU ويطابقان PyTorch | 5–6 أسابيع |
+| 0. الأساس ✅ | CMake + NDK، CI، tensor، IR، CPU مرجعي | gradient-check ينجح لكل op | 3–4 أسابيع |
+| 1. المترجم ✅ | AOT autodiff، memory planner، executor، optimizers | MLP و CNN يتدرّبان على CPU؛ المطابقة مع PyTorch **لم تُنفَّذ بعد** (انظر الحالة) | 5–6 أسابيع |
 | 2. Adreno | OpenCL runtime، kernels fp16/fp32، scheduler | CNN أسرع من CPU بوضوح على هاتف حقيقي، بنفس الدقة | 8–10 أسابيع |
 | 3. Transformers + PEFT | attention، layernorm، LoRA/QLoRA، checkpoint، حاكم حراري | LoRA لنموذج لغة صغير على الهاتف دون قتل العملية | 6–8 أسابيع |
 | 4أ. Hexagon (A) | QNN للـ backbone المجمّد + وصفة head-only فوقه | backbone على HTP + رأس على Adreno في حلقة واحدة | 4–5 أسابيع |

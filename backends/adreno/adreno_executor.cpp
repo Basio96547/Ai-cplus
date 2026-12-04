@@ -36,6 +36,19 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     if (n.op == Op::RmsNormGradW) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
   }
+  // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
+  // [in][out] copy made once at upload time, so those products run on the coalesced 8x4 kernel.
+  bt_.assign(g.size(), nullptr);
+  std::vector<char> updated(g.size(), 0);  // parameters the optimizer will change must not have a copy
+  for (const auto& pg : prog_.param_grads) updated[static_cast<size_t>(pg.first)] = 1;
+  for (int i = 0; i < static_cast<int>(g.size()); ++i) {
+    const Node& n = g.node(i);
+    if (n.op != Op::MatMul || n.attr[0] || !n.attr[1]) continue;
+    const Node& w = g.node(n.in[1]);
+    const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]);
+    if (w.op == Op::Param && !updated[static_cast<size_t>(n.in[1])] && M % 8 == 0 && N % 4 == 0 && !bt_[static_cast<size_t>(n.in[1])])
+      bt_[static_cast<size_t>(n.in[1])] = dev_.alloc(bytes(n.in[1]));
+  }
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
 }
 
@@ -44,6 +57,7 @@ AdrenoExecutor::~AdrenoExecutor() {
   for (size_t i = 0; i < buf_.size(); ++i) dev_.release(buf_[i]);  // sub-buffers before their parent
   for (cl_mem m : state1_) dev_.release(m);
   for (cl_mem m : state2_) dev_.release(m);
+  for (cl_mem m : bt_) if (m) dev_.release(m);
   dev_.release(scratch_a_); dev_.release(scratch_b_); dev_.release(scratch_r_);
   dev_.release(arena_);
 }
@@ -51,6 +65,12 @@ AdrenoExecutor::~AdrenoExecutor() {
 void AdrenoExecutor::set_param(int node, const Tensor& t) {
   if (prog_.graph.node(node).op != Op::Param || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad param");
   dev_.write(buf_[node], t.data(), bytes(node));
+  if (bt_[static_cast<size_t>(node)]) {
+    const size_t r = static_cast<size_t>(t.dim(0)), c = static_cast<size_t>(t.dim(1));
+    std::vector<float> tr(r * c);
+    for (size_t i = 0; i < r; ++i) for (size_t j = 0; j < c; ++j) tr[j * r + i] = t[i * c + j];
+    dev_.write(bt_[static_cast<size_t>(node)], tr.data(), bytes(node));
+  }
 }
 Tensor AdrenoExecutor::get_param(int node) {
   if (prog_.graph.node(node).op != Op::Param) throw std::invalid_argument("gpu: not a param");
@@ -84,7 +104,9 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
   const bool ta = n.attr[0], tb = n.attr[1];
   const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]), K = static_cast<int>(ta ? sa[0] : sa[1]);
   cl_mem A = buf_[n.in[0]], B = buf_[n.in[1]], C = buf_[id];
-  if (!ta && tb && M % 4 == 0 && N % 4 == 0 && K % 4 == 0 && K > 0) {  // C = A B^T, both read along K
+  cl_mem wt = tb ? bt_[static_cast<size_t>(n.in[1])] : nullptr;  // pre-transposed frozen weight, if any
+  const bool use_wt = wt && M % 8 == 0 && N % 4 == 0 && K > 0;
+  if (!use_wt && !ta && tb && M % 4 == 0 && N % 4 == 0 && K % 4 == 0 && K > 0) {  // C = A B^T, both read along K
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 4);
     std::vector<size_t> local;
     if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
@@ -95,7 +117,8 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
       dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16});
       at = scratch_a_;
     }
-    if (tb) {   // B is [N][K]; the kernel wants [K][N]
+    if (use_wt) bk = wt;
+    else if (tb) {   // B is [N][K]; the kernel wants [K][N]
       dev_.launch("transpose", {N, K, B, scratch_b_}, {up(K, 16), up(N, 16)}, {16, 16});
       bk = scratch_b_;
     }
@@ -157,10 +180,10 @@ void AdrenoExecutor::run() {
       }
       case Op::SoftmaxCE: {
         const int B = (int)shp(0)[0], C = (int)shp(0)[1];
-        dev_.launch("ce_rows", {B, C, in(0), in(1), scratch_r_}, {up(static_cast<size_t>(B), 64)}, {64});
+        dev_.launch("ce_rows", {B, C, in(0), in(1), scratch_r_}, {static_cast<size_t>(B) * 256}, {256});
         dev_.launch("reduce_sum_scale", {B, 1.0f / static_cast<float>(B), scratch_r_, out}, {256}, {256}); break;
       }
-      case Op::SoftmaxCEGrad: dev_.launch("ce_grad", {(int)shp(0)[0], (int)shp(0)[1], in(0), in(1), out}, {up(static_cast<size_t>(shp(0)[0]), 64)}, {64}); break;
+      case Op::SoftmaxCEGrad: dev_.launch("ce_grad", {(int)shp(0)[0], (int)shp(0)[1], in(0), in(1), out}, {static_cast<size_t>(shp(0)[0]) * 256}, {256}); break;
       case Op::Mse: {
         const int c = (int)numel_of(shp(0));
         dev_.launch("sqdiff", {c, in(0), in(1), scratch_r_}, {up(static_cast<size_t>(c), 64)}, {64});

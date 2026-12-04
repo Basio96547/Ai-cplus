@@ -53,6 +53,7 @@ class AdrenoExecutor {
   cl::cl_mem scratch_a_ = nullptr, scratch_b_ = nullptr, scratch_r_ = nullptr;
   enum class Opt { None, SGD, AdamW } opt_ = Opt::None;
   GpuSGD sgd_; GpuAdamW adamw_;
+  std::vector<cl::cl_mem> bt_;           // per node: transposed copy of a frozen weight (right operand of x W^T)
   std::vector<cl::cl_mem> state1_, state2_;
   long step_ = 0;
   bool profile_ = false;

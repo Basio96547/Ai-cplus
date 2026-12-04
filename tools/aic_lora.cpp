@@ -324,11 +324,11 @@ int cmd_profile(const Args& a, cl::Device& dev) {
   const auto& ms = r.gpu->node_ms();
   const Graph& pg = r.gpu->program().graph;
   std::map<std::string, std::pair<double, int>> by_op, by_mm;
-  double total = 0;
+  double total = 0, ovh = 1e9;  // ovh: per-node synchronisation cost, estimated as the fastest node
   for (size_t i = 0; i < ms.size(); ++i) {
     const Node& n = pg.node(static_cast<int>(i));
     if (n.op == Op::Input || n.op == Op::Param) continue;
-    total += ms[i];
+    total += ms[i]; ovh = std::min(ovh, ms[i]);
     auto& e = by_op[op_name(n.op)]; e.first += ms[i]; ++e.second;
     if (n.op == Op::MatMul) {
       const auto& sa = pg.node(n.in[0]).shape;
@@ -337,12 +337,13 @@ int cmd_profile(const Args& a, cl::Device& dev) {
       m.first += ms[i]; ++m.second;
     }
   }
-  std::printf("%s step, batch %d x seq %d: %.1f ms unprofiled, %.1f ms with per-node sync\n", fwd ? "forward" : "train", cfg.batch, cfg.seq, plain_ms, total);
+  std::printf("%s step, batch %d x seq %d: %.1f ms unprofiled, %.1f ms with per-node sync (sync overhead ~%.2f ms/node)\n", fwd ? "forward" : "train", cfg.batch, cfg.seq, plain_ms, total, ovh);
   auto print = [&](const char* title, std::map<std::string, std::pair<double, int>>& m, size_t top) {
     std::vector<std::pair<std::string, std::pair<double, int>>> v(m.begin(), m.end());
     std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second.first > y.second.first; });
     std::printf("\n%s\n", title);
-    for (size_t i = 0; i < v.size() && i < top; ++i) std::printf("  %-44s %8.1f ms %5.1f%%  x%d\n", v[i].first.c_str(), v[i].second.first, 100 * v[i].second.first / total, v[i].second.second);
+    for (size_t i = 0; i < v.size() && i < top; ++i)
+      std::printf("  %-44s %8.1f ms (net %7.1f)  x%d\n", v[i].first.c_str(), v[i].second.first, v[i].second.first - ovh * v[i].second.second, v[i].second.second);
   };
   print("time by op:", by_op, 12);
   print("matmul by shape:", by_mm, 10);

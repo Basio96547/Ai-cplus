@@ -62,20 +62,42 @@ __kernel void reduce_sum_scale(const int n, const float scale, __global const fl
   for (int s = 128; s > 0; s >>= 1) { if (t < s) sh[t] += sh[t + s]; barrier(CLK_LOCAL_MEM_FENCE); }
   if (t == 0) out[0] = sh[0] * scale;
 }
+// Softmax cross-entropy over wide rows (vocab-sized): one 256-lane work-group per row.
+#define CEW 256
+inline float ce_max(__local float* red, float v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = CEW / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
+  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+inline float ce_sum(__local float* red, float v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = CEW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
 __kernel void ce_rows(const int B, const int C, __global const float* lg, __global const float* lab, __global float* rowloss) {
-  const int b = get_global_id(0); if (b >= B) return;
+  const int b = get_group_id(0); if (b >= B) return;
+  const int l = get_local_id(0);
+  __local float red[CEW];
   __global const float* r = lg + (size_t)b * C;
-  float mx = r[0]; for (int c = 1; c < C; ++c) mx = fmax(mx, r[c]);
-  float se = 0.0f; for (int c = 0; c < C; ++c) se += exp(r[c] - mx);
-  rowloss[b] = log(se) + mx - r[(int)lab[b]];
+  float mx = -INFINITY; for (int c = l; c < C; c += CEW) mx = fmax(mx, r[c]);
+  mx = ce_max(red, mx);
+  float se = 0.0f; for (int c = l; c < C; c += CEW) se += exp(r[c] - mx);
+  se = ce_sum(red, se);
+  if (l == 0) rowloss[b] = log(se) + mx - r[(int)lab[b]];
 }
 __kernel void ce_grad(const int B, const int C, __global const float* lg, __global const float* lab, __global float* d) {
-  const int b = get_global_id(0); if (b >= B) return;
+  const int b = get_group_id(0); if (b >= B) return;
+  const int l = get_local_id(0);
+  __local float red[CEW];
   __global const float* r = lg + (size_t)b * C;
-  float mx = r[0]; for (int c = 1; c < C; ++c) mx = fmax(mx, r[c]);
-  float se = 0.0f; for (int c = 0; c < C; ++c) se += exp(r[c] - mx);
+  float mx = -INFINITY; for (int c = l; c < C; c += CEW) mx = fmax(mx, r[c]);
+  mx = ce_max(red, mx);
+  float se = 0.0f; for (int c = l; c < C; c += CEW) se += exp(r[c] - mx);
+  se = ce_sum(red, se);
   const int y = (int)lab[b];
-  for (int c = 0; c < C; ++c) d[(size_t)b * C + c] = (exp(r[c] - mx) / se - (c == y ? 1.0f : 0.0f)) / (float)B;
+  for (int c = l; c < C; c += CEW) d[(size_t)b * C + c] = (exp(r[c] - mx) / se - (c == y ? 1.0f : 0.0f)) / (float)B;
 }
 __kernel void sqdiff(const int n, __global const float* p, __global const float* t, __global float* out) { const int i = get_global_id(0); if (i < n) { const float d = p[i] - t[i]; out[i] = d * d; } }
 __kernel void mse_grad(const int n, __global const float* p, __global const float* t, __global float* d) { const int i = get_global_id(0); if (i < n) d[i] = 2.0f / (float)n * (p[i] - t[i]); }

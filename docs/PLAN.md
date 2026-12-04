@@ -1,0 +1,208 @@
+# خطة منصة تدريب الذكاء الاصطناعي على Adreno و Hexagon
+
+> **حالة الوثيقة:** مسودة أولى. البحث المعمّق أُوقف لتقليل التكلفة، فالتفاصيل الخاصة بـ Qualcomm مبنية على معرفة عامة وبحثين سريعين فقط. كل نقطة عليها علامة ⚠️ يجب تأكيدها على جهاز حقيقي قبل الاعتماد عليها (القائمة في القسم 11).
+
+## 1. الخلاصة
+
+- **الهدف:** محرك تدريب (وليس تشغيل فقط) يعمل على شرائح Snapdragon: الـ GPU ‏(Adreno) والـ DSP/NPU ‏(Hexagon)، والـ CPU للتنسيق والاحتياط.
+- **اللغة:** C++20. لا توجد لغة أسرع منها فعلياً لهذا المشروع (التفصيل في القسم 2).
+- **البنية:** graph ثابت + تفاضل تلقائي وقت الترجمة (AOT autodiff) + مخطِّط ذاكرة + طبقة backends موحّدة.
+- **توزيع العمل:** Adreno ينفّذ الـ backward بالأرقام العشرية (fp16/fp32). Hexagon ينفّذ الـ forward للأجزاء المجمّدة والمكمَّمة، والتدريب بالأعداد الصحيحة، ومعالجة البيانات.
+- **أنواع التدريب:** كلها "وصفات" (recipes) فوق نواة واحدة، كل وصفة لها مكانها على العتاد (القسم 5).
+
+## 2. اختيار اللغة
+
+| اللغة | السرعة مقابل C++ | الحكم |
+|---|---|---|
+| C++20 | المرجع | **المختارة.** كل SDKs كوالكوم (Hexagon SDK، QNN/QAIRT، OpenCL) واجهاتها C/C++، و toolchain الـ Hexagon مبني على clang |
+| C | مساوية | أقل تجريداً بلا فائدة في السرعة. تُستخدم فقط للـ ABI العام |
+| Rust | مساوية (نفس LLVM) | دعم Hexagon ضعيف ⚠️ وتكلفة ربط عالية مع SDKs كوالكوم |
+| Zig / Mojo / Julia | مساوية أو أقل | غير ناضجة لهذه الأهداف |
+
+السرعة الحقيقية لا تأتي من لغة النواة بل من **الـ kernels**، وهذه تُكتب بلغات العتاد نفسه:
+
+- **Adreno:** ‏OpenCL C (مع Vulkan compute كخيار لاحق).
+- **Hexagon:** ‏HVX intrinsics و HMX، مع assembly للحلقات الحرجة فقط.
+- **CPU:** ‏NEON intrinsics (و SVE2/SME2 حيث تتوفر ⚠️).
+
+إعدادات البناء: `-O3`، ThinLTO، PGO للمسارات الساخنة، `-fno-exceptions -fno-rtti` داخل النواة، CMake + Ninja + Android NDK + Hexagon SDK toolchain.
+
+## 3. البنية المعمارية
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ واجهات: C ABI ثابت │ C++ API │ Kotlin/JNI │ Python       │
+├──────────────────────────────────────────────────────────┤
+│ Recipes: أنواع التدريب (LoRA, QAT, Federated, ...)       │
+├──────────────────────────────────────────────────────────┤
+│ Trainer: حلقة التدريب، optimizers، losses، checkpoints   │
+├──────────────────────────────────────────────────────────┤
+│ Compiler: IR ← autodiff ← تحسينات ← تقسيم على الأجهزة    │
+│           ← تخطيط الذاكرة ← خطة تنفيذ                    │
+├──────────────────────────────────────────────────────────┤
+│ Runtime: scheduler، ذاكرة مشتركة، حاكم حراري             │
+├───────────────┬──────────────────┬───────────────────────┤
+│ CPU (NEON)    │ Adreno (OpenCL)  │ Hexagon (HVX/HMX/QNN) │
+└───────────────┴──────────────────┴───────────────────────┘
+```
+
+### 3.1 المترجم (Compiler) — قلب المشروع
+
+1. **IR خاص خفيف** بصيغة SSA مع shapes ثابتة. الاستيراد من ONNX (و PyTorch عبر تصديره إلى ONNX).
+2. **AOT autodiff:** الـ backward يُولَّد كـ graph عادي وقت الترجمة، لا tape وقت التشغيل. السبب: يسمح بحذف gradients الأجزاء المجمّدة كلياً، وبتخطيط الذاكرة مسبقاً، وهذا أهم شيء على الجوال.
+3. **تحسينات:** حذف الـ gradients غير المطلوبة، دمج العمليات (مثل conv+bias+activation)، constant folding، عمليات in-place.
+4. **التقسيم:** نموذج تكلفة يقرّر أي جزء يذهب لأي جهاز، مع احتساب تكلفة النقل بين الأجهزة.
+5. **مخطِّط الذاكرة:** تحليل liveness وحجز arena واحدة مسبقاً. لا يوجد أي `malloc` داخل حلقة التدريب.
+
+### 3.2 واجهة الـ Backend الموحّدة
+
+كل backend ينفّذ نفس الواجهة: `Device` و `Buffer` و `Kernel` و `Queue`. إضافة عتاد جديد = ملء جدول kernels فقط، بدون لمس المترجم.
+
+### 3.3 Runtime
+
+- **Scheduler غير متزامن:** لا `clFinish` داخل الحلقة. تحميل البيانات والـ augmentation يجريان على CPU/HVX بالتوازي مع تدريب الـ GPU.
+- **ذاكرة مشتركة zero-copy** بين CPU و GPU و DSP عبر dma-buf / AHardwareBuffer / rpcmem ⚠️.
+- **حاكم حراري:** يراقب Android Thermal API ويخفّض الحمل قبل أن يخنق النظام الأداء.
+- **Checkpoint ذرّي** (كتابة ثم rename) لأن Android قد يقتل العملية في أي لحظة.
+
+## 4. دور كل عتاد
+
+### 4.1 Adreno — المحرك الرئيسي للـ backward
+
+- OpenCL مع kernels خاصة بنا للـ forward والـ backward، بنسختين fp16 و fp32.
+- fp16 للـ activations مع loss scaling، ونسخة fp32 للأوزان الرئيسية لحماية دقة التحديث.
+- تخزين الـ program binaries بعد أول ترجمة لتفادي تأخير كل تشغيل.
+- خيار إضافي: OpenCL ML SDK من كوالكوم (`cl_qcom_ml_ops`). مقال كوالكوم 2021 يذكر دعم backward و weight update لكن بـ batch = 1، ولا أعرف حالته الحالية ⚠️. نعتمد على kernels خاصة بنا ونعامله كتسريع اختياري.
+- مرجع عملي للأداء: backend الـ OpenCL في llama.cpp، مساهمة من كوالكوم ومضبوط على Adreno.
+
+### 4.2 Hexagon — ثلاثة مسارات
+
+| المسار | الطريقة | الاستخدام |
+|---|---|---|
+| A. QNN/HTP | graph مكمَّم جاهز، forward فقط | تشغيل الجزء المجمّد (backbone / teacher) بأقل طاقة |
+| B. kernels خاصة | مكتبة skel على الـ DSP عبر FastRPC، بـ HVX و HMX | تدريب INT8، matmul، معالجة بيانات |
+| C. بلا backward | تدريب forward-only فوق المسار A | يحوّل NPU "للتشغيل فقط" إلى عتاد تدريب |
+
+- السابقة العملية للمسار B: ‏backend ‏`ggml-hexagon` في llama.cpp (يشغّل kernels عشرية خارج QNN على v73/v75/v79/v81، وأضيف له HMX matmul لاحقاً، مع حد ذاكرة نحو 3.5GB للجلسة). ندرس تصميمه قبل كتابة سطر.
+- Hexagon يُبنى **بعد** استقرار Adreno؛ هو الأصعب في الأدوات والتصحيح.
+
+### 4.3 CPU
+
+Backend مرجعي أولاً (صحيح قبل أن يكون سريعاً) تُقارن به كل النتائج، ثم NEON. يبقى الاحتياط لأي عملية غير مدعومة على الأجهزة الأخرى.
+
+## 5. أنواع التدريب
+
+كل نوع = recipe مستقلة فوق النواة المشتركة.
+
+| # | النوع | ما يُدرَّب | Adreno | Hexagon | المرحلة |
+|---|---|---|---|---|---|
+| 1 | Supervised من الصفر / full fine-tuning | كل الأوزان | forward + backward | معالجة بيانات (HVX) | 2 |
+| 2 | Mixed precision (fp16 + loss scaling) | — | أساسي | — | 2 |
+| 3 | Head-only / BitFit / sparse update | آخر طبقة أو الـ biases | تدريب الرأس | backbone مجمّد (مسار A) | 3 |
+| 4 | LoRA / QLoRA / DoRA | adapters صغيرة | adapters بـ fp16 | الأساس المكمَّم ⚠️ | 3 |
+| 5 | Knowledge distillation | الطالب | الطالب | المعلّم (مسار A) | 4 |
+| 6 | QAT (fake-quant + STE) | كل الأوزان | التدريب | التحقق والنشر على HTP | 4 |
+| 7 | Forward-only (zeroth-order مثل MeZO، forward-forward) | حسب الطريقة | اختياري | أساسي (مسار C) | 4 |
+| 8 | Self-supervised / contrastive | encoder | أساسي | augmentation | 4 |
+| 9 | Integer-only INT8 training | كل الأوزان | — | أساسي (مسار B) | 5 |
+| 10 | Federated (FedAvg، DP-SGD، secure aggregation) | محلي ثم تجميع | حسب الوصفة المحلية | حسب الوصفة المحلية | 5 |
+| 11 | Continual / online / test-time adaptation | جزئي | تحديثات صغيرة | forward | 5 |
+| 12 | Reinforcement learning (DQN، PPO) | شبكات صغيرة | التحديث | — (البيئة على CPU) | 5 |
+| 13 | Few-shot / meta-learning | prototypes أو رأس | أساسي | استخراج features | 6 |
+| 14 | Generative (LoRA للـ diffusion، textual inversion) | adapters / embeddings | أساسي + gradient checkpointing | — | 6 |
+
+مكوّنات مشتركة بين كل الوصفات:
+
+- **Optimizers:** ‏SGD+momentum، AdamW، Lion، Adafactor (ذاكرة أقل).
+- **تقنيات الذاكرة:** gradient accumulation، gradient checkpointing، تحديث جزئي للطبقات.
+- **Losses:** ‏cross-entropy، MSE، contrastive، KL (للـ distillation).
+
+ملاحظة: MAML الكامل يحتاج مشتقات من الدرجة الثانية. مؤجَّل لما بعد المرحلة 6، ونبدأ بـ ProtoNets.
+
+## 6. قواعد الأداء
+
+1. لا حجز ذاكرة داخل حلقة التدريب.
+2. لا نسخ بين الأجهزة؛ buffers مشتركة فقط.
+3. لا انتظار متزامن للـ GPU إلا عند قراءة الـ loss (كل N خطوة).
+4. كل kernel له اختبار صحة مقابل الـ CPU المرجعي + benchmark مسجَّل. لا يُدمج تحسين بدون رقم قبل/بعد.
+5. اختيار الـ kernel وقت الترجمة حسب الـ shape والجهاز، لا وقت التشغيل.
+6. الهدف يُقاس بـ: samples/sec، ذروة الذاكرة، الطاقة لكل خطوة، والحرارة بعد 10 دقائق.
+
+## 7. هيكل المستودع
+
+```
+core/        tensor, IR, shapes, أخطاء
+compiler/    autodiff, passes, partitioner, memory planner
+runtime/     scheduler, buffers, thermal, checkpoint
+backends/
+  cpu/       reference + NEON
+  adreno/    OpenCL runtime + kernels/*.cl
+  hexagon/   host (FastRPC) + dsp (skel: HVX/HMX) + qnn
+train/       optimizers, losses, trainer
+recipes/     وصفة لكل نوع تدريب
+io/          ONNX import, safetensors, datasets (mmap)
+bindings/    c/, jni/, python/
+tests/       gradient-check, golden (مقابل PyTorch)
+bench/       قياسات لكل kernel ولكل recipe
+tools/       CLI للتدريب والقياس على الجهاز
+```
+
+## 8. خارطة الطريق
+
+المدد تقديرية لفريق صغير (2–3 مطوّرين)، وتتغيّر حسب نتائج القسم 11.
+
+| المرحلة | المحتوى | معيار النجاح | المدة |
+|---|---|---|---|
+| 0. الأساس | CMake + NDK، CI، tensor، IR، CPU مرجعي | gradient-check ينجح لكل op | 3–4 أسابيع |
+| 1. المترجم | AOT autodiff، passes، memory planner، trainer | MLP و CNN يتدرّبان على CPU ويطابقان PyTorch | 5–6 أسابيع |
+| 2. Adreno | OpenCL runtime، kernels fp16/fp32، scheduler | CNN أسرع من CPU بوضوح على هاتف حقيقي، بنفس الدقة | 8–10 أسابيع |
+| 3. Transformers + PEFT | attention، layernorm، LoRA/QLoRA، checkpoint، حاكم حراري | LoRA لنموذج لغة صغير على الهاتف دون قتل العملية | 6–8 أسابيع |
+| 4. Hexagon (A + C) | QNN للأجزاء المجمّدة، forward-only، QAT، distillation | backbone على HTP + رأس على Adreno في حلقة واحدة | 8–10 أسابيع |
+| 5. Hexagon (B) + أنماط متقدمة | skel HVX/HMX، INT8 training، federated، continual، RL | تدريب INT8 كامل على الـ DSP | 10–12 أسبوعاً |
+| 6. المنتج | Kotlin SDK، Python، توثيق، generative، few-shot | تطبيق Android تجريبي يدرّب من الواجهة | 6–8 أسابيع |
+
+**قبل المرحلة 2:** أسبوع واحد لتجارب القسم 11 على جهاز حقيقي. نتائجها قد تغيّر ترتيب المراحل 4 و 5.
+
+## 9. الاختبار والقياس
+
+- **الصحة:** gradient check عددي لكل op، واختبارات golden مقابل PyTorch لكل recipe.
+- **بدون جهاز (CI):** ‏CPU مرجعي دائماً؛ OpenCL عبر PoCL؛ Hexagon عبر محاكي الـ SDK ⚠️.
+- **على الجهاز:** تشغيل ليلي للـ benchmarks على هاتف واحد على الأقل، مع تسجيل النتائج لكشف أي تراجع.
+- **الأدوات:** ‏Perfetto و simpleperf و Snapdragon Profiler، و HWASan لأخطاء الذاكرة.
+
+## 10. المخاطر
+
+| الخطر | الأثر | المعالجة |
+|---|---|---|
+| الوصول للـ DSP مقيّد على الهواتف التجارية (unsigned PD) ⚠️ | المسار B قد لا يعمل خارج لوحات التطوير | المسارات A و C لا تحتاجه؛ B يُختبر مبكراً |
+| دقة fp16 لا تكفي للـ gradients | تدريب غير مستقر | loss scaling + أوزان رئيسية fp32 |
+| اختلاف drivers بين الشركات المصنّعة | kernels تفشل على أجهزة معيّنة | فحص القدرات عند البدء + fallback للـ CPU |
+| الحرارة وقتل النظام للعملية | تدريب ينقطع | حاكم حراري + checkpoint متكرر + التدريب أثناء الشحن |
+| حدود الذاكرة | النماذج الكبيرة لا تدخل | PEFT و gradient checkpointing كخيار افتراضي |
+| شروط ترخيص SDKs كوالكوم ⚠️ | قيود على التوزيع | مراجعة قانونية قبل أي إصدار |
+| حجم المشروع | سنة أو أكثر | كل مرحلة تنتج شيئاً يعمل وحده |
+
+## 11. ما يجب تأكيده على جهاز حقيقي ⚠️
+
+1. نسخة OpenCL والـ extensions المتاحة على الهاتف المستهدف (`cl_khr_fp16`، امتدادات zero-copy من كوالكوم وأسماؤها الدقيقة).
+2. حالة OpenCL ML SDK اليوم: هل عمليات التدريب ما زالت مدعومة، وهل قيد batch = 1 باقٍ.
+3. هل يسمح الهاتف التجاري المستهدف بتحميل مكتبة skel غير موقّعة على الـ cDSP.
+4. الوصول لـ HMX خارج QNN على كل نسخة Hexagon مستهدفة، وحد الذاكرة الفعلي للجلسة.
+5. هل يقبل QNN/HTP أوزاناً متغيّرة كمدخلات (ضروري لـ QLoRA و MeZO على الـ NPU).
+6. توفر SVE2/SME2 على أنوية الـ CPU المستهدفة.
+7. دعم Rust لهدف Hexagon (فقط إن أردنا إعادة النظر في اللغة لاحقاً).
+8. شروط ترخيص وإعادة توزيع Hexagon SDK و QAIRT.
+
+## 12. الخطوة التالية
+
+1. تحديد الجهاز المستهدف الأول (هاتف Snapdragon حديث أو لوحة تطوير).
+2. تنفيذ تجارب القسم 11.
+3. بدء المرحلة 0.
+
+## المصادر المستخدمة في هذه المسودة
+
+- [Qualcomm: ML training at the edge (2021)](https://www.qualcomm.com/news/onq/2021/12/ml-training-edge-training-mobile-devices)
+- [Qualcomm: OpenCL ML SDK](https://www.qualcomm.com/developer/blog/2021/05/accelerate-your-models-our-opencl-ml-sdk)
+- [Qualcomm: OpenCL backend for llama.cpp on Adreno (2024)](https://www.qualcomm.com/developer/blog/2024/11/introducing-new-opn-cl-gpu-backend-llama-cpp-for-qualcomm-adreno-gpu)
+- [llama.cpp: Hexagon backend PR #16547](https://app.semanticdiff.com/gh/ggml-org/llama.cpp/pull/16547/overview)
+- [llama.cpp: Snapdragon backend docs](https://raw.githubusercontent.com/ggml-org/llama.cpp/HEAD/docs/backend/snapdragon/README.md)

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 namespace aic {
 
@@ -212,7 +213,7 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
     std::vector<size_t> local;
     if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
-    dev_.launch("gemm_blocked_h", {M, K, N, at, hb, C}, {gx, gy}, local);
+    launch_gemm2d("gemm_blocked_h", {M, K, N, at, hb, C}, gx, gy, local, 2.0 * M * N * K);
     return;
   }
   if (skinny_ok(N, K)) {
@@ -226,7 +227,7 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 4);
     std::vector<size_t> local;
     if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
-    dev_.launch("gemm_nt", {M, K, N, A, B, C}, {gx, gy}, local);
+    launch_gemm2d("gemm_nt", {M, K, N, A, B, C}, gx, gy, local, 2.0 * M * N * K);
   } else if (M % 8 == 0 && N % 4 == 0 && K > 0) {
     cl_mem at = A, bk = B;
     if (!ta) at = transposed_a(n.in[0], M, K);  // A is [M][K]; the kernel wants [K][M]
@@ -238,14 +239,63 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
     std::vector<size_t> local;
     if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};  // measured best shape on Adreno 830
-    dev_.launch("gemm_blocked", {M, K, N, at, bk, C}, {gx, gy}, local);
+    launch_gemm2d("gemm_blocked", {M, K, N, at, bk, C}, gx, gy, local, 2.0 * M * N * K);
   } else {
     dev_.launch("gemm_generic", {M, K, N, static_cast<int>(ta), static_cast<int>(tb), A, B, C}, {up(N, 8), up(M, 8)}, {8, 8});
   }
 }
 
+void AdrenoExecutor::set_pacing(Pacing p) {
+  p.share = std::min(1.0, std::max(0.2, p.share));
+  p.slice_ms = std::min(50.0, std::max(0.5, p.slice_ms));
+  pacing_ = p;
+  pace_on_ = p.share < 0.999;
+}
+
+void AdrenoExecutor::launch_gemm2d(const char* kernel, std::initializer_list<cl::Arg> args, size_t gx, size_t gy, std::vector<size_t> local,
+                                   double flops) {
+  batch_flops_ += flops;
+  size_t chunk = gy;
+  if (pace_on_ && !profile_) {
+    const double budget = std::max(1e6, pacing_.slice_ms * 0.5 * gflops_est_ * 1e6);  // flops one kernel may take
+    if (flops > budget) {
+      const size_t slices = std::min<size_t>(64, static_cast<size_t>(std::ceil(flops / budget)));
+      chunk = (gy + slices - 1) / slices;
+      if (!local.empty()) chunk = (chunk + local[1] - 1) / local[1] * local[1];  // keep work-group alignment
+      chunk = std::max<size_t>(1, std::min(chunk, gy));
+    }
+  }
+  if (chunk >= gy) { dev_.launch(kernel, args, {gx, gy}, local); return; }
+  for (size_t y0 = 0; y0 < gy; y0 += chunk) {
+    dev_.launch(kernel, args, {gx, std::min(chunk, gy - y0)}, local, {0, y0});
+    maybe_yield();
+  }
+}
+
+// After a burst of queued kernels: wait for it (sleeping, not spinning), learn how long it took, pause so
+// the share target holds, and resize the next burst toward `slice_ms`.
+void AdrenoExecutor::maybe_yield() {
+  if (!pace_on_ || profile_) return;
+  if (dev_.launch_count() - batch_start_ < batch_n_) return;
+  dev_.finish();
+  const auto now = std::chrono::steady_clock::now();
+  const double ms = std::chrono::duration<double, std::milli>(now - batch_t0_).count();
+  if (batch_flops_ > 0 && ms > 0.2) {  // rough GEMM speed, only trusted when the burst was mostly GEMM
+    const double g = batch_flops_ / (ms * 1e6);
+    gflops_est_ = std::min(3000.0, std::max(150.0, 0.7 * gflops_est_ + 0.3 * g));
+  }
+  if (ms > 1.5 * pacing_.slice_ms) batch_n_ = std::max<size_t>(2, batch_n_ * 2 / 3);
+  else if (ms < 0.6 * pacing_.slice_ms) batch_n_ = std::min<size_t>(512, batch_n_ * 3 / 2 + 1);
+  const double pause_ms = ms * (1.0 / pacing_.share - 1.0);
+  if (pause_ms > 0.05) std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long>(pause_ms * 1000)));
+  batch_start_ = dev_.launch_count();
+  batch_flops_ = 0;
+  batch_t0_ = std::chrono::steady_clock::now();
+}
+
 void AdrenoExecutor::run() {
   const Graph& g = prog_.graph;
+  batch_start_ = dev_.launch_count(); batch_flops_ = 0; batch_t0_ = std::chrono::steady_clock::now();
   for (auto& t : tslot_) t.node = -1;  // activations are new each run: forget cached transposes
   for (int id = 0; id < static_cast<int>(g.size()); ++id) {
     const Node& n = g.node(id);
@@ -338,6 +388,7 @@ void AdrenoExecutor::run() {
       }
       default: throw std::logic_error("gpu: unhandled op");
     }
+    maybe_yield();
     if (profile_) {
       dev_.finish();
       node_ms_[static_cast<size_t>(id)] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();

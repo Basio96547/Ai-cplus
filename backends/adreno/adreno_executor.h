@@ -5,6 +5,7 @@
 // forward + backward + optimizer enqueued back to back.
 #include <cstdint>
 #include <memory>
+#include <chrono>
 #include <vector>
 
 #include "backends/adreno/cl_api.h"
@@ -45,12 +46,21 @@ class AdrenoExecutor {
   void set_profile(bool on) { profile_ = on; node_ms_.assign(prog_.graph.size(), 0.0); }
   const std::vector<double>& node_ms() const { return node_ms_; }
   size_t launches() const { return dev_.launch_count(); }
+  // Graphics-friendly pacing: the GPU gets work in short bursts (about `slice_ms` long) with a pause after
+  // each so the compositor / other apps get their turn, and big GEMMs are cut into shorter kernels.
+  // `share` is the fraction of time the GPU is kept busy (0.2..1); 1 turns pacing off.
+  struct Pacing { double share = 1.0; double slice_ms = 6.0; };
+  void set_pacing(Pacing p);
+  const Pacing& pacing() const { return pacing_; }
   void set_lr(float lr) { sgd_.lr = lr; adamw_.lr = lr; }  // for schedules / warmup
   float train_step();               // run + optimizer update + loss read
   const Program& program() const { return prog_; }
 
  private:
   void launch_matmul(const Node& n, int id);
+  // 2-D GEMM launch, cut into row slices when pacing is on and the kernel would run longer than the slice budget.
+  void launch_gemm2d(const char* kernel, std::initializer_list<cl::Arg> args, size_t gx, size_t gy, std::vector<size_t> local, double flops);
+  void maybe_yield();               // pacing: after enough queued work, wait for it and pause
   cl::cl_mem transposed_a(int node, int M, int K);  // [K][M] copy of a [M][K] activation, cached within one run()
   size_t bytes(int node) const;
   Program prog_;
@@ -71,6 +81,11 @@ class AdrenoExecutor {
   uint64_t tclock_ = 0;
   size_t tcap_floats_ = 0;
   bool profile_ = false;
+  Pacing pacing_;
+  bool pace_on_ = false;
+  size_t batch_start_ = 0, batch_n_ = 16;              // launches in the current burst / burst size (adapts to slice_ms)
+  double batch_flops_ = 0, gflops_est_ = 300.0;        // GEMM flops queued in the burst / measured GEMM speed (GFLOP/s)
+  std::chrono::steady_clock::time_point batch_t0_;
   std::vector<double> node_ms_;
 };
 

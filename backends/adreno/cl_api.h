@@ -78,16 +78,23 @@ class Device {
   // AIC_SPIN_WAIT=1 restores the plain clFinish for comparison.
   void finish();
   // Enqueues `kernel` (compiled lazily, cached). `local` may be empty to let the driver choose.
-  void launch(const char* kernel, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local = {});
+  // `offset` (optional) shifts get_global_id(): used to run one big kernel as several shorter slices.
+  void launch(const char* kernel, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local = {},
+              std::vector<size_t> offset = {});
+  // How the context was created w.r.t. GPU priority: "low" (driver accepted a low-priority hint),
+  // "normal" (not requested / AIC_GPU_PRIORITY=normal) or "normal (low priority rejected by driver)".
+  const std::string& priority_status() const { return priority_; }
 
  private:
   void* lib_ = nullptr;
   cl_context ctx_ = nullptr;
   cl_command_queue q_ = nullptr;
   cl_device_id dev_ = nullptr;
+  cl_platform_id plat_ = nullptr;
   cl_program prog_ = nullptr;
   std::map<std::string, cl_kernel> kernels_;
   std::string name_;
+  std::string priority_ = "normal";
   size_t align_bytes_ = 128;
   size_t max_alloc_ = 0;
   size_t launches_ = 0;

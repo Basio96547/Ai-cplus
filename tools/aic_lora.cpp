@@ -6,6 +6,9 @@
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
 //                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
+//   (all GPU modes)   [--gpu-share F] [--slice-ms MS]   graphics-friendly pacing: keep the GPU F busy (default 0.75, 1 = full speed;
+//                     profile defaults to 1), work in ~MS bursts (default 6) so the display / other apps never starve;
+//                     env AIC_GPU_PRIORITY=normal skips the low-priority context hint
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
@@ -99,6 +102,8 @@ void load_base(Runner& r, const std::string& dir) {
   }
 }
 
+AdrenoExecutor::Pacing g_pacing;  // set from --gpu-share / --slice-ms before any runner is made
+
 Runner make_runner(cl::Device& dev, const std::string& dir, nn::LlamaConfig cfg, bool with_backward) {
   Runner r;
   r.cfg = cfg;
@@ -107,6 +112,7 @@ Runner make_runner(cl::Device& dev, const std::string& dir, nn::LlamaConfig cfg,
   if (!with_backward) keep.push_back(r.model.logits);
   r.gpu = std::make_unique<AdrenoExecutor>(
       compile(r.model.g, r.model.loss, keep, AdrenoExecutor::program_alignment_floats(dev), with_backward), dev);
+  r.gpu->set_pacing(g_pacing);
   load_base(r, dir);
   return r;
 }
@@ -457,6 +463,10 @@ int main(int argc, char** argv) {
     std::unique_ptr<cl::Device> dev;
     try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::fprintf(stderr, "no OpenCL device: %s\n", e.what()); return 2; }
     std::printf("device: %s\n", dev->name().c_str());
+    g_pacing.share = a.num("gpu-share", a.mode == "profile" ? 1.0 : 0.75);
+    g_pacing.slice_ms = a.num("slice-ms", 6.0);
+    if (g_pacing.share < 0.999) std::printf("graphics-friendly mode: GPU kept ~%.0f%% busy in ~%.0f ms bursts, GPU priority: %s (--gpu-share 1 = full speed)\n", 100 * std::max(0.2, g_pacing.share), g_pacing.slice_ms, dev->priority_status().c_str());
+    else std::printf("graphics-friendly mode: off (full speed), GPU priority: %s\n", dev->priority_status().c_str());
     if (a.mode == "train") return cmd_train(a, *dev);
     if (a.mode == "eval") return cmd_eval(a, *dev);
     if (a.mode == "profile") return cmd_profile(a, *dev);

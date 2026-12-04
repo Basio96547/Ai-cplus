@@ -127,13 +127,16 @@ static void test_llama_gradients() {
 }
 
 // ---- 3. GPU parity on the whole model -------------------------------------------------------
-static void test_llama_gpu_parity(cl::Device& dev, const char* label, nn::LlamaConfig c) {
+static void test_llama_gpu_parity(cl::Device& dev, const char* label, nn::LlamaConfig c, bool paced = false, size_t* launches_out = nullptr) {
   nn::LlamaModel m = nn::build_llama(c);
   Executor cpu(compile(m.g, m.loss));
   AdrenoExecutor gpu(compile(m.g, m.loss, {}, AdrenoExecutor::program_alignment_floats(dev)), dev);
+  if (paced) gpu.set_pacing({0.5, 0.5});  // tiny slices: forces many GEMM slices and many pauses
   init_model(&cpu, &gpu, m, c, 9);
   // make LoRA B non-zero so every adapter has a non-trivial gradient
+  const size_t l0 = gpu.launches();
   cpu.run(); gpu.run();
+  if (launches_out) *launches_out = gpu.launches() - l0;
   double worst = std::fabs(cpu.loss() - gpu.loss()) / std::max(1.0f, std::fabs(cpu.loss()));
   for (auto& [pn, gn] : cpu.program().param_grads) {
     Tensor gg = gpu.read(gn); const float* cg = cpu.value(gn);
@@ -259,6 +262,17 @@ int main() {
     test_llama_gpu_parity(*dev, "skinny LoRA r=8 (K=192)", s8);
     nn::LlamaConfig s16 = d128; s16.lora_rank = 16;                                       // skinny kernel N=16, K=256
     test_llama_gpu_parity(*dev, "skinny LoRA r=16 (K=256)", s16);
+    // Graphics-friendly pacing: tiny slice budget forces big GEMMs to be cut into row slices and many pauses;
+    // the result must still equal the CPU reference, and slicing must really have added launches.
+    nn::LlamaConfig big; big.vocab = 512; big.hidden = 256; big.heads = 4; big.kv_heads = 2; big.inter = 512;
+    big.layers = 1; big.batch = 4; big.seq = 128; big.lora_rank = 8;                     // GEMMs of 100+ MFLOP
+    size_t l_full = 0, l_paced = 0;
+    test_llama_gpu_parity(*dev, "big GEMMs, full speed", big, false, &l_full);
+    test_llama_gpu_parity(*dev, "big GEMMs, paced + sliced (share 0.5)", big, true, &l_paced);
+    char pm[120]; std::snprintf(pm, sizeof pm, "pacing sliced the big GEMMs (%zu -> %zu kernel launches)", l_full, l_paced);
+    check(l_paced > l_full, pm);
+    nn::LlamaConfig odd = b; odd.seq = 7; odd.batch = 3;                                  // slice boundaries with odd row counts
+    test_llama_gpu_parity(*dev, "tiny shapes, paced", odd, true);
     test_last_row_logits(&*dev);
     test_lora_training_gpu(*dev);
   }

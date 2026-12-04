@@ -67,7 +67,7 @@ Device::Device() {
       if (!dev_ || (t & kGpu)) dev_ = d;
       if (t & kGpu) break;
     }
-    if (dev_) break;
+    if (dev_) { plat_ = p; break; }
   }
   if (!dev_) throw std::runtime_error("no OpenCL device found");
   char nm[256] = {};
@@ -81,8 +81,23 @@ Device::Device() {
   a.GetDeviceInfo(dev_, 0x1010 /*CL_DEVICE_MAX_MEM_ALLOC_SIZE*/, sizeof maxa, &maxa, nullptr);
   max_alloc_ = static_cast<size_t>(maxa);
   cl_int err = 0;
-  ctx_ = a.CreateContext(nullptr, 1, &dev_, nullptr, nullptr, &err);
-  check(err, "clCreateContext");
+  // Ask the driver for a LOW priority context (cl_qcom_priority_hint) so the display/other apps win
+  // GPU arbitration against training. Property ids are from Qualcomm's cl_ext_qcom.h as remembered;
+  // an unknown property makes clCreateContext fail, in which case we fall back to a plain context.
+  const char* pr = std::getenv("AIC_GPU_PRIORITY");
+  const bool want_low = !(pr && std::string(pr) == "normal");
+  ctx_ = nullptr;
+  if (want_low) {
+    const intptr_t props[] = {0x1084 /*CL_CONTEXT_PLATFORM*/, reinterpret_cast<intptr_t>(plat_), 0x40C9 /*CL_CONTEXT_PRIORITY_HINT_QCOM*/,
+                              0x40CC /*CL_PRIORITY_HINT_LOW_QCOM*/, 0};
+    cl_int perr = 0;
+    ctx_ = plat_ ? a.CreateContext(props, 1, &dev_, nullptr, nullptr, &perr) : nullptr;
+    if (ctx_ && perr == 0) priority_ = "low"; else { ctx_ = nullptr; priority_ = "normal (low priority rejected by driver)"; }
+  }
+  if (!ctx_) {
+    ctx_ = a.CreateContext(nullptr, 1, &dev_, nullptr, nullptr, &err);
+    check(err, "clCreateContext");
+  }
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
   const char* src = kKernelSource;
@@ -141,7 +156,8 @@ void Device::finish() {
   check(a.Finish(q_), "clFinish");  // already complete: returns at once, surfaces any deferred error
 }
 
-void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local) {
+void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local,
+                    std::vector<size_t> offset) {
   const Api& a = Api::get();
   ++launches_;
   auto it = kernels_.find(name);
@@ -159,7 +175,7 @@ void Device::launch(const char* name, std::initializer_list<Arg> args, std::vect
     else e = a.SetArg(it->second, idx++, sizeof(float), &g.f);
     check(e, name);
   }
-  check(a.Enqueue(q_, it->second, static_cast<cl_uint>(global.size()), nullptr, global.data(), local.empty() ? nullptr : local.data(), 0, nullptr, nullptr), name);
+  check(a.Enqueue(q_, it->second, static_cast<cl_uint>(global.size()), offset.empty() ? nullptr : offset.data(), global.data(), local.empty() ? nullptr : local.data(), 0, nullptr, nullptr), name);
 }
 
 }  // namespace aic::cl

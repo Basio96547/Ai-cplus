@@ -30,14 +30,14 @@
 
 | | Galaxy S21 | Galaxy S25 Ultra |
 |---|---|---|
-| الشريحة | Snapdragon 888 **أو** Exynos 2100 حسب المنطقة | Snapdragon 8 Elite for Galaxy (كل المناطق) |
+| الشريحة | Snapdragon 888 | Snapdragon 8 Elite for Galaxy (كل المناطق) |
 | GPU | Adreno 660 | Adreno 830 |
 | Hexagon | Hexagon 780 (معمارية v68 ⚠️) | v79 ⚠️ |
 | RAM | 8GB | 12GB (16GB في بعض النسخ) |
 | CPU | ARMv8.2، NEON فقط | Oryon، NEON (بدون SVE2 ⚠️) |
 | الدور | الحد الأدنى: يحدّد قيود الذاكرة والتوافق | الجهاز الرئيسي للأداء |
 
-**تحذير أساسي:** نسخ S21 المباعة في الشرق الأوسط وأوروبا تعمل بـ Exynos 2100 (GPU من نوع Mali، بلا Adreno ولا Hexagon)، والمشروع لا يعمل عليها. تأكد من جهازك: نسخة Snapdragon رقم موديلها ينتهي بـ U أو N أو 0 (مثل SM-G991U)، ونسخة Exynos تنتهي بـ B (SM-G991B).
+**مؤكَّد من صاحب المشروع:** الجهازان بمعالج Snapdragon، فالخطة تُبنى على الاثنين. (نسخ S21 بمعالج Exynos 2100 خارج النطاق: لا Adreno فيها ولا Hexagon.)
 
 ما يتغيّر في الخطة:
 

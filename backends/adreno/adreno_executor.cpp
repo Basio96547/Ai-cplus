@@ -186,14 +186,16 @@ void AdrenoExecutor::run() {
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         const int R = (int)shp(0)[0], T = n.attr[0], H = n.attr[1], KV = n.attr[2], D = n.attr[3];
         if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");
-        const size_t per_head = up(static_cast<size_t>(R) * H, 64), per_kv = up(static_cast<size_t>(R) * KV, 64);
+        if (T > 1024) throw std::invalid_argument("gpu attention: seq must be <= 1024");
+        const size_t per_head = up(static_cast<size_t>(R) * H, 64);                       // one item per (row, head)
+        const size_t grp_head = static_cast<size_t>(R) * H * 64, grp_kv = static_cast<size_t>(R) * KV * 64;  // one 64-lane group each
         switch (n.op) {
-          case Op::Attention: dev_.launch("attn_fwd", {R, T, H, KV, D, in(0), in(1), in(2), out}, {per_head}, {64}); break;
-          case Op::AttnLse: dev_.launch("attn_lse", {R, T, H, KV, D, in(0), in(1), out}, {per_head}, {64}); break;
+          case Op::Attention: dev_.launch("attn_fwd", {R, T, H, KV, D, in(0), in(1), in(2), out}, {grp_head}, {64}); break;
+          case Op::AttnLse: dev_.launch("attn_lse", {R, T, H, KV, D, in(0), in(1), out}, {grp_head}, {64}); break;
           case Op::AttnRowDot: dev_.launch("attn_rowdot", {R, H, D, in(0), in(1), out}, {per_head}, {64}); break;
-          case Op::AttnGradQ: dev_.launch("attn_gq", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {per_head}, {64}); break;
-          case Op::AttnGradK: dev_.launch("attn_gk", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {per_kv}, {64}); break;
-          default: dev_.launch("attn_gv", {R, T, H, KV, D, in(0), in(1), in(2), in(3), out}, {per_kv}, {64}); break;
+          case Op::AttnGradQ: dev_.launch("attn_gq", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {grp_head}, {64}); break;
+          case Op::AttnGradK: dev_.launch("attn_gk", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {grp_kv}, {64}); break;
+          default: dev_.launch("attn_gv", {R, T, H, KV, D, in(0), in(1), in(2), in(3), out}, {grp_kv}, {64}); break;
         }
         break;
       }

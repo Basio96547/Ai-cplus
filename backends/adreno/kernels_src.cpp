@@ -227,37 +227,65 @@ __kernel void embedding(const int R, const int H, __global const float* table, _
 
 // ---- attention (causal, grouped-query). Row r = b*T + t; one work-item per (row, head) unless noted. ----
 #define MAXD 128
-inline float att_score(__global const float* q, __global const float* k, const int D, const float sc) {
-  float a = 0.0f; for (int d = 0; d < D; ++d) a += q[d] * k[d]; return a * sc;
+#define WG 64      // attention kernels: one work-group of WG lanes per (row, head) or (key row, kv head)
+#define MAXT 1024  // longest sequence the forward/dq kernels keep their score row for (local memory)
+inline float wg_max(__local float* red, float v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = WG / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
+  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
 }
-__kernel void attn_lse(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k, __global float* lse) {
-  const int id = get_global_id(0); if (id >= R * H) return;
+inline float wg_sum(__local float* red, float v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = WG / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+// Shared by attn_fwd / attn_lse: softmax statistics of one (row, head). Leaves exp(score - max) in p[0..t].
+inline void att_probs(const int id, const int R, const int T, const int H, const int KV, const int D, __global const float* q,
+                      __global const float* k, __local float* qs, __local float* p, __local float* red, float* mx_out, float* se_out) {
+  const int l = get_local_id(0);
   const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
   const float sc = rsqrt((float)D);
-  __global const float* qq = q + (size_t)r * H * D + (size_t)h * D;
+  for (int d = l; d < D; d += WG) qs[d] = q[(size_t)r * H * D + (size_t)h * D + d];
+  barrier(CLK_LOCAL_MEM_FENCE);
   float mx = -INFINITY;
-  for (int s = 0; s <= t; ++s) mx = fmax(mx, att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc));
+  for (int s = l; s <= t; s += WG) {
+    __global const float* kk = k + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
+    float a = 0.0f; for (int d = 0; d < D; ++d) a += qs[d] * kk[d];
+    a *= sc; p[s] = a; mx = fmax(mx, a);
+  }
+  mx = wg_max(red, mx);
   float se = 0.0f;
-  for (int s = 0; s <= t; ++s) se += exp(att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc) - mx);
-  lse[id] = mx + log(se);
+  for (int s = l; s <= t; s += WG) { const float e = exp(p[s] - mx); p[s] = e; se += e; }
+  se = wg_sum(red, se);
+  *mx_out = mx; *se_out = se;
+}
+__kernel void attn_lse(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k, __global float* lse) {
+  const int id = get_group_id(0); if (id >= R * H) return;
+  __local float qs[MAXD]; __local float p[MAXT]; __local float red[WG];
+  float mx, se;
+  att_probs(id, R, T, H, KV, D, q, k, qs, p, red, &mx, &se);
+  if (get_local_id(0) == 0) lse[id] = mx + log(se);
 }
 __kernel void attn_fwd(const int R, const int T, const int H, const int KV, const int D, __global const float* q,
                        __global const float* k, __global const float* v, __global float* o) {
-  const int id = get_global_id(0); if (id >= R * H) return;
+  const int id = get_group_id(0); if (id >= R * H) return;
+  const int l = get_local_id(0);
   const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
-  const float sc = rsqrt((float)D);
-  __global const float* qq = q + (size_t)r * H * D + (size_t)h * D;
-  float mx = -INFINITY;
-  for (int s = 0; s <= t; ++s) mx = fmax(mx, att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc));
-  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
-  float se = 0.0f;
+  __local float qs[MAXD]; __local float p[MAXT]; __local float red[WG];
+  float mx, se;
+  att_probs(id, R, T, H, KV, D, q, k, qs, p, red, &mx, &se);
+  float a0 = 0.0f, a1 = 0.0f;
   for (int s = 0; s <= t; ++s) {
-    const float p = exp(att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc) - mx);
-    se += p;
     __global const float* vv = v + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
-    for (int d = 0; d < D; ++d) acc[d] += p * vv[d];
+    const float ps = p[s];
+    if (l < D) a0 += ps * vv[l];
+    if (l + WG < D) a1 += ps * vv[l + WG];
   }
-  for (int d = 0; d < D; ++d) o[(size_t)r * H * D + (size_t)h * D + d] = acc[d] / se;
+  const size_t ob = (size_t)r * H * D + (size_t)h * D;
+  if (l < D) o[ob + l] = a0 / se;
+  if (l + WG < D) o[ob + l + WG] = a1 / se;
 }
 __kernel void attn_rowdot(const int R, const int H, const int D, __global const float* dO, __global const float* O, __global float* out) {
   const int id = get_global_id(0); if (id >= R * H) return;
@@ -267,54 +295,106 @@ __kernel void attn_rowdot(const int R, const int H, const int D, __global const 
 }
 __kernel void attn_gq(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
                       __global const float* v, __global const float* lse, __global const float* dO, __global const float* rd, __global float* dq) {
-  const int id = get_global_id(0); if (id >= R * H) return;
+  const int id = get_group_id(0); if (id >= R * H) return;
+  const int l = get_local_id(0);
   const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
   const float sc = rsqrt((float)D);
   const size_t o = (size_t)r * H * D + (size_t)h * D;
-  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
-  for (int s = 0; s <= t; ++s) {
+  __local float qs[MAXD]; __local float dos[MAXD]; __local float ds[MAXT];
+  for (int d = l; d < D; d += WG) { qs[d] = q[o + d]; dos[d] = dO[o + d]; }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const float lv = lse[id], rv = rd[id];
+  for (int s = l; s <= t; s += WG) {
     __global const float* kk = k + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
     __global const float* vv = v + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
-    const float p = exp(att_score(q + o, kk, D, sc) - lse[id]);
-    float dp = 0.0f; for (int d = 0; d < D; ++d) dp += dO[o + d] * vv[d];
-    const float ds = p * (dp - rd[id]) * sc;
-    for (int d = 0; d < D; ++d) acc[d] += ds * kk[d];
+    float a = 0.0f, dp = 0.0f;
+    for (int d = 0; d < D; ++d) { a += qs[d] * kk[d]; dp += dos[d] * vv[d]; }
+    ds[s] = exp(a * sc - lv) * (dp - rv) * sc;
   }
-  for (int d = 0; d < D; ++d) dq[o + d] = acc[d];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float a0 = 0.0f, a1 = 0.0f;
+  for (int s = 0; s <= t; ++s) {
+    __global const float* kk = k + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
+    const float w = ds[s];
+    if (l < D) a0 += w * kk[l];
+    if (l + WG < D) a1 += w * kk[l + WG];
+  }
+  if (l < D) dq[o + l] = a0;
+  if (l + WG < D) dq[o + l + WG] = a1;
 }
-// dk / dv: one work-item per (key row, kv head), gathering over the queries that can see it (no atomics).
+// dk / dv: one work-group per (key row, kv head); lanes take chunks of WG (query, head-in-group) pairs
+// (no atomics), then every lane accumulates its own output dimension over the chunk.
 __kernel void attn_gk(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
                       __global const float* v, __global const float* lse, __global const float* dO, __global const float* rd, __global float* dk) {
-  const int id = get_global_id(0); if (id >= R * KV) return;
+  const int id = get_group_id(0); if (id >= R * KV) return;
+  const int l = get_local_id(0);
   const int srow = id / KV, kv = id % KV, s = srow % T, b0 = srow - s, G = H / KV;
   const float sc = rsqrt((float)D);
-  __global const float* kk = k + (size_t)srow * KV * D + (size_t)kv * D;
-  __global const float* vv = v + (size_t)srow * KV * D + (size_t)kv * D;
-  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
-  for (int t = s; t < T; ++t) for (int hg = 0; hg < G; ++hg) {
-    const int h = kv * G + hg, r = b0 + t;
-    const size_t o = (size_t)r * H * D + (size_t)h * D;
-    const float p = exp(att_score(q + o, kk, D, sc) - lse[r * H + h]);
-    float dp = 0.0f; for (int d = 0; d < D; ++d) dp += dO[o + d] * vv[d];
-    const float ds = p * (dp - rd[r * H + h]) * sc;
-    for (int d = 0; d < D; ++d) acc[d] += ds * q[o + d];
+  __local float ks[MAXD]; __local float vs[MAXD]; __local float dsl[WG];
+  for (int d = l; d < D; d += WG) { ks[d] = k[(size_t)srow * KV * D + (size_t)kv * D + d]; vs[d] = v[(size_t)srow * KV * D + (size_t)kv * D + d]; }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float a0 = 0.0f, a1 = 0.0f;
+  const int npairs = (T - s) * G;
+  for (int base = 0; base < npairs; base += WG) {
+    const int i = base + l;
+    float w = 0.0f;
+    if (i < npairs) {
+      const int h = kv * G + i % G, r = b0 + s + i / G;
+      const size_t o = (size_t)r * H * D + (size_t)h * D;
+      float a = 0.0f, dp = 0.0f;
+      for (int d = 0; d < D; ++d) { a += q[o + d] * ks[d]; dp += dO[o + d] * vs[d]; }
+      w = exp(a * sc - lse[r * H + h]) * (dp - rd[r * H + h]) * sc;
+    }
+    dsl[l] = w;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    const int cnt = min(WG, npairs - base);
+    for (int j = 0; j < cnt; ++j) {
+      const int ii = base + j, h = kv * G + ii % G, r = b0 + s + ii / G;
+      const size_t o = (size_t)r * H * D + (size_t)h * D;
+      if (l < D) a0 += dsl[j] * q[o + l];
+      if (l + WG < D) a1 += dsl[j] * q[o + l + WG];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
   }
-  for (int d = 0; d < D; ++d) dk[(size_t)srow * KV * D + (size_t)kv * D + d] = acc[d];
+  const size_t ob = (size_t)srow * KV * D + (size_t)kv * D;
+  if (l < D) dk[ob + l] = a0;
+  if (l + WG < D) dk[ob + l + WG] = a1;
 }
 __kernel void attn_gv(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
                       __global const float* lse, __global const float* dO, __global float* dv) {
-  const int id = get_global_id(0); if (id >= R * KV) return;
+  const int id = get_group_id(0); if (id >= R * KV) return;
+  const int l = get_local_id(0);
   const int srow = id / KV, kv = id % KV, s = srow % T, b0 = srow - s, G = H / KV;
   const float sc = rsqrt((float)D);
-  __global const float* kk = k + (size_t)srow * KV * D + (size_t)kv * D;
-  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
-  for (int t = s; t < T; ++t) for (int hg = 0; hg < G; ++hg) {
-    const int h = kv * G + hg, r = b0 + t;
-    const size_t o = (size_t)r * H * D + (size_t)h * D;
-    const float p = exp(att_score(q + o, kk, D, sc) - lse[r * H + h]);
-    for (int d = 0; d < D; ++d) acc[d] += p * dO[o + d];
+  __local float ks[MAXD]; __local float pl[WG];
+  for (int d = l; d < D; d += WG) ks[d] = k[(size_t)srow * KV * D + (size_t)kv * D + d];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float a0 = 0.0f, a1 = 0.0f;
+  const int npairs = (T - s) * G;
+  for (int base = 0; base < npairs; base += WG) {
+    const int i = base + l;
+    float w = 0.0f;
+    if (i < npairs) {
+      const int h = kv * G + i % G, r = b0 + s + i / G;
+      const size_t o = (size_t)r * H * D + (size_t)h * D;
+      float a = 0.0f;
+      for (int d = 0; d < D; ++d) a += q[o + d] * ks[d];
+      w = exp(a * sc - lse[r * H + h]);
+    }
+    pl[l] = w;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    const int cnt = min(WG, npairs - base);
+    for (int j = 0; j < cnt; ++j) {
+      const int ii = base + j, h = kv * G + ii % G, r = b0 + s + ii / G;
+      const size_t o = (size_t)r * H * D + (size_t)h * D;
+      if (l < D) a0 += pl[j] * dO[o + l];
+      if (l + WG < D) a1 += pl[j] * dO[o + l + WG];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
   }
-  for (int d = 0; d < D; ++d) dv[(size_t)srow * KV * D + (size_t)kv * D + d] = acc[d];
+  const size_t ob = (size_t)srow * KV * D + (size_t)kv * D;
+  if (l < D) dv[ob + l] = a0;
+  if (l + WG < D) dv[ob + l + WG] = a1;
 }
 
 // ---- optimizers (same math as train/optimizer.cpp) ----------------------------------------------

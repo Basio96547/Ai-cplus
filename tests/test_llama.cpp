@@ -202,6 +202,11 @@ int main() {
     test_llama_gpu_parity(*dev, "small (R=16, aligned)", b);
     nn::LlamaConfig f = b; f.lora_rank = 0;
     test_llama_gpu_parity(*dev, "full finetune (R=16)", f);
+    nn::LlamaConfig d128; d128.vocab = 64; d128.hidden = 256; d128.heads = 2; d128.kv_heads = 1; d128.inter = 64;
+    d128.layers = 1; d128.batch = 2; d128.seq = 96; d128.lora_rank = 4;                 // head_dim 128, T > 64 (several lane chunks)
+    test_llama_gpu_parity(*dev, "attention head_dim=128, T=96", d128);
+    nn::LlamaConfig d64 = d128; d64.hidden = 192; d64.heads = 3; d64.seq = 80; d64.batch = 1;  // GQA group of 3, head_dim 64
+    test_llama_gpu_parity(*dev, "attention head_dim=64, GQA 3:1, T=80", d64);
     test_lora_training_gpu(*dev);
   }
   std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);

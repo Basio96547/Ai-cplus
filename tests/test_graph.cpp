@@ -171,7 +171,7 @@ static void test_conv_known_values() {
   Executor ex(compile(g, loss, {y}));
   ex.set_input(x, Tensor({1, 1, 3, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9}));
   ex.param(w) = Tensor({1, 1, 2, 2}, {1, 0, 0, 1});  // picks x[i][j] + x[i+1][j+1]
-  ex.param(b) = Tensor({1}, {10});
+  ex.param(b) = Tensor({1}, std::vector<float>{10});
   ex.set_input(tgt, Tensor({1, 1, 2, 2}));
   ex.run();
   const float* o = ex.value(y);

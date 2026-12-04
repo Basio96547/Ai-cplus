@@ -40,4 +40,45 @@ $CC "$T/p.c" -o "$T/p" -ldl 2>&1 | head -5
 for path in "/system/lib64:/vendor/lib64:/system/vendor/lib64:/vendor/lib64/rfsa/adsp"; do
   LD_LIBRARY_PATH="$path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$T/p"
 done
+
+echo; echo "== DSP-side skel libraries (what could run on the cDSP) =="
+for d in /vendor/lib/rfsa /vendor/lib64/rfsa /vendor/dsp /odm/dsp /vendor/etc/dsp /system/lib/rfsa; do
+  [ -d "$d" ] && find "$d" -maxdepth 3 2>/dev/null | grep -i -E "skel|htp|v79|snpe|qnn" | head -12
+done
+echo; echo "== real FastRPC session test with the cDSP (domain 3) =="
+cat > "$T/q.c" <<'CEOF'
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(void) {
+  const char* nodes[] = {"/dev/fastrpc-cdsp", "/dev/fastrpc-cdsp-secure", "/dev/fastrpc-adsp", "/dev/cdsprpc-smd", 0};
+  for (int i = 0; nodes[i]; ++i) {
+    int fd = open(nodes[i], O_RDWR);
+    printf("open(%-26s) -> %s\n", nodes[i], fd >= 0 ? "OK" : strerror(errno));
+    if (fd >= 0) close(fd);
+  }
+  void* h = dlopen("libcdsprpc.so", RTLD_NOW);
+  if (!h) { printf("libcdsprpc: %s\n", dlerror()); return 0; }
+  int (*cap)(uint32_t, uint32_t, uint32_t*) = (int (*)(uint32_t, uint32_t, uint32_t*))dlsym(h, "remote_dsp_capability");
+  if (!cap) printf("remote_dsp_capability: not exported\n");
+  else for (uint32_t a = 0; a <= 14; ++a) {
+    uint32_t v = 0xFFFFFFFFu; int r = cap(3, a, &v);
+    printf("cdsp capability[%2u]: rc=%d value=%u (0x%x)\n", a, r, v, v);
+  }
+  void (*rinit)(void) = (void (*)(void))dlsym(h, "rpcmem_init");
+  void* (*ralloc)(int, uint32_t, int) = (void* (*)(int, uint32_t, int))dlsym(h, "rpcmem_alloc");
+  if (rinit && ralloc) {
+    rinit();
+    void* p = ralloc(25, 1, 1 << 20);   // system heap, default flags, 1 MiB
+    printf("rpcmem_alloc(1 MiB, system heap) -> %s\n", p ? "OK (shared DSP memory works)" : "NULL");
+  }
+  return 0;
+}
+CEOF
+$CC "$T/q.c" -o "$T/q" -ldl 2>&1 | head -5
+LD_LIBRARY_PATH="/system/lib64:/vendor/lib64:/system/vendor/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$T/q"
 echo; echo "done. Please send me this whole output."

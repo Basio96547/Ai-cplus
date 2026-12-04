@@ -102,7 +102,8 @@ double ThermalGovernor::after_step(double compute_ms, double now_s) {
     }
   }
 
-  pressure_ = std::max(p_time, p_temp);
+  const bool have_temps = !std::isnan(hottest_[0]) || !std::isnan(hottest_[1]) || !std::isnan(hottest_[2]);
+  pressure_ = have_temps ? p_temp : std::max(p_time, p_temp);
   if (cfg_.observe_only) { duty_ = 1.0; return 0.0; }
   const double target = 1.0 - (1.0 - cfg_.min_duty) * pressure_;
   if (target < duty_) duty_ = std::max(target, duty_ - cfg_.down_rate);

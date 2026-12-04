@@ -20,11 +20,16 @@ struct ThermalConfig {
   double min_duty = 0.35;                      // never run less than this fraction of the time
   // Per class, pacing starts at `soft` and is maximal at `hard` (deg C). The GPU is the workload; the host CPU
   // only waits for it, so its limits are looser. Skin class = battery / case sensors.
-  double soft_gpu = 80, hard_gpu = 95;
-  double soft_cpu = 80, hard_cpu = 95;
+  // Measured on a Galaxy S25 Ultra: the GPU die reaches 84..86 C at full clock as a matter of course and the OS
+  // then lowers the clock based on skin/battery temperature, so die limits are only a last-resort safety net.
+  double soft_gpu = 90, hard_gpu = 100;
+  double soft_cpu = 85, hard_cpu = 100;
   double soft_skin = 39, hard_skin = 43;
   double horizon_s = 20;                       // look-ahead used with the temperature trend
-  double slow_start = 1.08, slow_full = 1.40;  // compute-time ratio vs the best seen: pacing starts / is maximal
+  // Step-time feedback (compute-time ratio vs the best seen: pacing starts / is maximal). Used ONLY when no
+  // temperature sensor is readable: with sensors, a slower step is the OS's own DVFS throttle, which already
+  // cuts power, and adding sleep on top of it only stacks the losses.
+  double slow_start = 1.08, slow_full = 1.40;
   double down_rate = 0.04, up_rate = 0.01;     // largest duty change per step (fast to back off, slow to recover)
 };
 

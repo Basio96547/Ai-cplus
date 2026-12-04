@@ -116,18 +116,27 @@ static void test_classes() {
   check(g.duty() == 1.0 && sleep == 0.0, "warm CPU with a cool GPU does not slow the run");
   check(g.hottest(ThermalClass::Gpu) == 50 && g.hottest(ThermalClass::Cpu) == 76 && g.hottest(ThermalClass::Skin) == 30, "per-class temperatures are reported");
   // A hot GPU does.
-  ThermalGovernor h(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 94}}; }, 1);
+  ThermalGovernor h(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 99}}; }, 1);
   for (int i = 0; i < 50; ++i) h.after_step(700, i * 0.8);
   check(h.duty() < 0.6, "a hot GPU lowers the duty cycle");
   ThermalConfig obs = cfg; obs.observe_only = true;
-  ThermalGovernor o(obs, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 94}}; }, 1);
+  ThermalGovernor o(obs, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 99}}; }, 1);
   double slept = 0;
   for (int i = 0; i < 50; ++i) slept += o.after_step(700, i * 0.8);
-  check(slept == 0.0 && o.duty() == 1.0 && o.hottest(ThermalClass::Gpu) == 94, "observe-only mode reports temperatures but never sleeps");
+  check(slept == 0.0 && o.duty() == 1.0 && o.hottest(ThermalClass::Gpu) == 99, "observe-only mode reports temperatures but never sleeps");
   ThermalGovernor k(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Skin, 42}}; }, 1);
   for (int i = 0; i < 50; ++i) k.after_step(700, i * 0.8);
   check(k.duty() < 0.6, "a hot battery/skin sensor lowers the duty cycle");
   check(std::isnan(h.hottest(ThermalClass::Cpu)), "class without sensors reports NaN");
+  // With sensors, a slower step (the OS lowering the clock) must not add sleep on top of it.
+  ThermalGovernor d(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 60}, {ThermalClass::Skin, 33}}; }, 2);
+  double extra = 0, ms = 1150;
+  for (int i = 0; i < 80; ++i) { if (i == 30) ms = 1700; extra += d.after_step(ms, i * 1.0); }
+  check(d.duty() == 1.0 && extra == 0.0, "with sensors, an OS-imposed slowdown is not paced a second time");
+  // A fresh start with the GPU at 86 C (normal at full clock) is not paced either.
+  ThermalGovernor f(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 86}, {ThermalClass::Skin, 33}}; }, 2);
+  for (int i = 0; i < 50; ++i) f.after_step(1150, i * 1.2);
+  check(f.duty() == 1.0, "GPU at 86 C with a cool skin sensor runs at full duty");
 }
 
 int main() {

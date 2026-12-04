@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <fstream>
 #include <stdexcept>
 
 #include "io/json.h"
@@ -128,10 +129,67 @@ void gpt2_split(const std::string& seg, std::vector<std::string>& out) {
   }
 }
 
+// Qwen2 pattern, alternatives tried in order at every position:
+//   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?\p{L}+ | \p{N} | ?[^\s\p{L}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+void qwen2_split(const std::string& seg, std::vector<std::string>& out) {
+  const std::vector<Ch> c = chars_of(seg);
+  const size_t n = c.size();
+  auto emit = [&](size_t from, size_t to) {
+    if (to > from) out.push_back(seg.substr(c[from].pos, c[to - 1].pos + c[to - 1].len - c[from].pos));
+  };
+  auto lower = [](unsigned cp) { return cp >= 'A' && cp <= 'Z' ? cp + 32 : cp; };
+  auto is_nl = [&](size_t i) { return c[i].cp == '\r' || c[i].cp == '\n'; };
+  size_t i = 0;
+  while (i < n) {
+    // 1. contractions, case-insensitive
+    if (c[i].cp == '\'') {
+      static const char* const suf[] = {"s", "t", "re", "ve", "m", "ll", "d"};
+      bool done = false;
+      for (const char* sf : suf) {
+        size_t k = 0;
+        while (sf[k] && i + 1 + k < n && lower(c[i + 1 + k].cp) == static_cast<unsigned char>(sf[k])) ++k;
+        if (!sf[k]) { emit(i, i + 1 + k); i += 1 + k; done = true; break; }
+      }
+      if (done) continue;
+    }
+    // 2. one optional char that is not CR/LF/letter/number, then letters
+    {
+      size_t j = i;
+      if (c[j].cls != Cls::Letter && c[j].cls != Cls::Digit && !is_nl(j)) ++j;
+      if (j < n && c[j].cls == Cls::Letter) {
+        while (j < n && c[j].cls == Cls::Letter) ++j;
+        emit(i, j); i = j; continue;
+      }
+    }
+    // 3. a single number character
+    if (c[i].cls == Cls::Digit) { emit(i, i + 1); ++i; continue; }
+    // 4. optional space, a run of symbols/punctuation, then any CR/LF
+    {
+      size_t j = i;
+      if (c[j].cp == ' ' && j + 1 < n && c[j + 1].cls == Cls::Punct) ++j;
+      if (c[j].cls == Cls::Punct) {
+        while (j < n && c[j].cls == Cls::Punct) ++j;
+        while (j < n && is_nl(j)) ++j;
+        emit(i, j); i = j; continue;
+      }
+    }
+    // 5-7. whitespace run W = [i, e)
+    size_t e = i;
+    while (e < n && c[e].cls == Cls::Space) ++e;
+    size_t last_nl = n;  // index of the last CR/LF inside W
+    for (size_t k = i; k < e; ++k) if (is_nl(k)) last_nl = k;
+    if (last_nl != n) { emit(i, last_nl + 1); i = last_nl + 1; continue; }  // \s*[\r\n]+
+    if (e == n) { emit(i, e); i = e; continue; }                             // \s+(?!\S) at the end of the text
+    if (e - i >= 2) { emit(i, e - 1); i = e - 1; continue; }                 // \s+(?!\S): leave one space for the next word
+    emit(i, e); i = e;                                                       // \s+
+  }
+}
+
 }  // namespace
 
-std::vector<std::string> Tokenizer::pretokenize(const std::string& text) {
+std::vector<std::string> Tokenizer::pretokenize(const std::string& text, Style style) {
   std::vector<std::string> out;
+  if (style == Style::Qwen2) { qwen2_split(text, out); return out; }
   const std::vector<Ch> c = chars_of(text);
   size_t seg_start = 0;  // byte offset
   for (size_t i = 0; i < c.size(); ++i) {
@@ -144,7 +202,26 @@ std::vector<std::string> Tokenizer::pretokenize(const std::string& text) {
   return out;
 }
 
-Tokenizer::Tokenizer(const std::string& vocab_json, const std::string& merges_txt) {
+namespace {
+// Text of the JSON array that follows `"key":` (bracket-matched, string-aware); empty if absent.
+std::string json_array_after(const std::string& s, const std::string& key) {
+  const size_t k = s.find("\"" + key + "\"");
+  if (k == std::string::npos) return "";
+  size_t i = s.find('[', k);
+  if (i == std::string::npos) return "";
+  int depth = 0; bool in_str = false;
+  for (size_t p = i; p < s.size(); ++p) {
+    const char ch = s[p];
+    if (in_str) { if (ch == '\\') ++p; else if (ch == '"') in_str = false; continue; }
+    if (ch == '"') in_str = true;
+    else if (ch == '[') ++depth;
+    else if (ch == ']' && --depth == 0) return s.substr(i, p - i + 1);
+  }
+  return "";
+}
+}  // namespace
+
+Tokenizer::Tokenizer(const std::string& vocab_json, const std::string& merges_txt, const std::string& tj) {
   const Json v = parse_json(vocab_json);
   if (v.type != Json::Type::Obj) throw std::runtime_error("tokenizer: vocab.json must be an object");
   int max_id = -1;
@@ -158,9 +235,36 @@ Tokenizer::Tokenizer(const std::string& vocab_json, const std::string& merges_tx
     // Special tokens (<|endoftext|>, <|im_start|>, ...) sit at the start of the vocabulary.
     if (id < 32 && tok.size() > 2 && tok.front() == '<' && tok.back() == '>') { is_special_[static_cast<size_t>(id)] = 1; specials_.push_back(tok); }
   }
+  // tokenizer.json: pre-tokenizer style and the added tokens (literal strings with ids that may lie outside vocab.json)
+  if (!tj.empty()) {
+    const size_t pt = tj.find("\"pre_tokenizer\"");
+    const std::string pre = pt == std::string::npos ? "" : tj.substr(pt, 2500);
+    if (pre.find("[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?") != std::string::npos) style_ = Style::Qwen2;
+    const size_t nm = tj.find("\"normalizer\"");
+    nfc_ = nm != std::string::npos && tj.substr(nm, 80).find("NFC") != std::string::npos;
+    const std::string added = json_array_after(tj, "added_tokens");
+    if (!added.empty()) {
+      const Json arr = parse_json(added);
+      specials_.clear();
+      for (const Json& a : arr.a) {
+        const Json* content = a.get("content");
+        if (!content || a.get("id") == nullptr) continue;
+        const int id = static_cast<int>(a.num("id", -1));
+        if (id < 0) continue;
+        if (static_cast<size_t>(id) >= id_to_token_.size()) { id_to_token_.resize(static_cast<size_t>(id) + 1); is_special_.resize(static_cast<size_t>(id) + 1, 0); }
+        token_to_id_[content->s] = id;
+        id_to_token_[static_cast<size_t>(id)] = content->s;
+        is_special_[static_cast<size_t>(id)] = 1;  // decoded literally, not through the byte map
+        specials_.push_back(content->s);
+      }
+      // longest first, so "<|im_start|>" wins over any shorter token that is its prefix
+      std::stable_sort(specials_.begin(), specials_.end(), [](const std::string& x, const std::string& y) { return x.size() > y.size(); });
+    }
+  }
   auto eos = token_to_id_.find("<|endoftext|>");
   eos_ = eos == token_to_id_.end() ? 0 : eos->second;
   int rank = 0;
+  bool header_seen = false;
   size_t pos = 0;
   while (pos < merges_txt.size()) {
     size_t nl = merges_txt.find('\n', pos);
@@ -168,7 +272,8 @@ Tokenizer::Tokenizer(const std::string& vocab_json, const std::string& merges_tx
     std::string line = merges_txt.substr(pos, nl - pos);
     pos = nl + 1;
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line.empty() || line[0] == '#') continue;
+    if (line.empty()) continue;
+    if (!header_seen && line.rfind("#version", 0) == 0) { header_seen = true; continue; }  // only the header: merges like "# h" start with '#' too
     merge_rank_.emplace(line, rank++);
   }
 }
@@ -182,7 +287,12 @@ std::string Tokenizer::byte_level_vocab_json() {
   return v + "}";
 }
 
-Tokenizer Tokenizer::from_dir(const std::string& dir) { return Tokenizer(read_file(dir + "/vocab.json"), read_file(dir + "/merges.txt")); }
+Tokenizer Tokenizer::from_dir(const std::string& dir) {
+  std::string head;  // added_tokens and pre_tokenizer come before the (huge) model section: the first 256 KB are enough
+  std::ifstream f(dir + "/tokenizer.json", std::ios::binary);
+  if (f) { head.resize(256 * 1024); f.read(&head[0], static_cast<std::streamsize>(head.size())); head.resize(static_cast<size_t>(f.gcount())); }
+  return Tokenizer(read_file(dir + "/vocab.json"), read_file(dir + "/merges.txt"), head);
+}
 
 std::vector<int> Tokenizer::encode_piece(const std::string& piece) const {
   auto hit = cache_.find(piece);
@@ -230,7 +340,7 @@ std::vector<int> Tokenizer::encode(const std::string& text) const {
       if (f != std::string::npos && (sp == std::string::npos || f < sp)) { sp = f; which = &s; }
     }
     const size_t end = sp == std::string::npos ? text.size() : sp;
-    for (const std::string& p : pretokenize(text.substr(pos, end - pos)))
+    for (const std::string& p : pretokenize(text.substr(pos, end - pos), style_))
       for (int id : encode_piece(p)) ids.push_back(id);
     if (sp == std::string::npos) break;
     ids.push_back(token_to_id_.at(*which));

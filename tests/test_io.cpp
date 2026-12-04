@@ -127,6 +127,39 @@ static void test_tokenizer() {
   auto e = t.encode("a<|endoftext|>b");
   check(e.size() == 3 && e[1] == 0, "special token recognised in text");
   check(t.decode({0}) == "<|endoftext|>", "special token decodes literally");
+
+  // merges whose first symbol is '#' are real merges, only the "#version" header is a comment
+  {
+    std::string vocab = "{\"<|endoftext|>\": 0"; int id = 1;
+    for (int b = 0; b < 256; ++b) vocab += ", \"" + (byte_symbol(b) == "\"" ? std::string("\\\"") : byte_symbol(b) == "\\" ? std::string("\\\\") : byte_symbol(b)) + "\": " + std::to_string(id++);
+    vocab += ", \"##\": " + std::to_string(id) + "}";
+    io::Tokenizer th(vocab, "#version: 0.2\n# #\n");
+    check(th.encode("##").size() == 1, "merge line starting with '#' is applied");
+  }
+  // Qwen2 style: pre-tokenizer regex, added tokens from tokenizer.json (ids beyond vocab.json), eos from them
+  {
+    const std::string head = "{\"version\":\"1.0\",\"added_tokens\":[{\"id\":300,\"content\":\"<|endoftext|>\",\"special\":true},"
+                             "{\"id\":301,\"content\":\"<|im_start|>\",\"special\":true},{\"id\":302,\"content\":\"<|im_end|>\",\"special\":true}],"
+                             "\"normalizer\":{\"type\":\"NFC\"},\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":[{\"type\":\"Split\",\"pattern\":{\"Regex\":"
+                             "\"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?\\\\p{L}+|\\\\p{N}\"},\"behavior\":\"Isolated\"}]},\"model\":{\"type\":\"BPE\"}}";
+    std::string vocab = "{"; bool first = true;
+    for (int b = 0; b < 256; ++b) { vocab += (first ? "" : ", ") + std::string("\"") + (byte_symbol(b) == "\"" ? std::string("\\\"") : byte_symbol(b) == "\\" ? std::string("\\\\") : byte_symbol(b)) + "\": " + std::to_string(b); first = false; }
+    vocab += "}";
+    io::Tokenizer q(vocab, "#version: 0.2\n", head);
+    check(q.style() == io::Tokenizer::Style::Qwen2 && q.declares_nfc(), "tokenizer.json selects the Qwen2 style and reports NFC");
+    check(q.eos_id() == 300, "<|endoftext|> id comes from added_tokens, not vocab.json");
+    auto ids = q.encode("hi<|im_start|>x<|im_end|>");
+    check(ids.size() == 5 && ids[2] == 301 && ids[4] == 302, "added tokens are matched literally");
+    check(q.decode({301, 302, 300}) == "<|im_start|><|im_end|><|endoftext|>", "added tokens beyond vocab.json decode literally");
+    using Q = io::Tokenizer::Style;
+    using V = std::vector<std::string>;
+    check(io::Tokenizer::pretokenize("(hello", Q::Qwen2) == V({"(hello"}), "Qwen2: one non-letter prefix joins the word");
+    check(io::Tokenizer::pretokenize("I'M can't", Q::Qwen2) == V({"I", "'M", " can", "'t"}), "Qwen2: contractions are case-insensitive");
+    check(io::Tokenizer::pretokenize("a\r\nb", Q::Qwen2) == V({"a", "\r\n", "b"}), "Qwen2: CRLF is one piece");
+    check(io::Tokenizer::pretokenize(".\n\nx", Q::Qwen2) == V({".\n\n", "x"}), "Qwen2: punctuation takes trailing newlines");
+    check(io::Tokenizer::pretokenize("x  \ny", Q::Qwen2) == V({"x", "  \n", "y"}), "Qwen2: whitespace run ends at its last newline");
+    check(io::Tokenizer::pretokenize("a 12", Q::Qwen2) == V({"a", " ", "1", "2"}), "Qwen2: digits are single");
+  }
 }
 
 static void test_lora_io() {

@@ -48,6 +48,7 @@ nn::LlamaConfig read_config(const std::string& dir) {
   c.rope_theta = static_cast<float>(j.num("rope_theta", 10000.0));
   const io::Json* mt = j.get("model_type");
   c.qkv_bias = mt && mt->s == "qwen2";  // Qwen2 / Qwen2.5 carry biases on q, k, v
+  if (c.qkv_bias && !fs::exists(dir + "/tokenizer.json")) throw std::runtime_error(dir + "/tokenizer.json is missing: Qwen models need it (pre-tokenizer style and special tokens); sh scripts/get_model.sh downloads it");
   if (mt && (mt->s == "qwen3" || mt->s == "gemma3_text" || mt->s == "gemma3")) throw std::runtime_error("model_type " + mt->s + " is not supported yet (extra norms / explicit head_dim)");
   if (j.get("head_dim") && static_cast<int>(j.num("head_dim", 0)) != c.hidden / c.heads) throw std::runtime_error("config.json: explicit head_dim different from hidden/heads is not supported yet");
   if (c.vocab <= 0 || c.hidden <= 0 || c.layers <= 0 || c.heads <= 0 || c.inter <= 0) throw std::runtime_error("config.json: missing Llama fields");
@@ -333,6 +334,9 @@ void make_tiny_model(const std::string& out, int hidden, int layers, int heads, 
                                          "\"tie_word_embeddings\": true}\n";
   std::ofstream(out + "/vocab.json") << io::Tokenizer::byte_level_vocab_json();
   std::ofstream(out + "/merges.txt") << "#version: 0.2\n";
+  if (qkv_bias)  // a Qwen-style model needs its tokenizer.json too: the Qwen2 pre-tokenizer and the end token
+    std::ofstream(out + "/tokenizer.json") << "{\"added_tokens\":[{\"id\":0,\"content\":\"<|endoftext|>\",\"special\":true}],\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":"
+        "[{\"type\":\"Split\",\"pattern\":{\"Regex\":\"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?\\\\p{L}+|\\\\p{N}| ?[^\\\\s\\\\p{L}\\\\p{N}]+[\\\\r\\\\n]*|\\\\s*[\\\\r\\\\n]+|\\\\s+(?!\\\\S)|\\\\s+\"},\"behavior\":\"Isolated\"}]}}";
   nn::LlamaModel m = nn::build_llama(c);
   std::vector<std::pair<std::string, Tensor>> ts;
   uint64_t seed = 1;

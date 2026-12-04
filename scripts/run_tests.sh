@@ -1,0 +1,19 @@
+#!/bin/sh
+# Builds and runs all tests with a plain C++20 compiler. No CMake needed.
+# Works on Linux, macOS and Termux (Android):  sh scripts/run_tests.sh
+set -e
+cd "$(dirname "$0")/.."
+CXX="${CXX:-$(command -v clang++ || command -v g++ || command -v c++)}"
+[ -n "$CXX" ] || { echo "No C++ compiler found. In Termux run: pkg install clang"; exit 1; }
+OUT="${TMPDIR:-/tmp}/aicplus-build"
+mkdir -p "$OUT"
+LIB="core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
+compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp"
+echo "compiler: $CXX"
+for t in test_ops test_graph; do
+  echo "== building $t"
+  $CXX -std=c++20 -O2 -I. $LIB tests/$t.cpp -o "$OUT/$t"
+  echo "== running $t"
+  "$OUT/$t"
+done
+echo; echo "ALL TESTS PASSED"

@@ -7,12 +7,8 @@
 
 namespace aic {
 
-namespace {
-constexpr int64_t kAlign = 16;  // floats = 64 bytes (cache line)
-int64_t align_up(int64_t v) { return (v + kAlign - 1) / kAlign * kAlign; }
-}  // namespace
-
-MemoryPlan plan_memory(const Graph& g, const std::vector<int>& keep) {
+MemoryPlan plan_memory(const Graph& g, const std::vector<int>& keep, int64_t kAlign) {
+  auto align_up = [kAlign](int64_t v) { return (v + kAlign - 1) / kAlign * kAlign; };
   const int n = static_cast<int>(g.size());
   std::vector<int> last(static_cast<size_t>(n));
   std::iota(last.begin(), last.end(), 0);  // a value lives at least at its definition

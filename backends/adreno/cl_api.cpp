@@ -1,0 +1,142 @@
+#include "backends/adreno/cl_api.h"
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace aic::cl {
+
+extern const char* const kKernelSource;  // kernels_src.cpp
+
+namespace {
+void check(cl_int e, const char* what) {
+  if (e != 0) throw std::runtime_error(std::string("OpenCL error ") + std::to_string(e) + " in " + what);
+}
+constexpr cl_uint kDevType = 0x1000, kDevName = 0x102B, kDevAlign = 0x1008, kBuildLog = 0x1183;
+constexpr cl_bitfield kAll = 0xFFFFFFFF, kGpu = 4, kRW = 1;
+
+Api load_api(void*& handle) {
+  const char* paths[] = {"libOpenCL.so", "/vendor/lib64/libOpenCL.so", "/system/vendor/lib64/libOpenCL.so",
+                         "/system/lib64/libOpenCL.so", "libOpenCL.so.1"};
+  std::string tried;
+  for (const char* p : paths) {
+    handle = dlopen(p, RTLD_NOW);
+    if (handle) break;
+    tried += std::string("\n  ") + p + ": " + dlerror();
+  }
+  if (!handle) throw std::runtime_error("no OpenCL library could be loaded:" + tried);
+  Api a{};
+  auto sym = [&](const char* n) { void* s = dlsym(handle, n); if (!s) throw std::runtime_error(std::string("missing OpenCL symbol ") + n); return s; };
+#define BIND(f, n) a.f = reinterpret_cast<decltype(a.f)>(sym(n))
+  BIND(GetPlatformIDs, "clGetPlatformIDs"); BIND(GetDeviceIDs, "clGetDeviceIDs"); BIND(GetDeviceInfo, "clGetDeviceInfo");
+  BIND(CreateContext, "clCreateContext"); BIND(CreateQueue, "clCreateCommandQueue"); BIND(CreateBuffer, "clCreateBuffer");
+  BIND(CreateSubBuffer, "clCreateSubBuffer"); BIND(CreateProgram, "clCreateProgramWithSource"); BIND(Build, "clBuildProgram");
+  BIND(BuildInfo, "clGetProgramBuildInfo"); BIND(CreateKernel, "clCreateKernel"); BIND(SetArg, "clSetKernelArg");
+  BIND(Enqueue, "clEnqueueNDRangeKernel"); BIND(Read, "clEnqueueReadBuffer"); BIND(Write, "clEnqueueWriteBuffer");
+  BIND(Finish, "clFinish"); BIND(ReleaseMem, "clReleaseMemObject"); BIND(ReleaseKernel, "clReleaseKernel");
+  BIND(ReleaseProgram, "clReleaseProgram"); BIND(ReleaseQueue, "clReleaseCommandQueue"); BIND(ReleaseContext, "clReleaseContext");
+#undef BIND
+  return a;
+}
+}  // namespace
+
+const Api& Api::get() {
+  static void* handle = nullptr;
+  static const Api api = load_api(handle);
+  return api;
+}
+
+Device::Device() {
+  const Api& a = Api::get();
+  cl_uint np = 0;
+  check(a.GetPlatformIDs(0, nullptr, &np), "clGetPlatformIDs");
+  std::vector<cl_platform_id> plats(np);
+  a.GetPlatformIDs(np, plats.data(), nullptr);
+  for (cl_platform_id p : plats) {  // prefer a GPU, otherwise take any device
+    cl_uint nd = 0;
+    if (a.GetDeviceIDs(p, kAll, 0, nullptr, &nd) != 0 || nd == 0) continue;
+    std::vector<cl_device_id> ds(nd);
+    a.GetDeviceIDs(p, kAll, nd, ds.data(), nullptr);
+    for (cl_device_id d : ds) {
+      cl_bitfield t = 0;
+      a.GetDeviceInfo(d, kDevType, sizeof t, &t, nullptr);
+      if (!dev_ || (t & kGpu)) dev_ = d;
+      if (t & kGpu) break;
+    }
+    if (dev_) break;
+  }
+  if (!dev_) throw std::runtime_error("no OpenCL device found");
+  char nm[256] = {};
+  a.GetDeviceInfo(dev_, kDevName, sizeof nm - 1, nm, nullptr);
+  name_ = nm;
+  cl_uint bits = 0;
+  a.GetDeviceInfo(dev_, kDevAlign, sizeof bits, &bits, nullptr);
+  // The reported value is in bits; some drivers report nonsense, so never go below 256 B.
+  align_bytes_ = std::max<size_t>(256, bits / 8);
+  cl_int err = 0;
+  ctx_ = a.CreateContext(nullptr, 1, &dev_, nullptr, nullptr, &err);
+  check(err, "clCreateContext");
+  q_ = a.CreateQueue(ctx_, dev_, 0, &err);
+  check(err, "clCreateCommandQueue");
+  const char* src = kKernelSource;
+  size_t len = std::strlen(src);
+  prog_ = a.CreateProgram(ctx_, 1, &src, &len, &err);
+  check(err, "clCreateProgramWithSource");
+  if (a.Build(prog_, 1, &dev_, "", nullptr, nullptr) != 0) {
+    std::string log(16384, '\0');
+    a.BuildInfo(prog_, dev_, kBuildLog, log.size(), log.data(), nullptr);
+    throw std::runtime_error("kernel build failed: " + log);
+  }
+}
+
+Device::~Device() {
+  const Api& a = Api::get();
+  for (auto& [n, k] : kernels_) a.ReleaseKernel(k);
+  if (prog_) a.ReleaseProgram(prog_);
+  if (q_) a.ReleaseQueue(q_);
+  if (ctx_) a.ReleaseContext(ctx_);
+}
+
+cl_mem Device::alloc(size_t bytes) {
+  cl_int err = 0;
+  cl_mem m = Api::get().CreateBuffer(ctx_, kRW, bytes ? bytes : 4, nullptr, &err);
+  check(err, "clCreateBuffer");
+  return m;
+}
+
+cl_mem Device::sub_buffer(cl_mem parent, size_t off, size_t bytes) {
+  if (off % align_bytes_) throw std::runtime_error("sub-buffer offset violates device alignment");
+  struct { size_t origin, size; } region{off, bytes ? bytes : 4};
+  cl_int err = 0;
+  cl_mem m = Api::get().CreateSubBuffer(parent, kRW, 0x1220 /*CL_BUFFER_CREATE_TYPE_REGION*/, &region, &err);
+  check(err, "clCreateSubBuffer");
+  return m;
+}
+
+void Device::release(cl_mem m) { if (m) Api::get().ReleaseMem(m); }
+void Device::write(cl_mem m, const void* src, size_t bytes) { check(Api::get().Write(q_, m, 1, 0, bytes, src, 0, nullptr, nullptr), "write"); }
+void Device::read(cl_mem m, void* dst, size_t bytes) { check(Api::get().Read(q_, m, 1, 0, bytes, dst, 0, nullptr, nullptr), "read"); }
+void Device::finish() { check(Api::get().Finish(q_), "clFinish"); }
+
+void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local) {
+  const Api& a = Api::get();
+  auto it = kernels_.find(name);
+  if (it == kernels_.end()) {
+    cl_int err = 0;
+    cl_kernel k = a.CreateKernel(prog_, name, &err);
+    if (err) throw std::runtime_error(std::string("clCreateKernel failed for ") + name);
+    it = kernels_.emplace(name, k).first;
+  }
+  cl_uint idx = 0;
+  for (const Arg& g : args) {
+    cl_int e = 0;
+    if (g.kind == Arg::Mem) e = a.SetArg(it->second, idx++, sizeof(cl_mem), &g.m);
+    else if (g.kind == Arg::Int) e = a.SetArg(it->second, idx++, sizeof(int), &g.i);
+    else e = a.SetArg(it->second, idx++, sizeof(float), &g.f);
+    check(e, name);
+  }
+  check(a.Enqueue(q_, it->second, static_cast<cl_uint>(global.size()), nullptr, global.data(), local.empty() ? nullptr : local.data(), 0, nullptr, nullptr), name);
+}
+
+}  // namespace aic::cl

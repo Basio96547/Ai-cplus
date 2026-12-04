@@ -14,6 +14,8 @@ struct MemoryPlan {
 
 // Liveness-based static planner: values whose lifetimes do not overlap share memory.
 // `keep` lists values (loss, gradients) that must survive to the end of the run.
-MemoryPlan plan_memory(const Graph& g, const std::vector<int>& keep);
+// `align_floats`: offset alignment in floats (16 = 64 B for the CPU; GPU backends pass what the
+// device needs for sub-buffers, e.g. 64 = 256 B).
+MemoryPlan plan_memory(const Graph& g, const std::vector<int>& keep, int64_t align_floats = 16);
 
 }  // namespace aic

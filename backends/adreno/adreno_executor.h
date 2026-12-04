@@ -1,0 +1,54 @@
+#pragma once
+// Runs a compiled Program (see runtime/executor.h) on an OpenCL device (Adreno on the phones).
+// Same graph, same memory plan: one device arena, values are sub-buffers at the planned offsets.
+// The queue is in-order and nothing blocks until a value is read back, so a training step is
+// forward + backward + optimizer enqueued back to back.
+#include <memory>
+#include <vector>
+
+#include "backends/adreno/cl_api.h"
+#include "runtime/executor.h"
+
+namespace aic {
+
+struct GpuSGD { float lr = 0.1f, momentum = 0.0f, weight_decay = 0.0f; };
+struct GpuAdamW { float lr = 1e-3f, beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, weight_decay = 0.01f; };
+
+class AdrenoExecutor {
+ public:
+  // `p` must be compiled with a plan aligned for the device: use program_alignment_floats(dev).
+  AdrenoExecutor(Program p, cl::Device& dev);
+  ~AdrenoExecutor();
+  AdrenoExecutor(const AdrenoExecutor&) = delete;
+  AdrenoExecutor& operator=(const AdrenoExecutor&) = delete;
+
+  static int64_t program_alignment_floats(const cl::Device& dev);
+
+  void set_param(int node, const Tensor& t);
+  Tensor get_param(int node);
+  void set_input(int node, const Tensor& t);
+  void run();                       // forward + backward, no host synchronisation
+  float loss();                     // reads the loss back (synchronises)
+  Tensor read(int node);            // read a kept value (loss / gradient / extra_keep)
+
+  void use_sgd(GpuSGD cfg);
+  void use_adamw(GpuAdamW cfg);
+  float train_step();               // run + optimizer update + loss read
+  const Program& program() const { return prog_; }
+
+ private:
+  void launch_matmul(const Node& n, int id);
+  size_t bytes(int node) const;
+  Program prog_;
+  cl::Device& dev_;
+  cl::cl_mem arena_ = nullptr;
+  std::vector<cl::cl_mem> buf_;          // per node; sub-buffers or external buffers
+  std::vector<char> external_;           // 1 = Input/Param (own buffer), 0 = sub-buffer of the arena
+  cl::cl_mem scratch_a_ = nullptr, scratch_b_ = nullptr, scratch_r_ = nullptr;
+  enum class Opt { None, SGD, AdamW } opt_ = Opt::None;
+  GpuSGD sgd_; GpuAdamW adamw_;
+  std::vector<cl::cl_mem> state1_, state2_;
+  long step_ = 0;
+};
+
+}  // namespace aic

@@ -20,7 +20,7 @@ struct Program {
 
 // Differentiates `g` w.r.t. `loss` and plans memory. Everything the run needs is decided here.
 // `extra_keep` lists additional values (e.g. logits) that must be readable after run().
-Program compile(Graph g, int loss, std::vector<int> extra_keep = {});
+Program compile(Graph g, int loss, std::vector<int> extra_keep = {}, int64_t align_floats = 16);
 
 // Runs a Program on the CPU. One arena allocation, no allocations per step.
 class Executor {

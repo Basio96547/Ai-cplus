@@ -1,0 +1,202 @@
+#include "backends/adreno/adreno_executor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace aic {
+
+using cl::cl_mem;
+
+int64_t AdrenoExecutor::program_alignment_floats(const cl::Device& dev) {
+  // Offsets must be multiples of the device's sub-buffer alignment; never go below the CPU default.
+  return std::max<int64_t>(16, static_cast<int64_t>(dev.sub_buffer_align_bytes() / sizeof(float)));
+}
+
+size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cast<size_t>(numel_of(prog_.graph.node(node).shape)); }
+
+AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
+  const Graph& g = prog_.graph;
+  arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
+  buf_.assign(g.size(), nullptr);
+  external_.assign(g.size(), 0);
+  size_t sa = 1, sb = 1, sr = 1;  // scratch sizes in floats
+  for (int i = 0; i < static_cast<int>(g.size()); ++i) {
+    const Node& n = g.node(i);
+    if (n.op == Op::Input || n.op == Op::Param) { buf_[i] = dev_.alloc(bytes(i)); external_[i] = 1; }
+    else buf_[i] = dev_.sub_buffer(arena_, sizeof(float) * static_cast<size_t>(prog_.plan.offset[i]), bytes(i));
+    if (n.op == Op::MatMul) {  // transposed copies for the fast GEMM path
+      const auto& sa_ = g.node(n.in[0]).shape; const auto& sb_ = g.node(n.in[1]).shape;
+      sa = std::max(sa, static_cast<size_t>(sa_[0] * sa_[1])); sb = std::max(sb, static_cast<size_t>(sb_[0] * sb_[1]));
+    }
+    if (n.op == Op::SoftmaxCE) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
+    if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
+  }
+  scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
+}
+
+AdrenoExecutor::~AdrenoExecutor() {
+  try { dev_.finish(); } catch (...) {}
+  for (size_t i = 0; i < buf_.size(); ++i) dev_.release(buf_[i]);  // sub-buffers before their parent
+  for (cl_mem m : state1_) dev_.release(m);
+  for (cl_mem m : state2_) dev_.release(m);
+  dev_.release(scratch_a_); dev_.release(scratch_b_); dev_.release(scratch_r_);
+  dev_.release(arena_);
+}
+
+void AdrenoExecutor::set_param(int node, const Tensor& t) {
+  if (prog_.graph.node(node).op != Op::Param || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad param");
+  dev_.write(buf_[node], t.data(), bytes(node));
+}
+Tensor AdrenoExecutor::get_param(int node) {
+  if (prog_.graph.node(node).op != Op::Param) throw std::invalid_argument("gpu: not a param");
+  return read(node);
+}
+void AdrenoExecutor::set_input(int node, const Tensor& t) {
+  if (prog_.graph.node(node).op != Op::Input || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad input");
+  dev_.write(buf_[node], t.data(), bytes(node));
+}
+Tensor AdrenoExecutor::read(int node) {
+  Tensor t(prog_.graph.node(node).shape);
+  dev_.read(buf_[node], t.data(), bytes(node));
+  return t;
+}
+float AdrenoExecutor::loss() { float v = 0; dev_.read(buf_[prog_.loss], &v, sizeof v); return v; }
+
+static size_t up(size_t v, size_t m) { return (v + m - 1) / m * m; }
+
+// C[M,N] = op(A) op(B). Aligned shapes use the 8x4 blocked kernel (after transposing into the layout
+// it wants); everything else uses the generic kernel so every shape is correct.
+void AdrenoExecutor::launch_matmul(const Node& n, int id) {
+  const Graph& g = prog_.graph;
+  const auto& sa = g.node(n.in[0]).shape;
+  const bool ta = n.attr[0], tb = n.attr[1];
+  const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]), K = static_cast<int>(ta ? sa[0] : sa[1]);
+  cl_mem A = buf_[n.in[0]], B = buf_[n.in[1]], C = buf_[id];
+  if (M % 8 == 0 && N % 4 == 0 && K > 0) {
+    cl_mem at = A, bk = B;
+    if (!ta) {  // A is [M][K]; the kernel wants [K][M]
+      dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16});
+      at = scratch_a_;
+    }
+    if (tb) {   // B is [N][K]; the kernel wants [K][N]
+      dev_.launch("transpose", {N, K, B, scratch_b_}, {up(K, 16), up(N, 16)}, {16, 16});
+      bk = scratch_b_;
+    }
+    const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
+    std::vector<size_t> local;
+    if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};  // measured best shape on Adreno 830
+    dev_.launch("gemm_blocked", {M, K, N, at, bk, C}, {gx, gy}, local);
+  } else {
+    dev_.launch("gemm_generic", {M, K, N, static_cast<int>(ta), static_cast<int>(tb), A, B, C}, {up(N, 8), up(M, 8)}, {8, 8});
+  }
+}
+
+void AdrenoExecutor::run() {
+  const Graph& g = prog_.graph;
+  for (int id = 0; id < static_cast<int>(g.size()); ++id) {
+    const Node& n = g.node(id);
+    if (n.op == Op::Input || n.op == Op::Param) continue;
+    const auto in = [&](int i) { return buf_[n.in[static_cast<size_t>(i)]]; };
+    const auto shp = [&](int i) -> const std::vector<int64_t>& { return g.node(n.in[static_cast<size_t>(i)]).shape; };
+    cl_mem out = buf_[id];
+    const long cnt = static_cast<long>(numel_of(n.shape));
+    const std::vector<size_t> g1{up(static_cast<size_t>(cnt), 64)};
+    auto ew = [&](const char* k, std::initializer_list<cl::Arg> a) { dev_.launch(k, a, g1, {64}); };
+    // conv helper: dims N,C,H,W of x; F,KH,KW from w; OH,OW from y
+    auto conv_args = [&](const std::vector<int64_t>& xs, const std::vector<int64_t>& ws, const std::vector<int64_t>& ys) {
+      return std::vector<int>{(int)xs[0], (int)xs[1], (int)xs[2], (int)xs[3], (int)ws[0], (int)ws[2], (int)ws[3], n.attr[0], (int)ys[2], (int)ys[3]};
+    };
+    switch (n.op) {
+      case Op::MatMul: launch_matmul(n, id); break;
+      case Op::AddBias: ew("add_bias", {(int)n.shape[0], (int)n.shape[1], in(0), in(1), out}); break;
+      case Op::Relu: ew("relu", {cnt, in(0), out}); break;
+      case Op::Tanh: ew("tanh_fwd", {cnt, in(0), out}); break;
+      case Op::Reshape: ew("copy_buf", {cnt, in(0), out}); break;
+      case Op::Add: ew("add", {cnt, in(0), in(1), out}); break;
+      case Op::SumRows: dev_.launch("sum_rows", {(int)shp(0)[0], (int)shp(0)[1], in(0), out}, {up(shp(0)[1], 64)}, {64}); break;
+      case Op::ReluGrad: ew("relu_grad", {cnt, in(0), in(1), out}); break;
+      case Op::TanhGrad: ew("tanh_grad", {cnt, in(0), in(1), out}); break;
+      case Op::Conv2d: {
+        auto d = conv_args(shp(0), shp(1), n.shape);
+        ew("conv2d", {d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], in(0), in(1), in(2), out}); break;
+      }
+      case Op::Conv2dGradX: {  // out has x's shape; in(0)=w, in(1)=dy
+        auto d = conv_args(n.shape, shp(0), shp(1));
+        ew("conv2d_gx", {d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], in(0), in(1), out}); break;
+      }
+      case Op::Conv2dGradW: {  // out has w's shape; in(0)=x, in(1)=dy
+        auto d = conv_args(shp(0), n.shape, shp(1));
+        ew("conv2d_gw", {d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], in(0), in(1), out}); break;
+      }
+      case Op::Conv2dGradB: {
+        const auto& s = shp(0);
+        dev_.launch("conv2d_gb", {(int)s[0], (int)s[1], (int)(s[2] * s[3]), in(0), out}, {up(static_cast<size_t>(s[1]), 64)}, {64}); break;
+      }
+      case Op::MaxPool2: { const auto& s = shp(0); ew("maxpool2", {(int)(s[0] * s[1]), (int)s[2], (int)s[3], in(0), out}); break; }
+      case Op::MaxPool2Grad: {
+        const auto& s = shp(0);
+        dev_.launch("maxpool2_grad", {(int)(s[0] * s[1]), (int)s[2], (int)s[3], in(0), in(1), out}, {up(static_cast<size_t>(numel_of(s)), 64)}, {64}); break;
+      }
+      case Op::SoftmaxCE: {
+        const int B = (int)shp(0)[0], C = (int)shp(0)[1];
+        dev_.launch("ce_rows", {B, C, in(0), in(1), scratch_r_}, {up(static_cast<size_t>(B), 64)}, {64});
+        dev_.launch("reduce_sum_scale", {B, 1.0f / static_cast<float>(B), scratch_r_, out}, {256}, {256}); break;
+      }
+      case Op::SoftmaxCEGrad: dev_.launch("ce_grad", {(int)shp(0)[0], (int)shp(0)[1], in(0), in(1), out}, {up(static_cast<size_t>(shp(0)[0]), 64)}, {64}); break;
+      case Op::Mse: {
+        const int c = (int)numel_of(shp(0));
+        dev_.launch("sqdiff", {c, in(0), in(1), scratch_r_}, {up(static_cast<size_t>(c), 64)}, {64});
+        dev_.launch("reduce_sum_scale", {c, 1.0f / static_cast<float>(c), scratch_r_, out}, {256}, {256}); break;
+      }
+      case Op::MseGrad: ew("mse_grad", {cnt, in(0), in(1), out}); break;
+      default: throw std::logic_error("gpu: unhandled op");
+    }
+  }
+}
+
+void AdrenoExecutor::use_sgd(GpuSGD cfg) {
+  opt_ = Opt::SGD; sgd_ = cfg; step_ = 0;
+  for (cl_mem m : state1_) dev_.release(m);
+  state1_.clear();
+  for (auto& pg : prog_.param_grads) {
+    cl_mem v = dev_.alloc(bytes(pg.first));
+    std::vector<float> zero(bytes(pg.first) / 4, 0.0f);
+    dev_.write(v, zero.data(), bytes(pg.first));
+    state1_.push_back(v);
+  }
+}
+
+void AdrenoExecutor::use_adamw(GpuAdamW cfg) {
+  use_sgd({});  // allocates + zeroes the first state set
+  opt_ = Opt::AdamW; adamw_ = cfg;
+  for (cl_mem m : state2_) dev_.release(m);
+  state2_.clear();
+  for (auto& pg : prog_.param_grads) {
+    cl_mem v = dev_.alloc(bytes(pg.first));
+    std::vector<float> zero(bytes(pg.first) / 4, 0.0f);
+    dev_.write(v, zero.data(), bytes(pg.first));
+    state2_.push_back(v);
+  }
+}
+
+float AdrenoExecutor::train_step() {
+  if (opt_ == Opt::None) throw std::logic_error("gpu: no optimizer selected");
+  run();
+  ++step_;
+  for (size_t i = 0; i < prog_.param_grads.size(); ++i) {
+    const int pn = prog_.param_grads[i].first, gn = prog_.param_grads[i].second;
+    const int n = static_cast<int>(numel_of(prog_.graph.node(pn).shape));
+    const std::vector<size_t> glob{up(static_cast<size_t>(n), 64)};
+    if (opt_ == Opt::SGD) {
+      dev_.launch("sgd_update", {n, buf_[pn], buf_[gn], state1_[i], sgd_.lr, sgd_.momentum, sgd_.weight_decay}, glob, {64});
+    } else {
+      const float bc1 = 1.0f - std::pow(adamw_.beta1, static_cast<float>(step_));
+      const float bc2 = 1.0f - std::pow(adamw_.beta2, static_cast<float>(step_));
+      dev_.launch("adamw_update", {n, buf_[pn], buf_[gn], state1_[i], state2_[i], adamw_.lr, adamw_.beta1, adamw_.beta2, adamw_.eps, adamw_.weight_decay, bc1, bc2}, glob, {64});
+    }
+  }
+  return loss();
+}
+
+}  // namespace aic

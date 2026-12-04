@@ -6,6 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+add_library(aicplus_adreno STATIC
+  backends/adreno/cl_api.cpp
+  backends/adreno/kernels_src.cpp
+  backends/adreno/adreno_executor.cpp)
+target_link_libraries(aicplus_adreno PUBLIC aicplus_core ${CMAKE_DL_LIBS})
+target_compile_options(aicplus_adreno PRIVATE -Wall -Wextra)
+
 option(AICPLUS_BUILD_TESTS "Build tests" ON)
 
 add_library(aicplus_core STATIC
@@ -28,4 +35,7 @@ if(AICPLUS_BUILD_TESTS)
   add_executable(test_graph tests/test_graph.cpp)
   target_link_libraries(test_graph PRIVATE aicplus_core)
   add_test(NAME graph COMMAND test_graph)
+  add_executable(test_gpu tests/test_gpu.cpp)
+  target_link_libraries(test_gpu PRIVATE aicplus_adreno)
+  add_test(NAME gpu COMMAND test_gpu)
 endif()

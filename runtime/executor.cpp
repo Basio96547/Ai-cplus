@@ -6,7 +6,7 @@
 
 namespace aic {
 
-Program compile(Graph g, int loss, std::vector<int> extra_keep) {
+Program compile(Graph g, int loss, std::vector<int> extra_keep, int64_t align_floats) {
   Program p;
   GradResult gr = build_backward(g, loss);
   p.loss = loss;
@@ -14,7 +14,7 @@ Program compile(Graph g, int loss, std::vector<int> extra_keep) {
   std::vector<int> keep{loss};
   keep.insert(keep.end(), extra_keep.begin(), extra_keep.end());
   for (auto& pg : p.param_grads) keep.push_back(pg.second);
-  p.plan = plan_memory(g, keep);
+  p.plan = plan_memory(g, keep, align_floats);
   p.graph = std::move(g);
   return p;
 }

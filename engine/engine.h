@@ -18,14 +18,14 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // Thread-safe pause / resume / cancel of a running operation (checked between steps).
 class Control {
  public:
-  void pause() { state_ = 1; }
-  void resume() { state_ = 0; }
-  void cancel() { state_ = 2; }
-  bool paused() const { return state_ == 1; }
-  bool cancelled() const { return state_ == 2; }
-  void reset() { state_ = 0; }
+  void pause() { paused_ = true; }
+  void resume() { paused_ = false; }
+  void cancel() { cancelled_ = true; }       // sticky: pause / resume never undo it
+  bool paused() const { return paused_ && !cancelled_; }
+  bool cancelled() const { return cancelled_; }
+  void reset() { paused_ = false; cancelled_ = false; }
  private:
-  std::atomic<int> state_{0};
+  std::atomic<bool> paused_{false}, cancelled_{false};
 };
 
 // ---- events -----------------------------------------------------------------------------------

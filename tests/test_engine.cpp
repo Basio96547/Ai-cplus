@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -94,7 +95,7 @@ static void test_pause(Session& ses) {
 static void test_gating(Session& ses) {
   std::cout << "gating\n";
   Control ctl;
-  TrainSpec sp = lm_spec(5); sp.out_dir = g_dir + "/ad_gate"; sp.min_battery_pct = 101;  // impossible, but only enforced when the battery is readable
+  TrainSpec sp = lm_spec(5); sp.out_dir = g_dir + "/ad_gate"; sp.min_battery_pct = 100;  // practically always unmet, but only enforced when the battery is readable
   std::atomic<bool> waiting{false};
   EventSink sink = [&](const Event& e) { if (e.kind == Event::Kind::Waiting) { waiting = true; ctl.cancel(); } };
   const TrainResult r = train(ses, sp, sink, ctl);
@@ -182,6 +183,36 @@ static std::mutex g_mu;
 static std::vector<std::string> g_events;
 static void on_event(const char* json, void*) { std::lock_guard<std::mutex> l(g_mu); g_events.push_back(json); }
 
+static void test_hardening(Session& ses) {
+  std::cout << "hardening\n";
+  Control ctl;
+  { Control c; c.cancel(); c.resume(); c.pause(); check(c.cancelled() && !c.paused(), "cancel is sticky (pause / resume cannot undo it)"); }
+  auto fails = [&](const std::function<void(TrainSpec&)>& tweak, const char* what) {
+    TrainSpec sp = lm_spec(5); sp.out_dir = g_dir + "/ad_bad"; tweak(sp);
+    bool threw = false; try { train(ses, sp, nullptr, ctl); } catch (const std::exception&) { threw = true; }
+    check(threw, what);
+  };
+  fails([](TrainSpec& s) { s.rank = 0; }, "rank 0 (would train the whole base) is refused");
+  fails([](TrainSpec& s) { s.steps = 0; }, "steps 0 is refused");
+  fails([](TrainSpec& s) { s.lr = -1; }, "negative learning rate is refused");
+  fails([](TrainSpec& s) { s.out_dir = "/proc/aic_no_such/dir"; }, "unwritable output folder fails at the start");
+  // SFT: UTF-8 BOM, a TSV line starting with a brace, a prompt that exactly fills the window
+  { std::ofstream f(g_dir + "/sft2.tsv"); f << "\xEF\xBB\xBF{x} is a set\tyes\n";
+    for (int i = 0; i < 12; ++i) f << "say hello\thello there\n" << "what is two plus two?\tfour\n"; }  // closed at the brace
+  TrainSpec sp; sp.model_dir = g_dir + "/model"; sp.sft_file = g_dir + "/sft2.tsv"; sp.out_dir = g_dir + "/ad_sft2"; sp.steps = 3; sp.seq = 48; sp.thermal = "off";
+  bool ok = true; try { train(ses, sp, nullptr, ctl); } catch (const std::exception&) { ok = false; }
+  check(ok, "SFT accepts a BOM and brace-leading TSV lines");
+  { // label names with quotes survive the round trip
+    std::ofstream c(g_dir + "/cls_q.tsv");
+    for (int i = 0; i < 20; ++i) { c << "say \"hi\"\thello friend how are you today\n"; c << "back\\slash\tbuy cheap pills now win money\n"; }
+    c.close();
+    TrainSpec cs; cs.model_dir = g_dir + "/model"; cs.data_file = g_dir + "/cls_q.tsv"; cs.out_dir = g_dir + "/ad_clsq"; cs.steps = 3; cs.seq = 32; cs.thermal = "off"; cs.freeze_base = true;
+    train(ses, cs, nullptr, ctl);
+    const auto res = classify(ses, cs.model_dir, cs.out_dir, {"hello"});
+    check(res.size() == 1 && (res[0].scores[0].label == "say \"hi\"" || res[0].scores[0].label == "back\\slash"), "label names with quotes / backslashes round-trip");
+  }
+}
+
 static void test_capi() {
   std::cout << "C API\n";
   char err[256] = {};
@@ -229,7 +260,27 @@ static void test_capi() {
   check(small[15] == 0 || std::string(small).size() < 16, "output buffers are NUL-terminated and bounded");
   aic_device_status(res, sizeof res);
   check(io::parse_json(res).get("battery") != nullptr, "device status JSON");
+  // a paused job holds the GPU: other calls fail fast with "busy" instead of hanging
+  aic_job* pj = aic_train_start(s, long_spec.c_str(), nullptr, nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  aic_job_pause(pj);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  check(aic_classify(s, cs.c_str(), res, sizeof res) == -1 && std::string(res).find("busy") != std::string::npos, "classify during a running job returns busy");
+  aic_job_cancel(pj);  // cancel works even while paused
+  check(aic_job_wait(pj, res, sizeof res) == 1, "cancel ends a paused job");
+  aic_job_free(pj);
+  // buffer too small: a valid error document and -3, never a cut-off result
+  aic_job* sj = aic_train_start(s, spec.c_str(), nullptr, nullptr);
+  char tiny[96];
+  const int trc = aic_job_wait(sj, tiny, sizeof tiny);
+  check(trc == -3 && io::parse_json(tiny).get("needed") != nullptr, "small buffer reports -3 with a valid error document");
+  aic_job_free(sj);
+  // closing a session cancels its running job; the job handle stays valid
+  aic_job* cj2 = aic_train_start(s, long_spec.c_str(), nullptr, nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
   aic_close(s);
+  check(aic_job_wait(cj2, res, sizeof res) == 1, "aic_close cancels a running job safely");
+  aic_job_free(cj2);
 }
 
 int main() {
@@ -244,6 +295,7 @@ int main() {
   test_head_only(ses);
   test_sft(ses);
   test_qwen_style(ses);
+  test_hardening(ses);
   test_generate(ses);
   ses = Session{};
   test_capi();

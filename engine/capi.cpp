@@ -1,5 +1,7 @@
 #include "engine/capi.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -13,23 +15,36 @@
 using namespace aic;
 using namespace aic::engine;
 
-struct aic_session { Session s; std::mutex busy; };
+// Session state is shared with its jobs: closing the handle cancels running jobs, and the state (device, mutex)
+// stays alive until the last worker thread has finished.
+struct SessionState {
+  Session s;
+  std::mutex busy;       // one GPU job at a time
+  std::mutex jobs_mu;
+  std::vector<Control*> live;
+};
+struct aic_session { std::shared_ptr<SessionState> st; };
 struct aic_job {
-  aic_session* owner = nullptr;
+  std::shared_ptr<SessionState> st;
   Control ctl;
   std::thread worker;
+  std::mutex join_mu;    // wait / free from different threads
   std::string result;
   int status = -1;
-  bool joined = false;
 };
 
 namespace {
 
-void put(const std::string& s, char* out, int len) {
-  if (!out || len <= 0) return;
-  const size_t n = std::min(s.size(), static_cast<size_t>(len - 1));
-  std::memcpy(out, s.data(), n);
+// Copies `s` into the caller's buffer. If it does not fit, writes a small valid JSON error instead (never a cut-off
+// document) and returns false.
+bool put(const std::string& s, char* out, int len) {
+  if (!out || len <= 0) return false;
+  const bool fits = s.size() < static_cast<size_t>(len);
+  const std::string text = fits ? s : JsonOut().str("error", "output buffer too small").integer("needed", static_cast<long long>(s.size() + 1)).done();
+  const size_t n = std::min(text.size(), static_cast<size_t>(len - 1));
+  std::memcpy(out, text.data(), n);
   out[n] = 0;
+  return fits;
 }
 
 double num(const io::Json& j, const char* k, double d) { return j.num(k, d); }
@@ -86,15 +101,27 @@ template <typename Fn>
 aic_job* start(aic_session* s, const char* spec_json, aic_event_cb cb, void* user, Fn work) {
   if (!s || !spec_json) return nullptr;
   auto job = std::make_unique<aic_job>();
-  job->owner = s;
+  job->st = s->st;
   io::Json spec;
-  try { spec = io::parse_json(spec_json); } catch (const std::exception& e) { job->result = JsonOut().str("error", e.what()).done(); job->status = -1; job->joined = true; return job.release(); }
+  try { spec = io::parse_json(spec_json); } catch (const std::exception& e) { job->result = JsonOut().str("error", e.what()).done(); job->status = -1; return job.release(); }
   aic_job* jp = job.get();
-  job->worker = std::thread([jp, s, spec, cb, user, work] {
-    std::lock_guard<std::mutex> lock(s->busy);  // one job at a time per session
-    EventSink sink = [cb, user](const Event& e) { if (cb) cb(event_json(e).c_str(), user); };
-    try { jp->status = work(*s, spec, sink, jp->ctl, jp->result); }
-    catch (const std::exception& e) { jp->result = JsonOut().str("error", e.what()).done(); jp->status = -1; }
+  { std::lock_guard<std::mutex> l(jp->st->jobs_mu); jp->st->live.push_back(&jp->ctl); }
+  job->worker = std::thread([jp, spec, cb, user, work] {
+    SessionState& st = *jp->st;
+    // Wait for the GPU, but stay cancellable while queued behind another job.
+    std::unique_lock<std::mutex> lock(st.busy, std::defer_lock);
+    while (!lock.try_lock()) {
+      if (jp->ctl.cancelled()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!lock.owns_lock()) { jp->result = JsonOut().boolean("cancelled", true).done(); jp->status = 1; }
+    else {
+      EventSink sink = [cb, user](const Event& e) { if (cb) cb(event_json(e).c_str(), user); };
+      try { jp->status = work(st, spec, sink, jp->ctl, jp->result); }
+      catch (const std::exception& e) { jp->result = JsonOut().str("error", e.what()).done(); jp->status = -1; }
+    }
+    std::lock_guard<std::mutex> l(st.jobs_mu);
+    st.live.erase(std::remove(st.live.begin(), st.live.end(), &jp->ctl), st.live.end());
   });
   return job.release();
 }
@@ -107,15 +134,20 @@ const char* aic_version(void) { return "aic-engine 1"; }
 
 aic_session* aic_open(double gpu_share, double slice_ms, char* err, int err_len) {
   try {
-    auto* s = new aic_session{open_session(gpu_share, slice_ms), {}};
-    return s;
+    auto st = std::make_shared<SessionState>();
+    st->s = open_session(gpu_share, slice_ms);
+    return new aic_session{std::move(st)};
   } catch (const std::exception& e) { put(e.what(), err, err_len); return nullptr; }
 }
 
-void aic_close(aic_session* s) { delete s; }
+void aic_close(aic_session* s) {
+  if (!s) return;
+  { std::lock_guard<std::mutex> l(s->st->jobs_mu); for (Control* c : s->st->live) c->cancel(); }  // running jobs stop; their threads keep the state alive
+  delete s;
+}
 
 aic_job* aic_train_start(aic_session* s, const char* spec_json, aic_event_cb cb, void* user) {
-  return start(s, spec_json, cb, user, [](aic_session& ss, const io::Json& j, const EventSink& sink, Control& ctl, std::string& out) {
+  return start(s, spec_json, cb, user, [](SessionState& ss, const io::Json& j, const EventSink& sink, Control& ctl, std::string& out) {
     const TrainResult r = train(ss.s, train_spec(j), sink, ctl);
     out = JsonOut().boolean("cancelled", r.cancelled).boolean("classification", r.classification).boolean("sft", r.sft).boolean("head_only", r.head_only).num("loss_before", r.loss_before).num("loss_after", r.loss_after)
               .num("accuracy_before", r.accuracy_before).num("accuracy_after", r.accuracy_after).boolean("held_out", r.held_out)
@@ -126,7 +158,7 @@ aic_job* aic_train_start(aic_session* s, const char* spec_json, aic_event_cb cb,
 }
 
 aic_job* aic_generate_start(aic_session* s, const char* spec_json, aic_event_cb cb, void* user) {
-  return start(s, spec_json, cb, user, [](aic_session& ss, const io::Json& j, const EventSink& sink, Control& ctl, std::string& out) {
+  return start(s, spec_json, cb, user, [](SessionState& ss, const io::Json& j, const EventSink& sink, Control& ctl, std::string& out) {
     const GenResult r = generate(ss.s, gen_spec(j), sink, ctl);
     out = JsonOut().str("text", r.text).integer("new_tokens", r.new_tokens).integer("prompt_tokens", r.prompt_tokens)
               .num("prefill_s", r.prefill_s).num("seconds", r.seconds).num("tokens_per_s", r.tokens_per_s).boolean("cancelled", r.cancelled).done();
@@ -140,15 +172,23 @@ void aic_job_cancel(aic_job* j) { if (j) j->ctl.cancel(); }
 
 int aic_job_wait(aic_job* j, char* result_json, int len) {
   if (!j) return -1;
-  if (j->worker.joinable()) j->worker.join();
-  put(j->result, result_json, len);
-  return j->status;
+  {
+    std::lock_guard<std::mutex> l(j->join_mu);
+    if (j->worker.joinable()) {
+      if (j->worker.get_id() == std::this_thread::get_id()) { put(JsonOut().str("error", "aic_job_wait called from the job's own event callback").done(), result_json, len); return -1; }
+      j->worker.join();
+    }
+  }
+  return put(j->result, result_json, len) ? j->status : -3;  // -3: buffer too small (a valid {"error","needed"} was written)
 }
 
 void aic_job_free(aic_job* j) {
   if (!j) return;
   j->ctl.cancel();
-  if (j->worker.joinable()) j->worker.join();
+  {
+    std::lock_guard<std::mutex> l(j->join_mu);
+    if (j->worker.joinable() && j->worker.get_id() != std::this_thread::get_id()) j->worker.join();
+  }
   delete j;
 }
 
@@ -158,8 +198,9 @@ int aic_classify(aic_session* s, const char* spec_json, char* out_json, int len)
     const io::Json j = io::parse_json(spec_json);
     std::vector<std::string> texts;
     if (const io::Json* t = j.get("texts")) for (const io::Json& x : t->a) texts.push_back(x.s);
-    std::lock_guard<std::mutex> lock(s->busy);
-    const auto res = classify(s->s, str(j, "model"), str(j, "adapter"), texts);
+    std::unique_lock<std::mutex> lock(s->st->busy, std::try_to_lock);
+    if (!lock.owns_lock()) throw std::runtime_error("busy: a job is running on this session");
+    const auto res = classify(s->st->s, str(j, "model"), str(j, "adapter"), texts);
     std::string arr = "[";
     for (size_t i = 0; i < res.size(); ++i) {
       std::string sc = "[";
@@ -167,8 +208,7 @@ int aic_classify(aic_session* s, const char* spec_json, char* out_json, int len)
       sc += "]";
       arr += (i ? "," : "") + JsonOut().str("text", res[i].text).raw("scores", sc).done();
     }
-    put(JsonOut().raw("results", arr + "]").done(), out_json, len);
-    return 0;
+    return put(JsonOut().raw("results", arr + "]").done(), out_json, len) ? 0 : -3;
   } catch (const std::exception& e) { put(JsonOut().str("error", e.what()).done(), out_json, len); return -1; }
 }
 
@@ -176,8 +216,7 @@ int aic_device_status(char* out_json, int len) {
   const DeviceStatus d = device_status();
   const std::string batt = JsonOut().boolean("known", d.battery_known).integer("pct", d.battery_pct).str("status", d.battery_status).boolean("plugged", d.plugged).num("ma", d.battery_ma).done();
   const std::string temps = JsonOut().num("gpu", d.gpu_c).num("cpu", d.cpu_c).num("skin", d.skin_c).done();
-  put(JsonOut().raw("battery", batt).raw("temps", temps).done(), out_json, len);
-  return 0;
+  return put(JsonOut().raw("battery", batt).raw("temps", temps).done(), out_json, len) ? 0 : -3;
 }
 
 }  // extern "C"

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 
 #include "engine/engine.h"
 #include "io/json.h"
@@ -52,6 +53,13 @@ class Streamer {
 }  // namespace
 
 GenResult generate(Session& session, const GenSpec& sp, const EventSink& sink, Control& ctl) {
+  if (sp.max_new < 1) throw std::runtime_error("max_new must be >= 1");
+  if (!std::isfinite(sp.temperature) || sp.temperature < 0) throw std::runtime_error("temperature must be >= 0");
+  // Honours pause between tokens; returns false when cancelled.
+  auto proceed = [&ctl] {
+    while (ctl.paused()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    return !ctl.cancelled();
+  };
   nn::LlamaConfig cfg = read_config(sp.model_dir);
   cfg.batch = 1;
   if (!sp.adapter_dir.empty()) read_adapter_config(sp.adapter_dir, cfg);
@@ -78,7 +86,7 @@ GenResult generate(Session& session, const GenSpec& sp, const EventSink& sink, C
   if (cached) {
     size_t fed = 0;
     while (made < max_new) {
-      if (ctl.cancelled()) { res.cancelled = true; break; }
+      if (!proceed()) { res.cancelled = true; break; }
       while (fed < ids.size()) {
         r.gpu->set_input(r.model.ids, Tensor({1}, static_cast<float>(ids[fed])));
         r.gpu->set_input(r.model.pos, Tensor({1}, static_cast<float>(fed)));
@@ -95,7 +103,7 @@ GenResult generate(Session& session, const GenSpec& sp, const EventSink& sink, C
   } else {
     r.gpu->set_input(r.model.labels, Tensor({1}, 0.0f));
     for (; made < max_new; ++made) {
-      if (ctl.cancelled()) { res.cancelled = true; break; }
+      if (!proceed()) { res.cancelled = true; break; }
       Tensor in({cfg.seq}, 0.0f), pos({1});
       for (size_t i = 0; i < ids.size(); ++i) in[i] = static_cast<float>(ids[i]);
       pos[0] = static_cast<float>(ids.size() - 1);

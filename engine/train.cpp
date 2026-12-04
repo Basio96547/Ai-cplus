@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "engine/engine.h"
+#include "engine/json_out.h"
 #include "io/safetensors.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
@@ -88,6 +89,23 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   if (sp.freeze_base && !cls) throw std::runtime_error("freeze_base (head-only training) works for classification only");
   const bool listed = cls || sft;  // example-list data (shuffled, held-out split) instead of a token stream
   res.classification = cls; res.sft = sft; res.head_only = sp.freeze_base;
+  // Fail fast on settings that would otherwise train the wrong thing or crash late.
+  if (sp.steps < 1 || sp.batch < 1 || sp.seq < 2 || sp.accum < 1 || sp.eval_batches < 0) throw std::runtime_error("steps, batch, accum must be >= 1 and seq >= 2");
+  if (!sp.freeze_base && sp.rank < 1) throw std::runtime_error("rank must be >= 1 (a rank of 0 would train every weight of the base model)");
+  if (!std::isfinite(sp.lr) || sp.lr <= 0 || !std::isfinite(sp.clip) || sp.clip < 0) throw std::runtime_error("lr must be positive and clip >= 0");
+  if (!std::isfinite(sp.pause_above_c) || sp.min_battery_pct < 0 || sp.min_battery_pct > 100) throw std::runtime_error("invalid pause_above_c / min_battery_pct");
+  // The output folder must be usable now, not after an hour of training.
+  const bool out_existed = fs::exists(sp.out_dir);
+  {
+    std::error_code ec;
+    fs::create_directories(sp.out_dir, ec);
+    const std::string probe = sp.out_dir + "/.write_test";
+    std::ofstream t(probe);
+    if (ec || !t) throw std::runtime_error("cannot write to the output folder " + sp.out_dir);
+    t.close();
+    fs::remove(probe, ec);
+  }
+  auto drop_empty_out = [&] { if (!out_existed) { std::error_code ec; fs::remove(sp.out_dir, ec); } };  // only if empty; no-op otherwise
 
   em.stage("prepare");
   nn::LlamaConfig cfg = read_config(sp.model_dir);
@@ -105,6 +123,7 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   if (sft) {
     sd = load_sft_data(tok, sp.sft_file, cfg.seq);
     if (sd.dropped) em.log(fmt("skipped %zu examples whose prompt does not fit in seq %d", sd.dropped, cfg.seq));
+    for (const auto& ex : sd.ids) for (int t : ex) if (t >= cfg.vocab) throw std::runtime_error("tokenizer produced an id outside the model vocabulary");
     if (sd.ids.size() < 4) throw std::runtime_error("the instruction file needs at least 4 usable examples (lines: prompt<TAB>response)");
     order.resize(sd.ids.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -114,6 +133,7 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
     em.log(fmt("instruction examples: %zu (train %zu, held-out %zu)  batch %d x seq %d  LoRA r=%d alpha=%g  loss on responses only", order.size(), cls_train, cls_hold, cfg.batch, cfg.seq, cfg.lora_rank, cfg.lora_alpha));
   } else if (cls) {
     cd = load_cls_data(tok, sp.data_file, cfg.seq);
+    for (const auto& ex : cd.x) for (int t : ex) if (t >= cfg.vocab) throw std::runtime_error("tokenizer produced an id outside the model vocabulary");
     if (cd.names.size() < 2) throw std::runtime_error("the data needs at least two different labels (lines: label<TAB>text)");
     if (cd.x.size() < 8) throw std::runtime_error("the data needs at least 8 examples");
     cfg.num_classes = static_cast<int>(cd.names.size());
@@ -140,6 +160,15 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   res.held_out = listed ? cls_hold > 0 : hold > 0;
 
   em.stage("load");
+  if (sp.plugged_only || sp.min_battery_pct > 0) {
+    const PowerState ps = read_power_state();
+    if (!ps.known) em.log("warning: the battery / charger state is not readable here, so the charger and battery limits cannot be enforced");
+  }
+  if (sp.pause_above_c > 0) {
+    bool any = false;
+    for (const auto& s : discover_thermal_sensors()) any = any || s.cls == ThermalClass::Skin;
+    if (!any) em.log("warning: no surface temperature sensor is readable here, so the heat limit cannot be enforced");
+  }
   auto t0 = std::chrono::steady_clock::now();
   Runner r = make_runner(session, sp.model_dir, cfg, true);
   if (!sp.freeze_base) { if (!sp.adapter_dir.empty()) apply_adapter(r, sp.adapter_dir); else init_lora(r); }
@@ -280,7 +309,7 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
     }
   }
   res.seconds = seconds_since(t0);
-  if (res.cancelled) { em.log("cancelled: nothing saved"); em.stage("done"); return res; }
+  if (res.cancelled) { drop_empty_out(); em.log("cancelled: nothing saved"); em.stage("done"); return res; }
 
   em.stage("evaluate");
   if (sft) {
@@ -303,9 +332,8 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   if (cls) {  // the head and what the class ids mean, next to the PEFT adapter
     io::write_safetensors(sp.out_dir + "/classifier.safetensors", {{"score.weight", r.gpu->get_param(r.model.score)}});
     std::ofstream cj(sp.out_dir + "/classifier.json");
-    cj << "{\n  \"head_only\": " << (sp.freeze_base ? "true" : "false") << ",\n  \"seq\": " << cfg.seq << ",\n  \"pool\": \"" << (mean_pool ? "mean" : "last") << "\",\n  \"labels\": [";
-    for (size_t i = 0; i < cd.names.size(); ++i) cj << (i ? ", " : "") << "\"" << cd.names[i] << "\"";
-    cj << "]\n}\n";
+    cj << "{\n  \"head_only\": " << (sp.freeze_base ? "true" : "false") << ",\n  \"seq\": " << cfg.seq << ",\n  \"pool\": \"" << (mean_pool ? "mean" : "last")
+       << "\",\n  \"labels\": " << JsonOut::array_of_strings(cd.names) << "\n}\n";
   }
   em.log(sp.freeze_base ? fmt("classification head saved to %s/ (no adapter: the base model is untouched)", sp.out_dir.c_str())
                         : fmt("adapter saved to %s/ (PEFT format)", sp.out_dir.c_str()));

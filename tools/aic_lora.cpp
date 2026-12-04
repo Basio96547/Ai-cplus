@@ -74,7 +74,7 @@ Args parse_args(int argc, char** argv) {
 using namespace aic::engine;
 
 Control g_control;  // Ctrl-C asks the running operation to stop cleanly (no adapter is saved)
-void on_sigint(int) { g_control.cancel(); }
+void on_sigint(int) { g_control.cancel(); std::signal(SIGINT, SIG_DFL); }  // the second Ctrl-C ends the process at once
 
 EventSink console_sink() {
   return [](const Event& e) {
@@ -263,7 +263,7 @@ int main(int argc, char** argv) {
     std::printf("device: %s\n", session.dev->name().c_str());
     if (share < 0.999) std::printf("graphics-friendly mode: GPU kept ~%.0f%% busy in ~%.0f ms bursts, GPU priority: %s (--gpu-share 1 = full speed)\n", 100 * std::max(0.2, share), slice, session.dev->priority_status().c_str());
     else std::printf("graphics-friendly mode: off (full speed), GPU priority: %s\n", session.dev->priority_status().c_str());
-    std::signal(SIGINT, on_sigint);
+    if (a.mode == "train" || a.mode == "generate") std::signal(SIGINT, on_sigint);
     if (a.mode == "train") return cmd_train(a, session);
     if (a.mode == "eval") return cmd_eval(a, session);
     if (a.mode == "profile") return cmd_profile(a, session);

@@ -4,7 +4,7 @@
  *   session = aic_open(0.75, 6.0, err, sizeof err)
  *   job     = aic_train_start(session, "{\"model\":\"/sdcard/m\",\"text\":\"/sdcard/t.txt\",\"steps\":200}", cb, user)
  *   aic_job_pause(job) / aic_job_resume(job) / aic_job_cancel(job)         (any thread)
- *   aic_job_wait(job, result, sizeof result)  -> 0 ok, 1 cancelled, -1 failed (result holds {"error":"..."})
+ *   aic_job_wait(job, result, sizeof result)  -> 0 ok, 1 cancelled, -1 failed (result holds {"error":"..."}), -3 buffer too small
  *   aic_job_free(job); aic_close(session)
  *
  * `cb` is called from the job's worker thread with one JSON event per call (see engine/engine.h Event):

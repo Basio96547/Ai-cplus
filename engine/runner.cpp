@@ -19,10 +19,12 @@ namespace aic::engine {
 namespace fs = std::filesystem;
 
 namespace {
-uint64_t g_rng = 88172645463325252ull;
+// Per thread: a job runs on its own thread, so concurrent sessions never share (or race on) the generator.
+constexpr uint64_t kRngStart = 88172645463325252ull;
+thread_local uint64_t g_rng = kRngStart;
 }
 uint64_t next_rand() { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng; }
-void mix_seed(uint64_t seed) { g_rng ^= seed * 0x9E3779B97F4A7C15ull; }
+void mix_seed(uint64_t seed) { g_rng = kRngStart ^ (seed * 0x9E3779B97F4A7C15ull); }  // same seed, same run, whatever ran before
 uint64_t rng_state() { return g_rng; }
 
 Session open_session(double gpu_share, double slice_ms) {
@@ -59,6 +61,8 @@ void load_base(Runner& r, const std::string& dir) {
   const std::string path = dir + "/model.safetensors";
   if (!fs::exists(path)) throw std::runtime_error(path + " not found (sharded checkpoints are not supported yet)");
   io::SafetensorsFile st(path);
+  if (!r.cfg.qkv_bias && st.has("model.layers.0.self_attn.q_proj.bias"))
+    throw std::runtime_error("the checkpoint has q/k/v biases (Qwen2-style) but config.json does not say model_type \"qwen2\": refusing to ignore them silently");
   for (auto& [name, id] : r.model.params) {
     if (name.find(".lora_") != std::string::npos || name == "score.weight") continue;
     if (!st.has(name)) throw std::runtime_error("checkpoint is missing " + name);
@@ -164,7 +168,9 @@ ClsData load_cls_data(const io::Tokenizer& tok, const std::string& file, int seq
   if (!f) throw std::runtime_error("cannot open " + file);
   std::vector<std::pair<std::string, std::string>> rows;
   std::string line;
+  bool first = true;
   while (std::getline(f, line)) {
+    if (first) { first = false; if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3); }  // UTF-8 BOM (Excel / Windows exports)
     if (!line.empty() && line.back() == '\r') line.pop_back();
     const size_t tab = line.find('\t');
     if (tab == std::string::npos || tab == 0) continue;
@@ -249,16 +255,21 @@ SftData load_sft_data(const io::Tokenizer& tok, const std::string& file, int seq
   if (!f) throw std::runtime_error("cannot open " + file);
   SftData d;
   std::string line;
+  bool first = true;
   while (std::getline(f, line)) {
+    if (first) { first = false; if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3); }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty()) continue;
     std::string prompt, resp;
-    if (line[0] == '{') {
-      const io::Json j = io::parse_json(line);
-      const io::Json* p = j.get("prompt"); const io::Json* r = j.get("response");
-      if (!p || !r) continue;
-      prompt = p->s; resp = r->s;
-    } else {
+    bool parsed = false;
+    if (line[0] == '{') {  // JSON line {"prompt":..,"response":..}; anything else that merely starts with a brace is a TSV line
+      try {
+        const io::Json j = io::parse_json(line);
+        const io::Json* p = j.get("prompt"); const io::Json* r = j.get("response");
+        if (p && r && p->type == io::Json::Type::Str && r->type == io::Json::Type::Str) { prompt = p->s; resp = r->s; parsed = true; }
+      } catch (const std::exception&) {}
+    }
+    if (!parsed) {
       const size_t tab = line.find('\t');
       if (tab == std::string::npos) continue;
       prompt = line.substr(0, tab); resp = line.substr(tab + 1);
@@ -267,7 +278,7 @@ SftData load_sft_data(const io::Tokenizer& tok, const std::string& file, int seq
     const size_t pl = t.size();
     for (int x : tok.encode(resp)) t.push_back(x);
     t.push_back(tok.eos_id());
-    if (pl == 0 || pl + 1 >= static_cast<size_t>(seq) + 1) { ++d.dropped; continue; }  // nothing of the response fits
+    if (pl == 0 || pl > static_cast<size_t>(seq)) { ++d.dropped; continue; }  // the prompt alone fills the window: nothing of the response fits
     if (t.size() > static_cast<size_t>(seq) + 1) t.resize(static_cast<size_t>(seq) + 1);
     d.ids.push_back(std::move(t));
     d.prompt_len.push_back(pl);

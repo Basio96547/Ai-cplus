@@ -30,9 +30,12 @@ class AdrenoExecutor {
   void run();                       // forward + backward, no host synchronisation
   float loss();                     // reads the loss back (synchronises)
   Tensor read(int node);            // read a kept value (loss / gradient / extra_keep)
+  // Rows [row0, row0 + rows) of a rank-2 kept value, without reading the rest.
+  Tensor read_rows(int node, int64_t row0, int64_t rows);
 
   void use_sgd(GpuSGD cfg);
   void use_adamw(GpuAdamW cfg);
+  void set_lr(float lr) { sgd_.lr = lr; adamw_.lr = lr; }  // for schedules / warmup
   float train_step();               // run + optimizer update + loss read
   const Program& program() const { return prog_; }
 

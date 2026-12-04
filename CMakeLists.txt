@@ -24,7 +24,11 @@ add_library(aicplus_core STATIC
   compiler/memory_planner.cpp
   runtime/executor.cpp
   train/optimizer.cpp
-  nn/llama.cpp)
+  nn/llama.cpp
+  nn/lora_io.cpp
+  io/json.cpp
+  io/safetensors.cpp
+  io/tokenizer.cpp)
 target_include_directories(aicplus_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(aicplus_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -36,6 +40,9 @@ if(AICPLUS_BUILD_TESTS)
   add_executable(test_graph tests/test_graph.cpp)
   target_link_libraries(test_graph PRIVATE aicplus_core)
   add_test(NAME graph COMMAND test_graph)
+  add_executable(test_io tests/test_io.cpp)
+  target_link_libraries(test_io PRIVATE aicplus_core)
+  add_test(NAME io COMMAND test_io)
   add_executable(test_llama tests/test_llama.cpp)
   target_link_libraries(test_llama PRIVATE aicplus_adreno)
   add_test(NAME llama COMMAND test_llama)

@@ -8,9 +8,10 @@ CXX="${CXX:-$(command -v clang++ || command -v g++ || command -v c++)}"
 OUT="${TMPDIR:-/tmp}/aicplus-build"
 mkdir -p "$OUT"
 LIB="core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
-compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp"
+compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp \
+nn/llama.cpp nn/lora_io.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp"
 echo "compiler: $CXX"
-for t in test_ops test_graph; do
+for t in test_ops test_graph test_io; do
   echo "== building $t"
   $CXX -std=c++20 -O2 -I. $LIB tests/$t.cpp -o "$OUT/$t"
   echo "== running $t"

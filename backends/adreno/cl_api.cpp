@@ -74,6 +74,9 @@ Device::Device() {
   a.GetDeviceInfo(dev_, kDevAlign, sizeof bits, &bits, nullptr);
   // The reported value is in bits; some drivers report nonsense, so never go below 256 B.
   align_bytes_ = std::max<size_t>(256, bits / 8);
+  cl_ulong maxa = 0;
+  a.GetDeviceInfo(dev_, 0x1010 /*CL_DEVICE_MAX_MEM_ALLOC_SIZE*/, sizeof maxa, &maxa, nullptr);
+  max_alloc_ = static_cast<size_t>(maxa);
   cl_int err = 0;
   ctx_ = a.CreateContext(nullptr, 1, &dev_, nullptr, nullptr, &err);
   check(err, "clCreateContext");
@@ -116,7 +119,7 @@ cl_mem Device::sub_buffer(cl_mem parent, size_t off, size_t bytes) {
 
 void Device::release(cl_mem m) { if (m) Api::get().ReleaseMem(m); }
 void Device::write(cl_mem m, const void* src, size_t bytes) { check(Api::get().Write(q_, m, 1, 0, bytes, src, 0, nullptr, nullptr), "write"); }
-void Device::read(cl_mem m, void* dst, size_t bytes) { check(Api::get().Read(q_, m, 1, 0, bytes, dst, 0, nullptr, nullptr), "read"); }
+void Device::read(cl_mem m, void* dst, size_t bytes, size_t offset) { check(Api::get().Read(q_, m, 1, offset, bytes, dst, 0, nullptr, nullptr), "read"); }
 void Device::finish() { check(Api::get().Finish(q_), "clFinish"); }
 
 void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local) {

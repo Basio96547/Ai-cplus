@@ -6,9 +6,10 @@
 
 namespace aic {
 
-Program compile(Graph g, int loss, std::vector<int> extra_keep, int64_t align_floats) {
+Program compile(Graph g, int loss, std::vector<int> extra_keep, int64_t align_floats, bool with_backward) {
   Program p;
-  GradResult gr = build_backward(g, loss);
+  GradResult gr;
+  if (with_backward) gr = build_backward(g, loss);
   p.loss = loss;
   p.param_grads = std::move(gr.param_grads);
   std::vector<int> keep{loss};

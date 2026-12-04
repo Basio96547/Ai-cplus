@@ -66,7 +66,8 @@ class Device {
   cl_mem sub_buffer(cl_mem parent, size_t byte_offset, size_t bytes);
   void release(cl_mem m);
   void write(cl_mem m, const void* src, size_t bytes);
-  void read(cl_mem m, void* dst, size_t bytes);  // blocking
+  void read(cl_mem m, void* dst, size_t bytes, size_t offset = 0);  // blocking
+  size_t max_alloc_bytes() const { return max_alloc_; }
   void finish();
   // Enqueues `kernel` (compiled lazily, cached). `local` may be empty to let the driver choose.
   void launch(const char* kernel, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local = {});
@@ -80,6 +81,7 @@ class Device {
   std::map<std::string, cl_kernel> kernels_;
   std::string name_;
   size_t align_bytes_ = 128;
+  size_t max_alloc_ = 0;
 };
 
 }  // namespace aic::cl

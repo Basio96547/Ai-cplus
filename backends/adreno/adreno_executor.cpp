@@ -17,6 +17,8 @@ size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cas
 
 AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
   const Graph& g = prog_.graph;
+  if (sizeof(float) * prog_.plan.arena_floats > dev_.max_alloc_bytes())
+    throw std::runtime_error("activation arena of " + std::to_string(sizeof(float) * prog_.plan.arena_floats >> 20) + " MiB exceeds the device's max single allocation of " + std::to_string(dev_.max_alloc_bytes() >> 20) + " MiB: reduce batch*seq");
   arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
   buf_.assign(g.size(), nullptr);
   external_.assign(g.size(), 0);
@@ -60,6 +62,13 @@ void AdrenoExecutor::set_input(int node, const Tensor& t) {
 Tensor AdrenoExecutor::read(int node) {
   Tensor t(prog_.graph.node(node).shape);
   dev_.read(buf_[node], t.data(), bytes(node));
+  return t;
+}
+Tensor AdrenoExecutor::read_rows(int node, int64_t row0, int64_t rows) {
+  const auto& sh = prog_.graph.node(node).shape;
+  if (sh.size() != 2 || row0 < 0 || row0 + rows > sh[0]) throw std::invalid_argument("gpu: bad row range");
+  Tensor t({rows, sh[1]});
+  dev_.read(buf_[node], t.data(), sizeof(float) * t.numel(), sizeof(float) * static_cast<size_t>(row0 * sh[1]));
   return t;
 }
 float AdrenoExecutor::loss() { float v = 0; dev_.read(buf_[prog_.loss], &v, sizeof v); return v; }

@@ -1,0 +1,357 @@
+// aic_lora: LoRA fine-tuning, evaluation and text generation for Llama-style models (SmolLM2, ...)
+// entirely on the OpenCL device (Adreno on Snapdragon phones).
+//
+//   aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A]
+//                     [--lr X] [--batch B] [--seq S] [--seed N]
+//   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
+//   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
+//   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
+//
+// DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <string>
+
+#include "backends/adreno/adreno_executor.h"
+#include "io/json.h"
+#include "io/safetensors.h"
+#include "io/tokenizer.h"
+#include "nn/llama.h"
+#include "nn/lora_io.h"
+
+using namespace aic;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Args {
+  std::string mode;
+  std::map<std::string, std::string> kv;
+  std::string str(const std::string& k, const std::string& d = "") const { auto it = kv.find(k); return it == kv.end() ? d : it->second; }
+  double num(const std::string& k, double d) const { auto it = kv.find(k); return it == kv.end() ? d : std::atof(it->second.c_str()); }
+  bool has(const std::string& k) const { return kv.count(k) != 0; }
+};
+
+Args parse_args(int argc, char** argv) {
+  Args a;
+  if (argc >= 2) a.mode = argv[1];
+  for (int i = 2; i < argc; ++i) {
+    std::string k = argv[i];
+    if (k.rfind("--", 0) != 0) throw std::runtime_error("unexpected argument: " + k);
+    if (i + 1 >= argc) throw std::runtime_error("missing value for " + k);
+    a.kv[k.substr(2)] = argv[++i];
+  }
+  return a;
+}
+
+uint64_t g_rng = 88172645463325252ull;
+uint64_t next_rand() { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng; }
+
+nn::LlamaConfig read_config(const std::string& dir) {
+  const io::Json j = io::parse_json(io::read_file(dir + "/config.json"));
+  nn::LlamaConfig c;
+  c.vocab = static_cast<int>(j.num("vocab_size", 0));
+  c.hidden = static_cast<int>(j.num("hidden_size", 0));
+  c.layers = static_cast<int>(j.num("num_hidden_layers", 0));
+  c.heads = static_cast<int>(j.num("num_attention_heads", 0));
+  c.kv_heads = static_cast<int>(j.num("num_key_value_heads", c.heads));
+  c.inter = static_cast<int>(j.num("intermediate_size", 0));
+  c.rms_eps = static_cast<float>(j.num("rms_norm_eps", 1e-5));
+  c.rope_theta = static_cast<float>(j.num("rope_theta", 10000.0));
+  if (c.vocab <= 0 || c.hidden <= 0 || c.layers <= 0 || c.heads <= 0 || c.inter <= 0) throw std::runtime_error("config.json: missing Llama fields");
+  const io::Json* tie = j.get("tie_word_embeddings");
+  if (tie && tie->type == io::Json::Type::Bool && !tie->b) throw std::runtime_error("models with an untied lm_head are not supported yet");
+  if (c.hidden / c.heads > 128) throw std::runtime_error("head_dim > 128 is not supported by the GPU attention kernels");
+  return c;
+}
+
+// Creates the executor and uploads the base weights (one tensor at a time).
+struct Runner {
+  nn::LlamaConfig cfg;
+  nn::LlamaModel model;
+  std::unique_ptr<AdrenoExecutor> gpu;
+};
+
+void load_base(Runner& r, const std::string& dir) {
+  const std::string path = dir + "/model.safetensors";
+  if (!fs::exists(path)) throw std::runtime_error(path + " not found (sharded checkpoints are not supported yet)");
+  io::SafetensorsFile st(path);
+  for (auto& [name, id] : r.model.params) {
+    if (name.find(".lora_") != std::string::npos) continue;
+    if (!st.has(name)) throw std::runtime_error("checkpoint is missing " + name);
+    Tensor t = st.load(name);
+    if (t.shape() != r.model.g.node(id).shape) throw std::runtime_error("shape mismatch for " + name);
+    r.gpu->set_param(id, t);
+  }
+}
+
+Runner make_runner(cl::Device& dev, const std::string& dir, nn::LlamaConfig cfg, bool with_backward) {
+  Runner r;
+  r.cfg = cfg;
+  r.model = nn::build_llama(cfg);
+  std::vector<int> keep;
+  if (!with_backward) keep.push_back(r.model.logits);
+  r.gpu = std::make_unique<AdrenoExecutor>(
+      compile(r.model.g, r.model.loss, keep, AdrenoExecutor::program_alignment_floats(dev), with_backward), dev);
+  load_base(r, dir);
+  return r;
+}
+
+void init_lora(Runner& r) {  // A ~ N(0, 1/(3*in)), B = 0: the adapter starts as an exact no-op
+  uint64_t seed = static_cast<uint64_t>(g_rng % 1000003);
+  for (int id : r.model.lora_params) {
+    const Node& n = r.model.g.node(id);
+    if (n.name.find("lora_B") != std::string::npos) r.gpu->set_param(id, Tensor(n.shape, 0.0f));
+    else r.gpu->set_param(id, Tensor::randn(n.shape, ++seed * 7919, 1.0f / std::sqrt(3.0f * static_cast<float>(n.shape[0]))));
+  }
+}
+
+void apply_adapter(Runner& r, const std::string& adapter_dir) {
+  for (auto& [name, t] : nn::load_lora(adapter_dir, r.cfg, r.model)) r.gpu->set_param(r.model.params.at(name), t);
+}
+
+void read_adapter_config(const std::string& dir, nn::LlamaConfig& c) {
+  const io::Json j = io::parse_json(io::read_file(dir + "/adapter_config.json"));
+  c.lora_rank = static_cast<int>(j.num("r", 0));
+  c.lora_alpha = static_cast<float>(j.num("lora_alpha", 16));
+  const io::Json* tm = j.get("target_modules");
+  c.lora_attn = c.lora_mlp = false;
+  if (tm) for (const io::Json& m : tm->a) {
+    if (m.s == "q_proj") c.lora_attn = true;
+    if (m.s == "gate_proj") c.lora_mlp = true;
+  }
+  if (c.lora_rank <= 0) throw std::runtime_error("adapter_config.json: bad rank");
+}
+
+std::vector<int> tokenize_file(const io::Tokenizer& tok, const std::string& file) {
+  std::vector<int> ids = tok.encode(io::read_file(file));
+  return ids;
+}
+
+void fill_batch(const std::vector<int>& toks, size_t lo, size_t hi, int B, int S, bool random, size_t& cursor, Tensor& ids, Tensor& labels) {
+  for (int b = 0; b < B; ++b) {
+    const size_t span = hi - lo - static_cast<size_t>(S) - 1;
+    size_t start;
+    if (random) start = lo + next_rand() % (span + 1);
+    else { start = lo + cursor; cursor = (cursor + static_cast<size_t>(S)) % (span + 1); }
+    for (int i = 0; i < S; ++i) {
+      ids[static_cast<size_t>(b * S + i)] = static_cast<float>(toks[start + static_cast<size_t>(i)]);
+      labels[static_cast<size_t>(b * S + i)] = static_cast<float>(toks[start + static_cast<size_t>(i) + 1]);
+    }
+  }
+}
+
+float eval_loss(Runner& r, const std::vector<int>& toks, size_t lo, size_t hi, int batches) {
+  const int B = r.cfg.batch, S = r.cfg.seq;
+  Tensor ids({B * S}), labels({B * S});
+  size_t cursor = 0;
+  double sum = 0;
+  for (int i = 0; i < batches; ++i) {
+    fill_batch(toks, lo, hi, B, S, false, cursor, ids, labels);
+    r.gpu->set_input(r.model.ids, ids);
+    r.gpu->set_input(r.model.labels, labels);
+    r.gpu->run();
+    sum += r.gpu->loss();
+  }
+  return static_cast<float>(sum / batches);
+}
+
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+int cmd_train(const Args& a, cl::Device& dev) {
+  const std::string dir = a.str("model");
+  nn::LlamaConfig cfg = read_config(dir);
+  cfg.batch = static_cast<int>(a.num("batch", 2));
+  cfg.seq = static_cast<int>(a.num("seq", 128));
+  cfg.lora_rank = static_cast<int>(a.num("rank", 8));
+  cfg.lora_alpha = static_cast<float>(a.num("alpha", 2.0 * cfg.lora_rank));
+  if (a.has("adapter")) read_adapter_config(a.str("adapter"), cfg);
+  g_rng ^= static_cast<uint64_t>(a.num("seed", 1)) * 0x9E3779B97F4A7C15ull;
+  io::Tokenizer tok = io::Tokenizer::from_dir(dir);
+  std::vector<int> toks = tokenize_file(tok, a.str("text"));
+  const size_t need = static_cast<size_t>(cfg.seq) + 2;
+  if (toks.size() < need) throw std::runtime_error("text is too short: " + std::to_string(toks.size()) + " tokens, need at least " + std::to_string(need));
+  for (int t : toks) if (t >= cfg.vocab) throw std::runtime_error("tokenizer produced an id outside the model vocabulary");
+  const size_t hold = toks.size() / 10 > need ? toks.size() / 10 : 0;  // last 10% held out when there is enough text
+  const size_t train_hi = toks.size() - hold;
+  std::printf("tokens: %zu (train %zu, held-out %zu)  batch %d x seq %d  LoRA r=%d alpha=%g\n", toks.size(), train_hi, hold, cfg.batch, cfg.seq, cfg.lora_rank, cfg.lora_alpha);
+
+  auto t0 = std::chrono::steady_clock::now();
+  Runner r = make_runner(dev, dir, cfg, true);
+  if (a.has("adapter")) apply_adapter(r, a.str("adapter")); else init_lora(r);
+  std::printf("model loaded in %.1fs (%zu trainable LoRA tensors)\n", seconds_since(t0), r.model.lora_params.size());
+
+  const int steps = static_cast<int>(a.num("steps", 100));
+  const float base_lr = static_cast<float>(a.num("lr", 5e-4));
+  const int warm = std::max(1, steps / 10);
+  const int log_every = static_cast<int>(a.num("log", std::max(1, steps / 20)));
+  r.gpu->use_adamw({base_lr, 0.9f, 0.999f, 1e-8f, 0.0f});
+  const size_t eval_lo = hold ? train_hi : 0, eval_hi = hold ? toks.size() : toks.size();
+  const int eval_batches = static_cast<int>(a.num("eval-batches", 4));
+  const float before = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
+  std::printf("%s loss before training: %.4f\n", hold ? "held-out" : "text", before);
+
+  const int B = cfg.batch, S = cfg.seq;
+  Tensor ids({B * S}), labels({B * S});
+  size_t cursor = 0;
+  double acc = 0; int cnt = 0;
+  t0 = std::chrono::steady_clock::now();
+  auto tlog = t0;
+  for (int step = 0; step < steps; ++step) {
+    const float f = step < warm ? static_cast<float>(step + 1) / static_cast<float>(warm)
+                                : 0.1f + 0.45f * (1.0f + std::cos(3.14159265f * static_cast<float>(step - warm) / static_cast<float>(std::max(1, steps - warm))));
+    r.gpu->set_lr(base_lr * f);
+    fill_batch(toks, 0, train_hi, B, S, true, cursor, ids, labels);
+    r.gpu->set_input(r.model.ids, ids);
+    r.gpu->set_input(r.model.labels, labels);
+    const float loss = r.gpu->train_step();
+    if (!std::isfinite(loss)) throw std::runtime_error("loss became non-finite at step " + std::to_string(step) + ": lower --lr");
+    acc += loss; ++cnt;
+    if ((step + 1) % log_every == 0 || step + 1 == steps) {
+      const double dt = seconds_since(tlog);
+      std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step  %.0f tok/s\n", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, cnt * B * S / dt);
+      std::fflush(stdout);
+      acc = 0; cnt = 0; tlog = std::chrono::steady_clock::now();
+    }
+  }
+  const float after = eval_loss(r, toks, eval_lo, eval_hi, eval_batches);
+  std::printf("%s loss after training: %.4f  (before %.4f)  total %.1fs\n", hold ? "held-out" : "text", after, before, seconds_since(t0));
+
+  const std::string out = a.str("out", "adapter_out");
+  std::map<std::string, Tensor> vals;
+  for (int id : r.model.lora_params) vals[r.model.g.node(id).name] = r.gpu->get_param(id);
+  nn::save_lora(out, cfg, dir, vals);
+  std::printf("adapter saved to %s/ (PEFT format)\n", out.c_str());
+  return 0;
+}
+
+int cmd_eval(const Args& a, cl::Device& dev) {
+  const std::string dir = a.str("model");
+  nn::LlamaConfig cfg = read_config(dir);
+  cfg.batch = 1;
+  cfg.seq = static_cast<int>(a.num("seq", 128));
+  if (a.has("adapter")) read_adapter_config(a.str("adapter"), cfg);
+  io::Tokenizer tok = io::Tokenizer::from_dir(dir);
+  std::vector<int> toks = tokenize_file(tok, a.str("text"));
+  if (toks.size() < static_cast<size_t>(cfg.seq) + 2) throw std::runtime_error("text is too short for --seq");
+  Runner r = make_runner(dev, dir, cfg, false);
+  if (a.has("adapter")) apply_adapter(r, a.str("adapter"));
+  const int nb = static_cast<int>(std::min<double>(a.num("batches", 16), static_cast<double>(toks.size() / static_cast<size_t>(cfg.seq))));
+  const float l = eval_loss(r, toks, 0, toks.size(), std::max(1, nb));
+  std::printf("%zu tokens, %d windows of %d: loss %.4f  perplexity %.2f%s\n", toks.size(), nb, cfg.seq, l, std::exp(l), a.has("adapter") ? "  (with adapter)" : "  (base model)");
+  return 0;
+}
+
+int cmd_generate(const Args& a, cl::Device& dev) {
+  const std::string dir = a.str("model");
+  nn::LlamaConfig cfg = read_config(dir);
+  cfg.batch = 1;
+  cfg.seq = static_cast<int>(a.num("seq", 128));
+  if (a.has("adapter")) read_adapter_config(a.str("adapter"), cfg);
+  io::Tokenizer tok = io::Tokenizer::from_dir(dir);
+  std::vector<int> ids = tok.encode(a.str("prompt"));
+  if (ids.empty()) ids.push_back(tok.eos_id());
+  if (static_cast<int>(ids.size()) >= cfg.seq) throw std::runtime_error("prompt is longer than --seq");
+  Runner r = make_runner(dev, dir, cfg, false);
+  if (a.has("adapter")) apply_adapter(r, a.str("adapter"));
+  g_rng ^= static_cast<uint64_t>(a.num("seed", 1)) * 0x9E3779B97F4A7C15ull;
+  const int max_new = std::min(static_cast<int>(a.num("tokens", 40)), cfg.seq - static_cast<int>(ids.size()));
+  const float temp = static_cast<float>(a.num("temp", 0.0));
+  Tensor labels({cfg.seq}, 0.0f);
+  r.gpu->set_input(r.model.labels, labels);
+  std::vector<int> prompt = ids;
+  auto t0 = std::chrono::steady_clock::now();
+  int made = 0;
+  for (; made < max_new; ++made) {
+    Tensor in({cfg.seq}, 0.0f);
+    for (size_t i = 0; i < ids.size(); ++i) in[i] = static_cast<float>(ids[i]);
+    r.gpu->set_input(r.model.ids, in);
+    r.gpu->run();
+    Tensor row = r.gpu->read_rows(r.model.logits, static_cast<int64_t>(ids.size()) - 1, 1);
+    const size_t V = row.numel();
+    size_t best = 0;
+    if (temp <= 0) {
+      for (size_t v = 1; v < V; ++v) if (row[v] > row[best]) best = v;
+    } else {  // temperature sampling over the 40 most likely tokens
+      std::vector<size_t> idx(V);
+      for (size_t v = 0; v < V; ++v) idx[v] = v;
+      const size_t K = std::min<size_t>(40, V);
+      std::partial_sort(idx.begin(), idx.begin() + static_cast<std::ptrdiff_t>(K), idx.end(), [&](size_t x, size_t y) { return row[x] > row[y]; });
+      std::vector<double> p(K);
+      double z = 0;
+      for (size_t k = 0; k < K; ++k) { p[k] = std::exp((row[idx[k]] - row[idx[0]]) / temp); z += p[k]; }
+      double u = static_cast<double>(next_rand() % 1000003) / 1000003.0 * z;
+      best = idx[K - 1];
+      for (size_t k = 0; k < K; ++k) { u -= p[k]; if (u <= 0) { best = idx[k]; break; } }
+    }
+    ids.push_back(static_cast<int>(best));
+    if (static_cast<int>(best) == tok.eos_id()) { ++made; break; }
+  }
+  std::printf("%s\n", tok.decode(ids).c_str());
+  std::fprintf(stderr, "[%d new tokens, %.2fs, %.1f tok/s]\n", made, seconds_since(t0), made / std::max(1e-9, seconds_since(t0)));
+  return 0;
+}
+
+int cmd_make_tiny(const Args& a) {
+  const std::string out = a.str("out", "tiny_model");
+  fs::create_directories(out);
+  nn::LlamaConfig c;
+  c.vocab = 257; c.hidden = 32; c.layers = 2; c.heads = 4; c.kv_heads = 2; c.inter = 64; c.rope_theta = 10000.0f;
+  std::ofstream(out + "/config.json") << "{\"vocab_size\": 257, \"hidden_size\": 32, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, "
+                                         "\"num_key_value_heads\": 2, \"intermediate_size\": 64, \"rms_norm_eps\": 1e-5, \"rope_theta\": 10000.0, "
+                                         "\"tie_word_embeddings\": true}\n";
+  std::ofstream(out + "/vocab.json") << io::Tokenizer::byte_level_vocab_json();
+  std::ofstream(out + "/merges.txt") << "#version: 0.2\n";
+  nn::LlamaModel m = nn::build_llama(c);
+  std::vector<std::pair<std::string, Tensor>> ts;
+  uint64_t seed = 1;
+  for (auto& [name, id] : m.params) {
+    const Node& n = m.g.node(id);
+    Tensor t = Tensor::randn(n.shape, seed++ * 104729, 0.08f);
+    if (name.find("layernorm") != std::string::npos || name.find("model.norm") != std::string::npos)
+      for (size_t i = 0; i < t.numel(); ++i) t[i] = 1.0f;
+    ts.emplace_back(name, std::move(t));
+  }
+  io::write_safetensors(out + "/model.safetensors", ts);
+  std::printf("tiny random model written to %s/\n", out.c_str());
+  return 0;
+}
+
+void usage() {
+  std::fprintf(stderr,
+               "usage:\n"
+               "  aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A] [--lr X] [--batch B] [--seq S]\n"
+               "  aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]\n"
+               "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
+               "  aic_lora make-tiny --out DIR\n");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    const Args a = parse_args(argc, argv);
+    if (a.mode == "make-tiny") return cmd_make_tiny(a);
+    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate") { usage(); return 1; }
+    if (!a.has("model")) throw std::runtime_error("--model DIR is required");
+    if (a.mode != "generate" && !a.has("text")) throw std::runtime_error("--text FILE is required");
+    if (a.mode == "generate" && !a.has("prompt")) throw std::runtime_error("--prompt TEXT is required");
+    std::unique_ptr<cl::Device> dev;
+    try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::fprintf(stderr, "no OpenCL device: %s\n", e.what()); return 2; }
+    std::printf("device: %s\n", dev->name().c_str());
+    if (a.mode == "train") return cmd_train(a, *dev);
+    if (a.mode == "eval") return cmd_eval(a, *dev);
+    return cmd_generate(a, *dev);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "error: %s\n", e.what());
+    return 1;
+  }
+}

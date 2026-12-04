@@ -20,7 +20,9 @@ struct Program {
 
 // Differentiates `g` w.r.t. `loss` and plans memory. Everything the run needs is decided here.
 // `extra_keep` lists additional values (e.g. logits) that must be readable after run().
-Program compile(Graph g, int loss, std::vector<int> extra_keep = {}, int64_t align_floats = 16);
+// `with_backward = false` builds a forward-only program (inference / evaluation): no gradients, no
+// trainable-parameter requirement, and the activation memory is not kept for a backward pass.
+Program compile(Graph g, int loss, std::vector<int> extra_keep = {}, int64_t align_floats = 16, bool with_backward = true);
 
 // Runs a Program on the CPU. One arena allocation, no allocations per step.
 class Executor {

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <thread>
@@ -76,6 +77,96 @@ class Gate {
   std::vector<ThermalSensor> skin_;
   bool hot_ = false;
 };
+
+
+// ---- head-only training -----------------------------------------------------------------------
+// The base model is frozen and there is no adapter, so every example's pooled features are constant: compute them
+// once (one forward pass per example), then fit the small head on the host. Hundreds of fitting iterations cost
+// milliseconds instead of a full forward+backward pass of the whole model each.
+struct HeadFit {
+  Tensor w;                    // [classes, hidden], per-dimension scaling folded in: logits = pooled @ w^T
+  double train_loss = 0, val_loss = 0, val_acc = 0;
+};
+
+double head_eval(const std::vector<float>& x, const std::vector<int>& y, const std::vector<size_t>& rows, const std::vector<float>& w, int C, int H, double* acc) {
+  double loss = 0; size_t ok = 0;
+  std::vector<double> lg(static_cast<size_t>(C));
+  for (size_t r : rows) {
+    double mx = -1e300;
+    for (int c = 0; c < C; ++c) { double s = 0; for (int d = 0; d < H; ++d) s += static_cast<double>(x[r * static_cast<size_t>(H) + static_cast<size_t>(d)]) * w[static_cast<size_t>(c * H + d)]; lg[static_cast<size_t>(c)] = s; mx = std::max(mx, s); }
+    double z = 0; for (int c = 0; c < C; ++c) z += std::exp(lg[static_cast<size_t>(c)] - mx);
+    loss += std::log(z) + mx - lg[static_cast<size_t>(y[r])];
+    size_t best = 0; for (int c = 1; c < C; ++c) if (lg[static_cast<size_t>(c)] > lg[best]) best = static_cast<size_t>(c);
+    ok += best == static_cast<size_t>(y[r]);
+  }
+  if (acc) *acc = rows.empty() ? kNaN : static_cast<double>(ok) / static_cast<double>(rows.size());
+  return rows.empty() ? kNaN : loss / static_cast<double>(rows.size());
+}
+
+// Softmax regression, full-batch Adam, features divided per dimension by their RMS over the training rows (LLM hidden
+// states have a few huge dimensions that would otherwise dominate).
+HeadFit fit_head(const std::vector<float>& feats, const std::vector<int>& y, const std::vector<size_t>& tr, const std::vector<size_t>& va, int C, int H,
+                 int steps, double lr, double l2, int log_every, const Emit& em, const std::function<bool()>& proceed) {
+  std::vector<double> scale(static_cast<size_t>(H), 0.0);
+  for (size_t r : tr) for (int d = 0; d < H; ++d) { const double v = feats[r * static_cast<size_t>(H) + static_cast<size_t>(d)]; scale[static_cast<size_t>(d)] += v * v; }
+  for (auto& s : scale) s = std::sqrt(s / static_cast<double>(std::max<size_t>(tr.size(), 1))) + 1e-6;
+  std::vector<float> x(feats.size());
+  for (size_t r = 0; r < y.size(); ++r) for (int d = 0; d < H; ++d) x[r * static_cast<size_t>(H) + static_cast<size_t>(d)] = static_cast<float>(feats[r * static_cast<size_t>(H) + static_cast<size_t>(d)] / scale[static_cast<size_t>(d)]);
+  const size_t P = static_cast<size_t>(C) * static_cast<size_t>(H);
+  std::vector<float> w(P, 0.0f);
+  std::vector<double> m(P, 0.0), v(P, 0.0), g(P), p(static_cast<size_t>(C));
+  const double b1 = 0.9, b2 = 0.999;
+  HeadFit fit;
+  double run = 0; int cnt = 0;
+  auto t0 = std::chrono::steady_clock::now();
+  for (int step = 1; step <= steps; ++step) {
+    if (step % 10 == 1 && !proceed()) { fit.w = Tensor({C, H}, 0.0f); return fit; }
+    std::fill(g.begin(), g.end(), 0.0);
+    double loss = 0;
+    for (size_t r : tr) {
+      const float* xr = &x[r * static_cast<size_t>(H)];
+      double mx = -1e300;
+      for (int c = 0; c < C; ++c) { double s = 0; for (int d = 0; d < H; ++d) s += static_cast<double>(xr[d]) * w[static_cast<size_t>(c * H + d)]; p[static_cast<size_t>(c)] = s; mx = std::max(mx, s); }
+      double z = 0; for (int c = 0; c < C; ++c) z += std::exp(p[static_cast<size_t>(c)] - mx);
+      loss += std::log(z) + mx - p[static_cast<size_t>(y[r])];
+      for (int c = 0; c < C; ++c) {
+        const double dl = std::exp(p[static_cast<size_t>(c)] - mx) / z - (c == y[r] ? 1.0 : 0.0);
+        for (int d = 0; d < H; ++d) g[static_cast<size_t>(c * H + d)] += dl * xr[d];
+      }
+    }
+    const double inv = 1.0 / static_cast<double>(std::max<size_t>(tr.size(), 1));
+    loss *= inv;
+    const double c1 = 1.0 - std::pow(b1, step), c2 = 1.0 - std::pow(b2, step);
+    for (size_t i = 0; i < P; ++i) {
+      const double gi = g[i] * inv + l2 * w[i];
+      m[i] = b1 * m[i] + (1 - b1) * gi; v[i] = b2 * v[i] + (1 - b2) * gi * gi;
+      w[i] -= static_cast<float>(lr * (m[i] / c1) / (std::sqrt(v[i] / c2) + 1e-8));
+    }
+    run += loss; ++cnt;
+    if (step % log_every == 0 || step == steps) {
+      double acc = 0;
+      const double vl = head_eval(x, y, va.empty() ? tr : va, w, C, H, &acc);
+      Event e; e.kind = Event::Kind::Progress; e.step = step; e.steps = steps; e.loss = run / cnt; e.lr = lr;
+      e.ms_per_step = 1000 * seconds_since(t0) / step;
+      em.log(fmt("head step %4d/%d  train loss %.4f  %s loss %.4f  accuracy %.1f%%", step, steps, run / cnt, va.empty() ? "training-set" : "held-out", vl, 100 * acc));
+      em.progress(e);
+      run = 0; cnt = 0;
+    }
+  }
+  fit.train_loss = head_eval(x, y, tr, w, C, H, nullptr);
+  fit.val_loss = head_eval(x, y, va.empty() ? tr : va, w, C, H, &fit.val_acc);
+  fit.w = Tensor({C, H});
+  for (int c = 0; c < C; ++c) for (int d = 0; d < H; ++d) fit.w[static_cast<size_t>(c * H + d)] = static_cast<float>(w[static_cast<size_t>(c * H + d)] / scale[static_cast<size_t>(d)]);  // fold the scaling in
+  return fit;
+}
+
+void write_classifier(const TrainSpec& sp, const nn::LlamaConfig& cfg, const ClsData& cd, bool mean_pool, const Tensor& head) {
+  fs::create_directories(sp.out_dir);
+  io::write_safetensors(sp.out_dir + "/classifier.safetensors", {{"score.weight", head}});
+  std::ofstream cj(sp.out_dir + "/classifier.json");
+  cj << "{\n  \"head_only\": " << (sp.freeze_base ? "true" : "false") << ",\n  \"seq\": " << cfg.seq << ",\n  \"pool\": \"" << (mean_pool ? "mean" : "last")
+     << "\",\n  \"labels\": " << JsonOut::array_of_strings(cd.names) << "\n}\n";
+}
 
 }  // namespace
 
@@ -170,7 +261,7 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
     if (!any) em.log("warning: no surface temperature sensor is readable here, so the heat limit cannot be enforced");
   }
   auto t0 = std::chrono::steady_clock::now();
-  Runner r = make_runner(session, sp.model_dir, cfg, true);
+  Runner r = make_runner(session, sp.model_dir, cfg, !sp.freeze_base);
   if (!sp.freeze_base) { if (!sp.adapter_dir.empty()) apply_adapter(r, sp.adapter_dir); else init_lora(r); }
   if (cls) {  // the classification head starts small and random (or comes from a previous run)
     const std::string hp = sp.adapter_dir + "/classifier.safetensors";
@@ -183,22 +274,9 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   const float base_lr = static_cast<float>(sp.lr);
   const int warm = std::max(1, steps / 10);
   const int log_every = sp.log_every > 0 ? sp.log_every : std::max(1, steps / 20);
-  r.gpu->use_adamw({base_lr, 0.9f, 0.999f, 1e-8f, 0.0f});
+  if (!sp.freeze_base) r.gpu->use_adamw({base_lr, 0.9f, 0.999f, 1e-8f, 0.0f});
   const size_t eval_lo = hold ? train_hi : 0, eval_hi = toks.size();
   const int eos = tok.eos_id();
-
-  em.stage("baseline");
-  if (sft) {
-    res.loss_before = sft_eval(r, sd, order, cls_hold ? cls_train : 0, order.size(), eos);
-    em.log(fmt("%s loss before training: %.4f", cls_hold ? "held-out" : "training-set", res.loss_before));
-  } else if (cls) {
-    const auto e = cls_eval(r, cd, order, cls_hold ? cls_train : 0, order.size(), mean_pool, eos);
-    res.loss_before = e.first; res.accuracy_before = e.second;
-    em.log(fmt("%s loss before training: %.4f  accuracy %.1f%%", cls_hold ? "held-out" : "training-set", e.first, 100 * e.second));
-  } else {
-    res.loss_before = eval_loss(r, toks, eval_lo, eval_hi, sp.eval_batches);
-    em.log(fmt("%s loss before training: %.4f", hold ? "held-out" : "text", res.loss_before));
-  }
 
   ThermalConfig tc;
   tc.enabled = sp.thermal != "off";
@@ -213,6 +291,76 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   else if (tc.observe_only) em.log(fmt("thermal governor: log only (%d sensors), no pacing", gov.sensor_count()));
   else if (gov.sensor_count() > 0) em.log(fmt("thermal governor: on, %d sensors readable (GPU %.0f..%.0fC, CPU %.0f..%.0fC, min duty %.0f%%)", gov.sensor_count(), tc.soft_gpu, tc.hard_gpu, tc.soft_cpu, tc.hard_cpu, 100 * tc.min_duty));
   else em.log("thermal governor: on, no readable sensors -> pacing from step-time feedback only");
+
+  if (sp.freeze_base) {
+    // ---- head-only path: features once, fit on the host ----
+    const int B = cfg.batch, S = cfg.seq, H = cfg.hidden, C = cfg.num_classes;
+    const size_t N = order.size();
+    Gate gate(sp, ctl, em);
+    std::vector<float> feats(N * static_cast<size_t>(H));
+    std::vector<int> ys(N);
+    for (size_t k = 0; k < N; ++k) ys[k] = cd.y[order[k]];
+    Tensor ids({B * S}), labels({B}), pool;
+    const size_t batches = (N + static_cast<size_t>(B) - 1) / static_cast<size_t>(B);
+    em.stage("features");
+    t0 = std::chrono::steady_clock::now();
+    auto tl = t0;
+    const size_t every = std::max<size_t>(1, batches / 10);
+    for (size_t bi = 0; bi < batches; ++bi) {
+      if (!gate.pass()) { res.cancelled = true; break; }
+      const auto st = std::chrono::steady_clock::now();
+      fill_cls_batch(cd, order, bi * static_cast<size_t>(B), B, S, mean_pool, eos, ids, labels, pool);
+      r.gpu->set_input(r.model.ids, ids); r.gpu->set_input(r.model.labels, labels); r.gpu->set_input(r.model.pool, pool);
+      r.gpu->run();
+      const Tensor pf = r.gpu->read(r.model.pooled);
+      const size_t take = std::min<size_t>(static_cast<size_t>(B), N - bi * static_cast<size_t>(B));
+      for (size_t b = 0; b < take; ++b) for (int d = 0; d < H; ++d) feats[(bi * static_cast<size_t>(B) + b) * static_cast<size_t>(H) + static_cast<size_t>(d)] = pf[b * static_cast<size_t>(H) + static_cast<size_t>(d)];
+      if (tc.enabled) {
+        const double sleep_ms = gov.after_step(1000 * seconds_since(st), seconds_since(t0));
+        if (sleep_ms > 1.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(sleep_ms));
+      }
+      if ((bi + 1) % every == 0 || bi + 1 == batches) {
+        Event e; e.kind = Event::Kind::Progress; e.step = static_cast<int>(bi + 1); e.steps = static_cast<int>(batches);
+        e.ms_per_step = 1000 * seconds_since(tl) / static_cast<double>(every); e.peak_mb = peak_rss_mb();
+        if (tc.enabled) { e.gpu_c = gov.hottest(ThermalClass::Gpu); e.cpu_c = gov.hottest(ThermalClass::Cpu); e.skin_c = gov.hottest(ThermalClass::Skin); }
+        em.log(fmt("features: %zu/%zu examples  %.0f ms/batch of %d%s", std::min(N, (bi + 1) * static_cast<size_t>(B)), N, e.ms_per_step, B, e.peak_mb > 0 ? fmt("  mem %.0f MB", e.peak_mb).c_str() : ""));
+        em.progress(e);
+        tl = std::chrono::steady_clock::now();
+      }
+    }
+    if (res.cancelled) { drop_empty_out(); em.log("cancelled: nothing saved"); em.stage("done"); return res; }
+    std::vector<size_t> tr, va;
+    for (size_t k = 0; k < N; ++k) (k < cls_train ? tr : va).push_back(k);
+    res.loss_before = std::log(static_cast<double>(C)); res.accuracy_before = 1.0 / C;  // an untrained head is chance
+    em.stage("fit");
+    em.log(fmt("fitting the head on %zu cached feature vectors (%d x %d): %d steps, lr %g, l2 %g", tr.size(), C, H, sp.steps, sp.head_lr, sp.head_l2));
+    const HeadFit fit = fit_head(feats, ys, tr, va, C, H, sp.steps, sp.head_lr, sp.head_l2, sp.log_every > 0 ? sp.log_every : std::max(1, sp.steps / 10), em,
+                                 [&] { return gate.pass(); });
+    if (ctl.cancelled()) { res.cancelled = true; drop_empty_out(); em.log("cancelled: nothing saved"); em.stage("done"); return res; }
+    res.steps_done = sp.steps; res.seconds = seconds_since(t0);
+    res.loss_after = fit.val_loss; res.accuracy_after = fit.val_acc;
+    em.log(fmt("%s loss after training: %.4f  accuracy %.1f%%  (chance %.4f)  total %.1fs", cls_hold ? "held-out" : "training-set", fit.val_loss, 100 * fit.val_acc, res.loss_before, res.seconds));
+    em.stage("save");
+    write_classifier(sp, cfg, cd, mean_pool, fit.w);
+    em.log(fmt("classification head saved to %s/ (no adapter: the base model is untouched)", sp.out_dir.c_str()));
+    Event done; done.kind = Event::Kind::Result; done.loss = res.loss_after; done.text = sp.out_dir;
+    em.progress(done);
+    em.stage("done");
+    return res;
+  }
+
+  em.stage("baseline");
+  if (sft) {
+    res.loss_before = sft_eval(r, sd, order, cls_hold ? cls_train : 0, order.size(), eos);
+    em.log(fmt("%s loss before training: %.4f", cls_hold ? "held-out" : "training-set", res.loss_before));
+  } else if (cls) {
+    const auto e = cls_eval(r, cd, order, cls_hold ? cls_train : 0, order.size(), mean_pool, eos);
+    res.loss_before = e.first; res.accuracy_before = e.second;
+    em.log(fmt("%s loss before training: %.4f  accuracy %.1f%%", cls_hold ? "held-out" : "training-set", e.first, 100 * e.second));
+  } else {
+    res.loss_before = eval_loss(r, toks, eval_lo, eval_hi, sp.eval_batches);
+    em.log(fmt("%s loss before training: %.4f", hold ? "held-out" : "text", res.loss_before));
+  }
 
   const int B = cfg.batch, S = cfg.seq;
   const int accum = std::max(1, sp.accum);  // micro-batches per optimizer step
@@ -329,12 +477,7 @@ TrainResult train(Session& session, const TrainSpec& sp, const EventSink& sink, 
   for (int id : r.model.lora_params) vals[r.model.g.node(id).name] = r.gpu->get_param(id);
   if (sp.freeze_base) fs::create_directories(sp.out_dir);
   else nn::save_lora(sp.out_dir, cfg, sp.model_dir, vals);
-  if (cls) {  // the head and what the class ids mean, next to the PEFT adapter
-    io::write_safetensors(sp.out_dir + "/classifier.safetensors", {{"score.weight", r.gpu->get_param(r.model.score)}});
-    std::ofstream cj(sp.out_dir + "/classifier.json");
-    cj << "{\n  \"head_only\": " << (sp.freeze_base ? "true" : "false") << ",\n  \"seq\": " << cfg.seq << ",\n  \"pool\": \"" << (mean_pool ? "mean" : "last")
-       << "\",\n  \"labels\": " << JsonOut::array_of_strings(cd.names) << "\n}\n";
-  }
+  if (cls) write_classifier(sp, cfg, cd, mean_pool, r.gpu->get_param(r.model.score));  // the head and what the class ids mean, next to the PEFT adapter
   em.log(sp.freeze_base ? fmt("classification head saved to %s/ (no adapter: the base model is untouched)", sp.out_dir.c_str())
                         : fmt("adapter saved to %s/ (PEFT format)", sp.out_dir.c_str()));
   Event done;

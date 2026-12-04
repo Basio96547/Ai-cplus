@@ -86,7 +86,7 @@ EventSink console_sink() {
 int cmd_train(const Args& a, Session& s) {
   TrainSpec t;
   t.model_dir = a.str("model"); t.out_dir = a.str("out", "adapter_out"); t.adapter_dir = a.str("adapter");
-  t.text_file = a.str("text"); t.data_file = a.str("data"); t.sft_file = a.str("sft"); t.freeze_base = a.has("freeze-base");
+  t.text_file = a.str("text"); t.data_file = a.str("data"); t.sft_file = a.str("sft"); t.freeze_base = a.has("freeze-base"); t.head_lr = a.num("head-lr", 0.05); t.head_l2 = a.num("head-l2", 1e-3);
   t.steps = static_cast<int>(a.num("steps", 100)); t.rank = static_cast<int>(a.num("rank", 8));
   t.batch = static_cast<int>(a.num("batch", 2)); t.seq = static_cast<int>(a.num("seq", 128));
   t.accum = static_cast<int>(a.num("accum", 1)); t.eval_batches = static_cast<int>(a.num("eval-batches", 4));

@@ -90,7 +90,8 @@ LlamaModel build_llama(const LlamaConfig& c) {
   h = b.norm(h, "model.norm");
   if (c.num_classes > 0) {
     m.score = b.param("score.weight", {c.num_classes, c.hidden}, true);
-    m.logits = g.matmul(g.matmul(m.pool, h), m.score, false, true);  // pooled [batch, hidden] -> class scores
+    m.pooled = g.matmul(m.pool, h);
+    m.logits = g.matmul(m.pooled, m.score, false, true);  // pooled [batch, hidden] -> class scores
     m.loss = g.softmax_ce(m.logits, m.labels);
     return m;
   }

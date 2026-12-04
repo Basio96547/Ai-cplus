@@ -40,6 +40,7 @@ struct LlamaModel {
   std::vector<int> kcache, vcache;      // decode graphs: per-layer cache inputs [decode_ctx, kv_heads*head_dim]
   int pool = -1, score = -1;            // classification graphs: pooling-matrix input, head parameter
   int ids = -1, labels = -1, logits = -1, loss = -1, pos = -1;
+  int pooled = -1;                      // classification: pooled hidden states [batch, hidden] (the features the head reads)
   std::map<std::string, int> params;    // all parameters by name (base + adapters)
   std::vector<int> lora_params;         // adapter parameter nodes, in creation order
 };

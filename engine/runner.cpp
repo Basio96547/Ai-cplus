@@ -78,6 +78,7 @@ Runner make_runner(Session& session, const std::string& dir, nn::LlamaConfig cfg
   r.model = nn::build_llama(cfg);
   std::vector<int> keep;
   if (!with_backward || cfg.num_classes > 0) keep.push_back(r.model.logits);
+  if (cfg.num_classes > 0 && cfg.head_only) keep.push_back(r.model.pooled);  // features are read back for head training
   r.gpu = std::make_unique<AdrenoExecutor>(
       compile(r.model.g, r.model.loss, keep, AdrenoExecutor::program_alignment_floats(*session.dev), with_backward), *session.dev);
   r.gpu->set_pacing(session.pacing);

@@ -30,7 +30,7 @@ AIC_API const char* aic_version(void);
 AIC_API aic_session* aic_open(double gpu_share, double slice_ms, char* err, int err_len);  /* NULL on failure */
 AIC_API void aic_close(aic_session*);
 
-/* train spec keys: model, out, adapter, text | data | sft, freeze_base, steps, rank, alpha, batch, seq, accum, lr, clip, seed, eval_batches,
+/* train spec keys: model, out, adapter, text | data | sft, freeze_base, head_lr, head_l2, steps, rank, alpha, batch, seq, accum, lr, clip, seed, eval_batches,
  * log_every, pool ("mean"|"last"), thermal ("auto"|"off"|"log"), temp_soft, temp_hard, cpu_soft, cpu_hard, min_duty,
  * plugged_only, pause_above_c, min_battery_pct */
 AIC_API aic_job* aic_train_start(aic_session*, const char* spec_json, aic_event_cb cb, void* user);

@@ -1,5 +1,6 @@
 // Engine tests: events, pause / cancel, gating, classification, streaming, and the C API (JSON in / out).
 // Needs an OpenCL device (any runtime, incl. PoCL); exits 2 without one.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -121,13 +122,23 @@ static void test_head_only(Session& ses) {
   std::cout << "head-only (freeze base)\n";
   Control ctl;
   TrainSpec sp; sp.model_dir = g_dir + "/model"; sp.data_file = g_dir + "/cls.tsv"; sp.out_dir = g_dir + "/ad_head";
-  sp.steps = 80; sp.seq = 32; sp.batch = 4; sp.lr = 1e-2; sp.thermal = "off"; sp.freeze_base = true;
-  const TrainResult r = train(ses, sp, nullptr, ctl);
+  sp.steps = 100; sp.seq = 32; sp.batch = 4; sp.thermal = "off"; sp.freeze_base = true;
+  std::vector<std::string> stages; EventSink sk = [&](const Event& e) { if (e.kind == Event::Kind::Stage) stages.push_back(e.text); };
+  const TrainResult r = train(ses, sp, sk, ctl);
   check(r.head_only && r.accuracy_after > 0.9, "head alone learns the toy task");
+  check(std::find(stages.begin(), stages.end(), "features") != stages.end() && std::find(stages.begin(), stages.end(), "fit") != stages.end(), "features are extracted once, then the head is fit");
   check(!fs::exists(g_dir + "/ad_head/adapter_model.safetensors") && fs::exists(g_dir + "/ad_head/classifier.safetensors"), "only the small head is saved");
   check(fs::file_size(g_dir + "/ad_head/classifier.safetensors") < 4096, "head file is tiny");
   const auto res = classify(ses, sp.model_dir, sp.out_dir, {"buy cheap pills now win money", "hello friend how are you today"});
   check(res[0].scores[0].label == "spam" && res[1].scores[0].label == "ham", "predict works without an adapter");
+  { // the saved (scaling-folded) head gives the same answers through the GPU predict path as the host fit reported
+    std::vector<std::string> texts; std::vector<std::string> want;
+    std::ifstream f(g_dir + "/cls.tsv"); std::string line;
+    while (std::getline(f, line)) { const size_t t = line.find('\t'); want.push_back(line.substr(0, t)); texts.push_back(line.substr(t + 1)); }
+    const auto all = classify(ses, sp.model_dir, sp.out_dir, texts);
+    size_t ok = 0; for (size_t i = 0; i < all.size(); ++i) ok += all[i].scores[0].label == want[i];
+    check(static_cast<double>(ok) / static_cast<double>(all.size()) > 0.95, "GPU predict with the folded head agrees with the host fit");
+  }
   TrainSpec bad = sp; bad.data_file.clear(); bad.text_file = g_dir + "/text.txt";
   bool threw = false; try { train(ses, bad, nullptr, ctl); } catch (const std::exception&) { threw = true; }
   check(threw, "freeze_base rejects non-classification data");

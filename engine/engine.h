@@ -57,7 +57,8 @@ struct TrainSpec {
   std::string text_file;            // language-model training on plain text, or
   std::string data_file;            // classification: lines "label<TAB>text"
   std::string sft_file;             // instruction tuning: lines "prompt<TAB>response" (loss on the response only)
-  bool freeze_base = false;         // classification only: train just the small head, no adapter ("skill head")
+  bool freeze_base = false;         // classification only: no adapter; features are computed once, then the small head is fit on them
+  double head_lr = 0.05, head_l2 = 1e-3;  // head fitting (full-batch Adam on scaled features); `steps` = fitting iterations
   int steps = 100, rank = 8, batch = 2, seq = 128, accum = 1, eval_batches = 4, log_every = 0;  // log_every 0: steps / 20
   double alpha = 0;                 // 0: 2 * rank
   double lr = 5e-4, clip = 0;       // clip: max global gradient norm (0 = off)

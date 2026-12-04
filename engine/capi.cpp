@@ -73,7 +73,7 @@ std::string event_json(const Event& e) {
 TrainSpec train_spec(const io::Json& j) {
   TrainSpec t;
   t.model_dir = str(j, "model"); t.out_dir = str(j, "out", "adapter_out"); t.adapter_dir = str(j, "adapter");
-  t.text_file = str(j, "text"); t.data_file = str(j, "data"); t.sft_file = str(j, "sft"); t.freeze_base = flag(j, "freeze_base", false);
+  t.text_file = str(j, "text"); t.data_file = str(j, "data"); t.sft_file = str(j, "sft"); t.freeze_base = flag(j, "freeze_base", false); t.head_lr = num(j, "head_lr", 0.05); t.head_l2 = num(j, "head_l2", 1e-3);
   t.steps = static_cast<int>(num(j, "steps", 100)); t.rank = static_cast<int>(num(j, "rank", 8));
   t.batch = static_cast<int>(num(j, "batch", 2)); t.seq = static_cast<int>(num(j, "seq", 128));
   t.accum = static_cast<int>(num(j, "accum", 1)); t.eval_batches = static_cast<int>(num(j, "eval_batches", 4));

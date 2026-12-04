@@ -12,7 +12,15 @@ const char* op_name(Op op) {
     case Op::MatMul: return "MatMul";          case Op::AddBias: return "AddBias";
     case Op::Relu: return "Relu";              case Op::Tanh: return "Tanh";
     case Op::Conv2d: return "Conv2d";          case Op::MaxPool2: return "MaxPool2";
-    case Op::Reshape: return "Reshape";        case Op::SoftmaxCE: return "SoftmaxCE";
+    case Op::Reshape: return "Reshape";
+    case Op::Mul: return "Mul";                case Op::Scale: return "Scale";
+    case Op::Silu: return "Silu";              case Op::RmsNorm: return "RmsNorm";
+    case Op::Rope: return "Rope";              case Op::Attention: return "Attention";
+    case Op::Embedding: return "Embedding";    case Op::SiluGrad: return "SiluGrad";
+    case Op::RmsNormGradX: return "RmsNormGradX"; case Op::RmsNormGradW: return "RmsNormGradW";
+    case Op::AttnLse: return "AttnLse";        case Op::AttnRowDot: return "AttnRowDot";
+    case Op::AttnGradQ: return "AttnGradQ";    case Op::AttnGradK: return "AttnGradK";
+    case Op::AttnGradV: return "AttnGradV";        case Op::SoftmaxCE: return "SoftmaxCE";
     case Op::Mse: return "Mse";                case Op::Add: return "Add";
     case Op::SumRows: return "SumRows";        case Op::ReluGrad: return "ReluGrad";
     case Op::TanhGrad: return "TanhGrad";      case Op::Conv2dGradX: return "Conv2dGradX";
@@ -37,6 +45,15 @@ int Graph::add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int 
   n.attr[1] = a1;
   nodes_.push_back(std::move(n));
   return static_cast<int>(nodes_.size()) - 1;
+}
+
+int Graph::add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr) {
+  int id = add_node(op, std::move(in), std::move(shape));
+  Node& n = nodes_[static_cast<size_t>(id)];
+  size_t i = 0;
+  for (int a : attrs) { require(i < 8, "graph: too many attributes"); n.attr[i++] = a; }
+  n.fattr = fattr;
+  return id;
 }
 
 int Graph::input(std::vector<int64_t> shape, std::string name) {
@@ -90,6 +107,38 @@ int Graph::maxpool2(int x) {
 int Graph::reshape(int x, std::vector<int64_t> shape) {
   require(numel_of(shape) == numel_of(node(x).shape), "reshape: element count differs");
   return add_node(Op::Reshape, {x}, std::move(shape));
+}
+
+int Graph::add(int a, int b) {
+  require(node(a).shape == node(b).shape, "add: shape mismatch");
+  return add_node(Op::Add, {a, b}, node(a).shape);
+}
+int Graph::mul(int a, int b) {
+  require(node(a).shape == node(b).shape, "mul: shape mismatch");
+  return add_node(Op::Mul, {a, b}, node(a).shape);
+}
+int Graph::scale(int x, float s) { return add_node(Op::Scale, {x}, node(x).shape, {}, s); }
+int Graph::silu(int x) { return add_node(Op::Silu, {x}, node(x).shape); }
+int Graph::rmsnorm(int x, int w, float eps) {
+  const auto& sx = node(x).shape;
+  require(sx.size() == 2 && node(w).shape.size() == 1 && node(w).shape[0] == sx[1], "rmsnorm: shape mismatch");
+  return add_node(Op::RmsNorm, {x, w}, sx, {}, eps);
+}
+int Graph::rope(int x, int T, int nh, int D, float theta, bool inverse) {
+  const auto& sx = node(x).shape;
+  require(sx.size() == 2 && sx[1] == static_cast<int64_t>(nh) * D && T > 0 && sx[0] % T == 0 && D % 2 == 0, "rope: shape mismatch");
+  return add_node(Op::Rope, {x}, sx, {T, nh, D, inverse ? 1 : 0}, theta);
+}
+int Graph::attention(int q, int k, int v, int T, int H, int KV, int D) {
+  const auto& sq = node(q).shape;
+  require(sq.size() == 2 && sq[1] == static_cast<int64_t>(H) * D && T > 0 && sq[0] % T == 0 && KV > 0 && H % KV == 0, "attention: bad q shape");
+  const std::vector<int64_t> skv{sq[0], static_cast<int64_t>(KV) * D};
+  require(node(k).shape == skv && node(v).shape == skv, "attention: k/v shape mismatch");
+  return add_node(Op::Attention, {q, k, v}, sq, {T, H, KV, D});
+}
+int Graph::embedding(int table, int ids) {
+  require(node(table).shape.size() == 2 && node(ids).shape.size() == 1, "embedding: shape mismatch");
+  return add_node(Op::Embedding, {table, ids}, {node(ids).shape[0], node(table).shape[1]});
 }
 
 int Graph::softmax_ce(int logits, int labels) {

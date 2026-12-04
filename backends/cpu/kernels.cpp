@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace aic::cpu::k {
 
@@ -159,6 +160,165 @@ void maxpool2_grad(const float* x, const float* dy, float* dx, int64_t N, int64_
         for (int i = 1; i < 4; ++i) if (x[cand[i]] > x[best]) best = cand[i];
         dx[best] += dy[(nc * OH + oy) * OW + ox];
       }
+}
+
+
+// ---- transformer ops ------------------------------------------------------------------------
+void mul(const float* a, const float* b, float* y, int64_t n) { for (int64_t i = 0; i < n; ++i) y[i] = a[i] * b[i]; }
+void scale(const float* x, float s, float* y, int64_t n) { for (int64_t i = 0; i < n; ++i) y[i] = x[i] * s; }
+void silu(const float* x, float* y, int64_t n) { for (int64_t i = 0; i < n; ++i) y[i] = x[i] / (1.0f + std::exp(-x[i])); }
+void silu_grad(const float* x, const float* dy, float* dx, int64_t n) {
+  for (int64_t i = 0; i < n; ++i) { const float s = 1.0f / (1.0f + std::exp(-x[i])); dx[i] = dy[i] * s * (1.0f + x[i] * (1.0f - s)); }
+}
+
+static inline float inv_rms(const float* x, int64_t H, float eps) {
+  double ss = 0.0;
+  for (int64_t j = 0; j < H; ++j) ss += static_cast<double>(x[j]) * x[j];
+  return static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(H) + eps));
+}
+
+// y = x * rsqrt(mean(x^2) + eps) * w
+void rmsnorm(const float* x, const float* w, float* y, int64_t R, int64_t H, float eps) {
+  for (int64_t r = 0; r < R; ++r) {
+    const float rs = inv_rms(x + r * H, H, eps);
+    for (int64_t j = 0; j < H; ++j) y[r * H + j] = x[r * H + j] * rs * w[j];
+  }
+}
+// dx = r * (dxhat - xhat * mean(dxhat * xhat)),  dxhat = dy * w
+void rmsnorm_gx(const float* x, const float* w, const float* dy, float* dx, int64_t R, int64_t H, float eps) {
+  for (int64_t r = 0; r < R; ++r) {
+    const float* xr = x + r * H; const float rs = inv_rms(xr, H, eps);
+    double dot = 0.0;
+    for (int64_t j = 0; j < H; ++j) dot += static_cast<double>(dy[r * H + j]) * w[j] * (xr[j] * rs);
+    const float m = static_cast<float>(dot / static_cast<double>(H));
+    for (int64_t j = 0; j < H; ++j) dx[r * H + j] = rs * (dy[r * H + j] * w[j] - xr[j] * rs * m);
+  }
+}
+void rmsnorm_gw(const float* x, const float* dy, float* dw, int64_t R, int64_t H, float eps) {
+  std::memset(dw, 0, sizeof(float) * static_cast<size_t>(H));
+  for (int64_t r = 0; r < R; ++r) {
+    const float rs = inv_rms(x + r * H, H, eps);
+    for (int64_t j = 0; j < H; ++j) dw[j] += dy[r * H + j] * x[r * H + j] * rs;
+  }
+}
+
+// Rotate-half RoPE (Llama/HF layout): pairs (i, i + D/2), angle = pos * theta^(-2i/D); row position = row % T.
+void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse) {
+  const int half = D / 2;
+  for (int64_t r = 0; r < R; ++r) {
+    const int pos = static_cast<int>(r % T);
+    for (int h = 0; h < nh; ++h)
+      for (int i = 0; i < half; ++i) {
+        const float ang = static_cast<float>(pos) * std::pow(theta, -2.0f * static_cast<float>(i) / static_cast<float>(D));
+        const float c = std::cos(ang), s = inverse ? -std::sin(ang) : std::sin(ang);
+        const float* p = x + r * nh * D + h * D; float* o = y + r * nh * D + h * D;
+        const float x1 = p[i], x2 = p[i + half];
+        o[i] = x1 * c - x2 * s;
+        o[i + half] = x2 * c + x1 * s;
+      }
+  }
+}
+
+void embedding(const float* table, const float* ids, float* y, int64_t R, int64_t H) {
+  for (int64_t r = 0; r < R; ++r) std::memcpy(y + r * H, table + static_cast<int64_t>(ids[r]) * H, sizeof(float) * static_cast<size_t>(H));
+}
+
+// Causal GQA attention. Row r = b*T + t; head h reads kv head h / (H/KV); keys s <= t of the same sequence.
+static inline float att_score(const float* q, const float* k, int D, float sc) {
+  float a = 0.0f;
+  for (int d = 0; d < D; ++d) a += q[d] * k[d];
+  return a * sc;
+}
+void attn_lse(const float* q, const float* k, float* lse, const AttnDims& a) {
+  const float sc = 1.0f / std::sqrt(static_cast<float>(a.D)); const int g = a.H / a.KV;
+  for (int64_t r = 0; r < a.R; ++r) {
+    const int64_t b0 = r - r % a.T; const int t = static_cast<int>(r % a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const float* qq = q + r * a.H * a.D + h * a.D; const int kv = h / g;
+      float mx = -INFINITY;
+      for (int s = 0; s <= t; ++s) mx = std::max(mx, att_score(qq, k + (b0 + s) * a.KV * a.D + kv * a.D, a.D, sc));
+      double se = 0.0;
+      for (int s = 0; s <= t; ++s) se += std::exp(static_cast<double>(att_score(qq, k + (b0 + s) * a.KV * a.D + kv * a.D, a.D, sc)) - mx);
+      lse[r * a.H + h] = mx + static_cast<float>(std::log(se));
+    }
+  }
+}
+void attn_fwd(const float* q, const float* k, const float* v, float* o, const AttnDims& a) {
+  std::vector<float> lse(static_cast<size_t>(a.R * a.H));
+  attn_lse(q, k, lse.data(), a);
+  const float sc = 1.0f / std::sqrt(static_cast<float>(a.D)); const int g = a.H / a.KV;
+  for (int64_t r = 0; r < a.R; ++r) {
+    const int64_t b0 = r - r % a.T; const int t = static_cast<int>(r % a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const float* qq = q + r * a.H * a.D + h * a.D; const int kv = h / g;
+      float* out = o + r * a.H * a.D + h * a.D;
+      for (int d = 0; d < a.D; ++d) out[d] = 0.0f;
+      for (int s = 0; s <= t; ++s) {
+        const float p = std::exp(att_score(qq, k + (b0 + s) * a.KV * a.D + kv * a.D, a.D, sc) - lse[r * a.H + h]);
+        const float* vv = v + (b0 + s) * a.KV * a.D + kv * a.D;
+        for (int d = 0; d < a.D; ++d) out[d] += p * vv[d];
+      }
+    }
+  }
+}
+void attn_rowdot(const float* dO, const float* O, float* out, const AttnDims& a) {
+  for (int64_t r = 0; r < a.R; ++r)
+    for (int h = 0; h < a.H; ++h) {
+      float s = 0.0f; const int64_t o = r * a.H * a.D + h * a.D;
+      for (int d = 0; d < a.D; ++d) s += dO[o + d] * O[o + d];
+      out[r * a.H + h] = s;
+    }
+}
+// dS(t,s) = P(t,s) * (dO_t . v_s - rowdot_t);  dq = sc * sum_s dS k_s;  dk_s = sc * sum_t dS q_t;  dv_s = sum_t P dO_t
+void attn_gq(const float* q, const float* k, const float* v, const float* lse, const float* dO, const float* rd, float* dq, const AttnDims& a) {
+  const float sc = 1.0f / std::sqrt(static_cast<float>(a.D)); const int g = a.H / a.KV;
+  for (int64_t r = 0; r < a.R; ++r) {
+    const int64_t b0 = r - r % a.T; const int t = static_cast<int>(r % a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const int64_t o = r * a.H * a.D + h * a.D; const int kv = h / g;
+      for (int d = 0; d < a.D; ++d) dq[o + d] = 0.0f;
+      for (int s = 0; s <= t; ++s) {
+        const float* kk = k + (b0 + s) * a.KV * a.D + kv * a.D; const float* vv = v + (b0 + s) * a.KV * a.D + kv * a.D;
+        const float p = std::exp(att_score(q + o, kk, a.D, sc) - lse[r * a.H + h]);
+        float dp = 0.0f; for (int d = 0; d < a.D; ++d) dp += dO[o + d] * vv[d];
+        const float ds = p * (dp - rd[r * a.H + h]) * sc;
+        for (int d = 0; d < a.D; ++d) dq[o + d] += ds * kk[d];
+      }
+    }
+  }
+}
+void attn_gk(const float* q, const float* k, const float* v, const float* lse, const float* dO, const float* rd, float* dk, const AttnDims& a) {
+  const float sc = 1.0f / std::sqrt(static_cast<float>(a.D)); const int g = a.H / a.KV;
+  std::memset(dk, 0, sizeof(float) * static_cast<size_t>(a.R * a.KV * a.D));
+  for (int64_t r = 0; r < a.R; ++r) {  // r is the query row
+    const int64_t b0 = r - r % a.T; const int t = static_cast<int>(r % a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const int64_t o = r * a.H * a.D + h * a.D; const int kv = h / g;
+      for (int s = 0; s <= t; ++s) {
+        const float* kk = k + (b0 + s) * a.KV * a.D + kv * a.D; const float* vv = v + (b0 + s) * a.KV * a.D + kv * a.D;
+        float* dkk = dk + (b0 + s) * a.KV * a.D + kv * a.D;
+        const float p = std::exp(att_score(q + o, kk, a.D, sc) - lse[r * a.H + h]);
+        float dp = 0.0f; for (int d = 0; d < a.D; ++d) dp += dO[o + d] * vv[d];
+        const float ds = p * (dp - rd[r * a.H + h]) * sc;
+        for (int d = 0; d < a.D; ++d) dkk[d] += ds * q[o + d];
+      }
+    }
+  }
+}
+void attn_gv(const float* q, const float* k, const float* lse, const float* dO, float* dv, const AttnDims& a) {
+  const float sc = 1.0f / std::sqrt(static_cast<float>(a.D)); const int g = a.H / a.KV;
+  std::memset(dv, 0, sizeof(float) * static_cast<size_t>(a.R * a.KV * a.D));
+  for (int64_t r = 0; r < a.R; ++r) {
+    const int64_t b0 = r - r % a.T; const int t = static_cast<int>(r % a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const int64_t o = r * a.H * a.D + h * a.D; const int kv = h / g;
+      for (int s = 0; s <= t; ++s) {
+        const float p = std::exp(att_score(q + o, k + (b0 + s) * a.KV * a.D + kv * a.D, a.D, sc) - lse[r * a.H + h]);
+        float* dvv = dv + (b0 + s) * a.KV * a.D + kv * a.D;
+        for (int d = 0; d < a.D; ++d) dvv[d] += p * dO[o + d];
+      }
+    }
+  }
 }
 
 }  // namespace aic::cpu::k

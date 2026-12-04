@@ -144,6 +144,179 @@ __kernel void maxpool2_grad(const int NC, const int H, const int W, __global con
   dx[id] = (here == chosen) ? dy[((size_t)nc * OH + oy) * OW + ox] : 0.0f;
 }
 
+// ---- GEMM for C = A * B^T (A [M][K], B [N][K], K,M,N multiples of 4): 4x4 outputs per work-item ----
+// Both operands are read along K with float4 loads, so the weight matrices stored in the Hugging Face
+// [out][in] layout (and the tied embedding) are used directly, with no transposed copy.
+__kernel void gemm_nt(const int M, const int K, const int N, __global const float* A, __global const float* B, __global float* C) {
+  const int col = get_global_id(0), row = get_global_id(1);
+  const int k4 = K / 4;
+  float c00 = 0, c01 = 0, c02 = 0, c03 = 0, c10 = 0, c11 = 0, c12 = 0, c13 = 0;
+  float c20 = 0, c21 = 0, c22 = 0, c23 = 0, c30 = 0, c31 = 0, c32 = 0, c33 = 0;
+  __global const float4* a0 = (__global const float4*)(A + (size_t)(4 * row + 0) * K);
+  __global const float4* a1 = (__global const float4*)(A + (size_t)(4 * row + 1) * K);
+  __global const float4* a2 = (__global const float4*)(A + (size_t)(4 * row + 2) * K);
+  __global const float4* a3 = (__global const float4*)(A + (size_t)(4 * row + 3) * K);
+  __global const float4* b0 = (__global const float4*)(B + (size_t)(4 * col + 0) * K);
+  __global const float4* b1 = (__global const float4*)(B + (size_t)(4 * col + 1) * K);
+  __global const float4* b2 = (__global const float4*)(B + (size_t)(4 * col + 2) * K);
+  __global const float4* b3 = (__global const float4*)(B + (size_t)(4 * col + 3) * K);
+  for (int k = 0; k < k4; ++k) {
+    const float4 x0 = a0[k], x1 = a1[k], x2 = a2[k], x3 = a3[k];
+    const float4 y0 = b0[k], y1 = b1[k], y2 = b2[k], y3 = b3[k];
+    c00 += dot(x0, y0); c01 += dot(x0, y1); c02 += dot(x0, y2); c03 += dot(x0, y3);
+    c10 += dot(x1, y0); c11 += dot(x1, y1); c12 += dot(x1, y2); c13 += dot(x1, y3);
+    c20 += dot(x2, y0); c21 += dot(x2, y1); c22 += dot(x2, y2); c23 += dot(x2, y3);
+    c30 += dot(x3, y0); c31 += dot(x3, y1); c32 += dot(x3, y2); c33 += dot(x3, y3);
+  }
+  __global float* o = C + (size_t)(4 * row) * N;
+  vstore4((float4)(c00, c01, c02, c03), col, o);
+  vstore4((float4)(c10, c11, c12, c13), col, o + N);
+  vstore4((float4)(c20, c21, c22, c23), col, o + 2 * N);
+  vstore4((float4)(c30, c31, c32, c33), col, o + 3 * N);
+}
+
+// ---- transformer ops -----------------------------------------------------------------------
+__kernel void mul(const int n, __global const float* a, __global const float* b, __global float* y) { const int i = get_global_id(0); if (i < n) y[i] = a[i] * b[i]; }
+__kernel void scale_k(const int n, __global const float* x, const float s, __global float* y) { const int i = get_global_id(0); if (i < n) y[i] = x[i] * s; }
+__kernel void silu(const int n, __global const float* x, __global float* y) { const int i = get_global_id(0); if (i < n) y[i] = x[i] / (1.0f + exp(-x[i])); }
+__kernel void silu_grad(const int n, __global const float* x, __global const float* dy, __global float* dx) {
+  const int i = get_global_id(0); if (i >= n) return;
+  const float s = 1.0f / (1.0f + exp(-x[i])); dx[i] = dy[i] * s * (1.0f + x[i] * (1.0f - s));
+}
+inline float row_inv_rms(__global const float* x, const int H, const float eps) {
+  float ss = 0.0f; for (int j = 0; j < H; ++j) ss += x[j] * x[j];
+  return rsqrt(ss / (float)H + eps);
+}
+__kernel void rmsnorm(const int R, const int H, const float eps, __global const float* x, __global const float* w, __global float* y) {
+  const int r = get_global_id(0); if (r >= R) return;
+  const float rs = row_inv_rms(x + (size_t)r * H, H, eps);
+  for (int j = 0; j < H; ++j) y[(size_t)r * H + j] = x[(size_t)r * H + j] * rs * w[j];
+}
+__kernel void rmsnorm_gx(const int R, const int H, const float eps, __global const float* x, __global const float* w,
+                         __global const float* dy, __global float* dx) {
+  const int r = get_global_id(0); if (r >= R) return;
+  __global const float* xr = x + (size_t)r * H;
+  const float rs = row_inv_rms(xr, H, eps);
+  float dot_ = 0.0f; for (int j = 0; j < H; ++j) dot_ += dy[(size_t)r * H + j] * w[j] * (xr[j] * rs);
+  const float m = dot_ / (float)H;
+  for (int j = 0; j < H; ++j) dx[(size_t)r * H + j] = rs * (dy[(size_t)r * H + j] * w[j] - xr[j] * rs * m);
+}
+__kernel void rms_rs(const int R, const int H, const float eps, __global const float* x, __global float* rs) {
+  const int r = get_global_id(0); if (r < R) rs[r] = row_inv_rms(x + (size_t)r * H, H, eps);
+}
+__kernel void rmsnorm_gw(const int R, const int H, __global const float* x, __global const float* dy, __global const float* rs, __global float* dw) {
+  const int j = get_global_id(0); if (j >= H) return;
+  float acc = 0.0f; for (int r = 0; r < R; ++r) acc += dy[(size_t)r * H + j] * x[(size_t)r * H + j] * rs[r];
+  dw[j] = acc;
+}
+__kernel void rope(const int R, const int T, const int nh, const int D, const int inverse, const float theta,
+                   __global const float* x, __global float* y) {
+  const int half_ = D / 2, id = get_global_id(0); if (id >= R * nh * half_) return;
+  const int i = id % half_, h = (id / half_) % nh, r = id / (half_ * nh);
+  const float ang = (float)(r % T) * pow(theta, -2.0f * (float)i / (float)D);
+  const float c = cos(ang), s = inverse ? -sin(ang) : sin(ang);
+  const size_t base = (size_t)r * nh * D + (size_t)h * D;
+  const float x1 = x[base + i], x2 = x[base + i + half_];
+  y[base + i] = x1 * c - x2 * s;
+  y[base + i + half_] = x2 * c + x1 * s;
+}
+__kernel void embedding(const int R, const int H, __global const float* table, __global const float* ids, __global float* y) {
+  const int id = get_global_id(0); if (id >= R * H) return;
+  y[id] = table[(size_t)(int)ids[id / H] * H + id % H];
+}
+
+// ---- attention (causal, grouped-query). Row r = b*T + t; one work-item per (row, head) unless noted. ----
+#define MAXD 128
+inline float att_score(__global const float* q, __global const float* k, const int D, const float sc) {
+  float a = 0.0f; for (int d = 0; d < D; ++d) a += q[d] * k[d]; return a * sc;
+}
+__kernel void attn_lse(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k, __global float* lse) {
+  const int id = get_global_id(0); if (id >= R * H) return;
+  const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
+  const float sc = rsqrt((float)D);
+  __global const float* qq = q + (size_t)r * H * D + (size_t)h * D;
+  float mx = -INFINITY;
+  for (int s = 0; s <= t; ++s) mx = fmax(mx, att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc));
+  float se = 0.0f;
+  for (int s = 0; s <= t; ++s) se += exp(att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc) - mx);
+  lse[id] = mx + log(se);
+}
+__kernel void attn_fwd(const int R, const int T, const int H, const int KV, const int D, __global const float* q,
+                       __global const float* k, __global const float* v, __global float* o) {
+  const int id = get_global_id(0); if (id >= R * H) return;
+  const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
+  const float sc = rsqrt((float)D);
+  __global const float* qq = q + (size_t)r * H * D + (size_t)h * D;
+  float mx = -INFINITY;
+  for (int s = 0; s <= t; ++s) mx = fmax(mx, att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc));
+  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
+  float se = 0.0f;
+  for (int s = 0; s <= t; ++s) {
+    const float p = exp(att_score(qq, k + (size_t)(b0 + s) * KV * D + (size_t)kv * D, D, sc) - mx);
+    se += p;
+    __global const float* vv = v + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
+    for (int d = 0; d < D; ++d) acc[d] += p * vv[d];
+  }
+  for (int d = 0; d < D; ++d) o[(size_t)r * H * D + (size_t)h * D + d] = acc[d] / se;
+}
+__kernel void attn_rowdot(const int R, const int H, const int D, __global const float* dO, __global const float* O, __global float* out) {
+  const int id = get_global_id(0); if (id >= R * H) return;
+  const size_t o = (size_t)(id / H) * H * D + (size_t)(id % H) * D;
+  float s = 0.0f; for (int d = 0; d < D; ++d) s += dO[o + d] * O[o + d];
+  out[id] = s;
+}
+__kernel void attn_gq(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
+                      __global const float* v, __global const float* lse, __global const float* dO, __global const float* rd, __global float* dq) {
+  const int id = get_global_id(0); if (id >= R * H) return;
+  const int r = id / H, h = id % H, t = r % T, b0 = r - t, kv = h / (H / KV);
+  const float sc = rsqrt((float)D);
+  const size_t o = (size_t)r * H * D + (size_t)h * D;
+  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
+  for (int s = 0; s <= t; ++s) {
+    __global const float* kk = k + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
+    __global const float* vv = v + (size_t)(b0 + s) * KV * D + (size_t)kv * D;
+    const float p = exp(att_score(q + o, kk, D, sc) - lse[id]);
+    float dp = 0.0f; for (int d = 0; d < D; ++d) dp += dO[o + d] * vv[d];
+    const float ds = p * (dp - rd[id]) * sc;
+    for (int d = 0; d < D; ++d) acc[d] += ds * kk[d];
+  }
+  for (int d = 0; d < D; ++d) dq[o + d] = acc[d];
+}
+// dk / dv: one work-item per (key row, kv head), gathering over the queries that can see it (no atomics).
+__kernel void attn_gk(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
+                      __global const float* v, __global const float* lse, __global const float* dO, __global const float* rd, __global float* dk) {
+  const int id = get_global_id(0); if (id >= R * KV) return;
+  const int srow = id / KV, kv = id % KV, s = srow % T, b0 = srow - s, G = H / KV;
+  const float sc = rsqrt((float)D);
+  __global const float* kk = k + (size_t)srow * KV * D + (size_t)kv * D;
+  __global const float* vv = v + (size_t)srow * KV * D + (size_t)kv * D;
+  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
+  for (int t = s; t < T; ++t) for (int hg = 0; hg < G; ++hg) {
+    const int h = kv * G + hg, r = b0 + t;
+    const size_t o = (size_t)r * H * D + (size_t)h * D;
+    const float p = exp(att_score(q + o, kk, D, sc) - lse[r * H + h]);
+    float dp = 0.0f; for (int d = 0; d < D; ++d) dp += dO[o + d] * vv[d];
+    const float ds = p * (dp - rd[r * H + h]) * sc;
+    for (int d = 0; d < D; ++d) acc[d] += ds * q[o + d];
+  }
+  for (int d = 0; d < D; ++d) dk[(size_t)srow * KV * D + (size_t)kv * D + d] = acc[d];
+}
+__kernel void attn_gv(const int R, const int T, const int H, const int KV, const int D, __global const float* q, __global const float* k,
+                      __global const float* lse, __global const float* dO, __global float* dv) {
+  const int id = get_global_id(0); if (id >= R * KV) return;
+  const int srow = id / KV, kv = id % KV, s = srow % T, b0 = srow - s, G = H / KV;
+  const float sc = rsqrt((float)D);
+  __global const float* kk = k + (size_t)srow * KV * D + (size_t)kv * D;
+  float acc[MAXD]; for (int d = 0; d < D; ++d) acc[d] = 0.0f;
+  for (int t = s; t < T; ++t) for (int hg = 0; hg < G; ++hg) {
+    const int h = kv * G + hg, r = b0 + t;
+    const size_t o = (size_t)r * H * D + (size_t)h * D;
+    const float p = exp(att_score(q + o, kk, D, sc) - lse[r * H + h]);
+    for (int d = 0; d < D; ++d) acc[d] += p * dO[o + d];
+  }
+  for (int d = 0; d < D; ++d) dv[(size_t)srow * KV * D + (size_t)kv * D + d] = acc[d];
+}
+
 // ---- optimizers (same math as train/optimizer.cpp) ----------------------------------------------
 __kernel void sgd_update(const int n, __global float* w, __global const float* g, __global float* v,
                          const float lr, const float mom, const float wd) {

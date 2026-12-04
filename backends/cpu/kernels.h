@@ -29,4 +29,22 @@ void conv2d_gb(const float* dy, float* db, const ConvDims& d);
 void maxpool2(const float* x, float* y, int64_t N, int64_t C, int64_t H, int64_t W);
 void maxpool2_grad(const float* x, const float* dy, float* dx, int64_t N, int64_t C, int64_t H, int64_t W);
 
+// ---- transformer ops (activations are [rows, features]; rows = batch * seq) ----
+void mul(const float* a, const float* b, float* y, int64_t n);
+void scale(const float* x, float s, float* y, int64_t n);
+void silu(const float* x, float* y, int64_t n);
+void silu_grad(const float* x, const float* dy, float* dx, int64_t n);
+void rmsnorm(const float* x, const float* w, float* y, int64_t R, int64_t H, float eps);
+void rmsnorm_gx(const float* x, const float* w, const float* dy, float* dx, int64_t R, int64_t H, float eps);
+void rmsnorm_gw(const float* x, const float* dy, float* dw, int64_t R, int64_t H, float eps);
+void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse);
+void embedding(const float* table, const float* ids, float* y, int64_t R, int64_t H);
+struct AttnDims { int64_t R; int T, H, KV, D; };
+void attn_fwd(const float* q, const float* k, const float* v, float* o, const AttnDims& d);
+void attn_lse(const float* q, const float* k, float* lse, const AttnDims& d);
+void attn_rowdot(const float* dO, const float* O, float* out, const AttnDims& d);
+void attn_gq(const float* q, const float* k, const float* v, const float* lse, const float* dO, const float* rd, float* dq, const AttnDims& d);
+void attn_gk(const float* q, const float* k, const float* v, const float* lse, const float* dO, const float* rd, float* dk, const AttnDims& d);
+void attn_gv(const float* q, const float* k, const float* lse, const float* dO, float* dv, const AttnDims& d);
+
 }  // namespace aic::cpu::k

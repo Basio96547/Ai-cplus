@@ -30,6 +30,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
       sa = std::max(sa, static_cast<size_t>(sa_[0] * sa_[1])); sb = std::max(sb, static_cast<size_t>(sb_[0] * sb_[1]));
     }
     if (n.op == Op::SoftmaxCE) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
+    if (n.op == Op::RmsNormGradW) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
   }
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
@@ -73,7 +74,12 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
   const bool ta = n.attr[0], tb = n.attr[1];
   const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]), K = static_cast<int>(ta ? sa[0] : sa[1]);
   cl_mem A = buf_[n.in[0]], B = buf_[n.in[1]], C = buf_[id];
-  if (M % 8 == 0 && N % 4 == 0 && K > 0) {
+  if (!ta && tb && M % 4 == 0 && N % 4 == 0 && K % 4 == 0 && K > 0) {  // C = A B^T, both read along K
+    const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 4);
+    std::vector<size_t> local;
+    if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
+    dev_.launch("gemm_nt", {M, K, N, A, B, C}, {gx, gy}, local);
+  } else if (M % 8 == 0 && N % 4 == 0 && K > 0) {
     cl_mem at = A, bk = B;
     if (!ta) {  // A is [M][K]; the kernel wants [K][M]
       dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16});
@@ -150,6 +156,36 @@ void AdrenoExecutor::run() {
         dev_.launch("reduce_sum_scale", {c, 1.0f / static_cast<float>(c), scratch_r_, out}, {256}, {256}); break;
       }
       case Op::MseGrad: ew("mse_grad", {cnt, in(0), in(1), out}); break;
+      case Op::Mul: ew("mul", {cnt, in(0), in(1), out}); break;
+      case Op::Scale: ew("scale_k", {cnt, in(0), n.fattr, out}); break;
+      case Op::Silu: ew("silu", {cnt, in(0), out}); break;
+      case Op::SiluGrad: ew("silu_grad", {cnt, in(0), in(1), out}); break;
+      case Op::RmsNorm: dev_.launch("rmsnorm", {(int)n.shape[0], (int)n.shape[1], n.fattr, in(0), in(1), out}, {up(static_cast<size_t>(n.shape[0]), 64)}, {64}); break;
+      case Op::RmsNormGradX: dev_.launch("rmsnorm_gx", {(int)n.shape[0], (int)n.shape[1], n.fattr, in(0), in(1), in(2), out}, {up(static_cast<size_t>(n.shape[0]), 64)}, {64}); break;
+      case Op::RmsNormGradW: {
+        const int R = (int)shp(0)[0], H = (int)shp(0)[1];
+        dev_.launch("rms_rs", {R, H, n.fattr, in(0), scratch_r_}, {up(static_cast<size_t>(R), 64)}, {64});
+        dev_.launch("rmsnorm_gw", {R, H, in(0), in(1), scratch_r_, out}, {up(static_cast<size_t>(H), 64)}, {64}); break;
+      }
+      case Op::Rope: {
+        const size_t total = static_cast<size_t>(n.shape[0]) * n.attr[1] * (n.attr[2] / 2);
+        dev_.launch("rope", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.attr[3], n.fattr, in(0), out}, {up(total, 64)}, {64}); break;
+      }
+      case Op::Embedding: ew("embedding", {(int)n.shape[0], (int)n.shape[1], in(0), in(1), out}); break;
+      case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
+        const int R = (int)shp(0)[0], T = n.attr[0], H = n.attr[1], KV = n.attr[2], D = n.attr[3];
+        if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");
+        const size_t per_head = up(static_cast<size_t>(R) * H, 64), per_kv = up(static_cast<size_t>(R) * KV, 64);
+        switch (n.op) {
+          case Op::Attention: dev_.launch("attn_fwd", {R, T, H, KV, D, in(0), in(1), in(2), out}, {per_head}, {64}); break;
+          case Op::AttnLse: dev_.launch("attn_lse", {R, T, H, KV, D, in(0), in(1), out}, {per_head}, {64}); break;
+          case Op::AttnRowDot: dev_.launch("attn_rowdot", {R, H, D, in(0), in(1), out}, {per_head}, {64}); break;
+          case Op::AttnGradQ: dev_.launch("attn_gq", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {per_head}, {64}); break;
+          case Op::AttnGradK: dev_.launch("attn_gk", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {per_kv}, {64}); break;
+          default: dev_.launch("attn_gv", {R, T, H, KV, D, in(0), in(1), in(2), in(3), out}, {per_kv}, {64}); break;
+        }
+        break;
+      }
       default: throw std::logic_error("gpu: unhandled op");
     }
   }

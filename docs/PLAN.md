@@ -208,7 +208,7 @@ tools/       CLI للتدريب والقياس على الجهاز
 | 0. الأساس ✅ | CMake + NDK، CI، tensor، IR، CPU مرجعي | gradient-check ينجح لكل op | 3–4 أسابيع |
 | 1. المترجم ✅ | AOT autodiff، memory planner، executor، optimizers | MLP و CNN يتدرّبان على CPU؛ المطابقة مع PyTorch **لم تُنفَّذ بعد** (انظر الحالة) | 5–6 أسابيع |
 | 2. Adreno (قيد التنفيذ) | OpenCL runtime، kernels fp16/fp32، scheduler | CNN أسرع من CPU بوضوح على هاتف حقيقي، بنفس الدقة | 8–10 أسابيع |
-| 3. Transformers + PEFT | attention، layernorm، LoRA/QLoRA، checkpoint، حاكم حراري | LoRA لنموذج لغة صغير على الهاتف دون قتل العملية | 6–8 أسابيع |
+| 3. Transformers + PEFT (3أ منجز) | attention، layernorm، LoRA/QLoRA، checkpoint، حاكم حراري | LoRA لنموذج لغة صغير على الهاتف دون قتل العملية | 6–8 أسابيع |
 | 4أ. Hexagon (A) | QNN للـ backbone المجمّد + وصفة head-only فوقه | backbone على HTP + رأس على Adreno في حلقة واحدة | 4–5 أسابيع |
 | **— نهاية v1 —** | | | **26–33 أسبوعاً (6–8 أشهر)** |
 | 4ب. أنماط إضافية | forward-only (المسار C)، QAT، distillation، self-supervised | تدريب بلا backward يعمل على HTP | 5–6 أسابيع |
@@ -265,6 +265,13 @@ tools/       CLI للتدريب والقياس على الجهاز
 - **مُتحقَّق منه على Galaxy S25 Ultra (Adreno 830):** كل اختبارات `scripts/run_gpu_tests.sh` نجحت على الجهاز نفسه: تطابق مع الـ CPU بخطأ نسبي أقل من 3e-7، وتدريب MLP يتقارب بـ SGD و AdamW. خطوة تدريب MLP (batch 256، 512→512→512→16) استغرقت 1.98 ms على الـ GPU (نحو 200 GFLOP/s فعلية). لم يُجرَّب على S21 بعد.
 - **مقاييس مقابل الـ CPU:** أرقام الـ CPU الحالية لخيط واحد وبنواة بسيطة، فهي ليست مقارنة عادلة؛ تُستبدل بمقارنة مع CPU متعدد الخيوط لاحقاً.
 - **المتبقي في المرحلة 2:** نواة conv سريعة (im2col + GEMM)، ودقة fp16 للتخزين، وتخزين binary للـ kernels، و batching أذكى للأوامر.
+
+### حالة المرحلة 3 (Transformers وLoRA)
+
+- **3أ — منجز ومُختبر على CPU ومحاكي OpenCL:** عمليات RMSNorm وRoPE وانتباه سببي مع GQA وSiLU وMul وScale وEmbedding، لكل منها forward وbackward على CPU وOpenCL، وغلاف نموذج بنمط Llama (`nn/llama.h`) بأسماء أوزان Hugging Face، مع LoRA على كل الطبقات الخطية. فحص التدرّجات العددي ينجح، والتطابق بين CPU وGPU على النموذج كاملاً أقل من 1e-5، وتدريب LoRA يخفّض الخسارة من 3.77 إلى 0.42 بنتيجة مطابقة على الاثنين، والأوزان الأساسية لا تتغير بتاتاً.
+- **غير مُنجز بعد (3ب):** تحميل أوزان SmolLM2 الحقيقية (safetensors) والـ tokenizer وخط تحضير البيانات، وحفظ واستعادة أوزان LoRA، ونواة attention أسرع (الحالية بسيطة، تناسب تسلسلات قصيرة)، والتدريب مع gradient checkpointing للتسلسلات الأطول، وحاكم حراري.
+- **قيد معروف:** تدريب جدول الـ embedding غير مدعوم (يرفض المترجم ذلك صراحة)؛ هو مجمَّد دائماً.
+- **لم يُختبر بعد على Adreno:** `sh scripts/run_gpu_tests.sh`.
 
 ## 12. الخطوة التالية
 

@@ -3,6 +3,7 @@
 // Forward and backward live in the same graph: autodiff (compiler/autodiff.h) appends the
 // backward nodes ahead of time, so nothing is recorded at run time.
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -18,10 +19,17 @@ enum class Op : uint8_t {
   Conv2d,       // x[N,C,H,W], w[F,C,KH,KW], b[F]; attrs: a0=pad; stride 1
   MaxPool2,     // 2x2 stride 2, NCHW
   Reshape,      // same data, new shape
+  Add,          // elementwise a + b (also used for gradient accumulation)
+  Mul,          // elementwise a * b
+  Scale,        // x * fattr
+  Silu,         // x * sigmoid(x)
+  RmsNorm,      // x[R,H], w[H]; fattr = eps
+  Rope,         // x[R, nh*D]; attrs: T, nh, D, inverse; fattr = theta (rotate-half layout)
+  Attention,    // causal GQA self-attention: q[R,H*D], k[R,KV*D], v[R,KV*D]; attrs: T, H, KV, D
+  Embedding,    // table[V,H], ids[R] (float class ids) -> [R,H]; table must be frozen
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar
   // backward-only ops
-  Add,          // elementwise (gradient accumulation)
   SumRows,      // [M,N] -> [N]
   ReluGrad,     // (x, dy)
   TanhGrad,     // (y, dy)
@@ -31,6 +39,14 @@ enum class Op : uint8_t {
   MaxPool2Grad, // (x, dy)
   SoftmaxCEGrad,// (logits, labels)
   MseGrad,      // (pred, target)
+  SiluGrad,     // (x, dy)
+  RmsNormGradX, // (x, w, dy); fattr = eps
+  RmsNormGradW, // (x, dy);    fattr = eps
+  AttnLse,      // (q, k) -> [R*H] log-sum-exp of each attention row
+  AttnRowDot,   // (dO, O) -> [R*H] sum_d dO*O
+  AttnGradQ,    // (q, k, v, lse, dO, rowdot)
+  AttnGradK,    // (q, k, v, lse, dO, rowdot)
+  AttnGradV,    // (q, k, lse, dO)
 };
 
 const char* op_name(Op op);
@@ -39,7 +55,8 @@ struct Node {
   Op op{};
   std::vector<int> in;
   std::vector<int64_t> shape;
-  int attr[2]{0, 0};
+  int attr[8]{};
+  float fattr = 0.0f;
   bool trainable = false;  // Param only
   std::string name;
 };
@@ -59,8 +76,17 @@ class Graph {
   int reshape(int x, std::vector<int64_t> shape);
   int softmax_ce(int logits, int labels);
   int mse(int pred, int target);
+  int add(int a, int b);
+  int mul(int a, int b);
+  int scale(int x, float s);
+  int silu(int x);
+  int rmsnorm(int x, int w, float eps);
+  int rope(int x, int T, int nh, int D, float theta, bool inverse = false);
+  int attention(int q, int k, int v, int T, int H, int KV, int D);
+  int embedding(int table, int ids);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
+  int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);
 
   const Node& node(int id) const { return nodes_.at(static_cast<size_t>(id)); }
   size_t size() const { return nodes_.size(); }

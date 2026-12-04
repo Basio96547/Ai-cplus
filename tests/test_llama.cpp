@@ -1,0 +1,209 @@
+// Phase 3 tests: transformer ops and LoRA, on the CPU executor and (when OpenCL exists) the GPU.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+#include "backends/adreno/adreno_executor.h"
+#include "nn/llama.h"
+#include "tests/gradcheck.h"
+#include "train/optimizer.h"
+
+using namespace aic;
+using namespace aic::test;
+
+static void check(bool ok, const char* name) { std::printf("%s %s\n", ok ? "ok  " : "FAIL", name); if (!ok) ++g_failures; }
+
+// ---- helpers ------------------------------------------------------------------------------
+static void init_model(Executor* cpu, AdrenoExecutor* gpu, nn::LlamaModel& m, const nn::LlamaConfig& c, uint64_t seed) {
+  for (auto& [name, id] : m.params) {
+    const Node& n = m.g.node(id);
+    Tensor t = Tensor::randn(n.shape, seed + static_cast<uint64_t>(id) * 13, 0.3f);
+    if (name.find("layernorm") != std::string::npos || name.find("model.norm") != std::string::npos)
+      for (size_t i = 0; i < t.numel(); ++i) t[i] = 1.0f + 0.2f * t[i];
+    if (cpu) cpu->param(id) = t;
+    if (gpu) gpu->set_param(id, t);
+  }
+  const int R = c.batch * c.seq;
+  Tensor ids({R}), labels({R});
+  for (int i = 0; i < R; ++i) { ids[i] = static_cast<float>((i * 5 + 1) % c.vocab); labels[i] = static_cast<float>((i * 5 + 6) % c.vocab); }
+  if (cpu) { cpu->set_input(m.ids, ids); cpu->set_input(m.labels, labels); }
+  if (gpu) { gpu->set_input(m.ids, ids); gpu->set_input(m.labels, labels); }
+}
+
+static void gradcheck_cpu(const char* label, Executor& ex, double eps, size_t max_params_checked) {
+  ex.run();
+  std::vector<std::pair<int, Tensor>> analytic;
+  for (auto& [pn, gn] : ex.program().param_grads) {
+    Tensor g(ex.param(pn).shape());
+    std::copy(ex.value(gn), ex.value(gn) + g.numel(), g.data());
+    analytic.emplace_back(pn, std::move(g));
+  }
+  size_t done = 0;
+  for (auto& [pn, g] : analytic) {
+    if (done++ >= max_params_checked) break;
+    char name[128];
+    std::snprintf(name, sizeof name, "%s d%s", label, ex.program().graph.node(pn).name.c_str());
+    Tensor orig = ex.param(pn);
+    gradcheck(name, orig, [&](const Tensor& t) { ex.param(pn) = t; ex.run(); return static_cast<double>(ex.loss()); }, g, eps, 3e-2);
+    ex.param(pn) = orig;
+  }
+}
+
+// ---- 1. each new op against numerical gradients (small graphs) -------------------------------
+static void test_op_gradients() {
+  auto run = [](const char* name, auto&& build) {
+    Graph g;
+    int loss = build(g);
+    Executor ex(compile(g, loss));
+    for (int i = 0; i < static_cast<int>(g.size()); ++i) {
+      if (g.node(i).op == Op::Param) ex.param(i) = Tensor::randn(g.node(i).shape, 100 + i, 0.8f);
+      if (g.node(i).op == Op::Input) ex.set_input(i, Tensor::randn(g.node(i).shape, 200 + i, 1.0f));
+    }
+    gradcheck_cpu(name, ex, 1e-3, 99);
+  };
+  run("rmsnorm", [](Graph& g) {
+    int x = g.param({5, 6}, "x"), w = g.param({6}, "w"), t = g.input({5, 6}, "t");
+    return g.mse(g.rmsnorm(x, w, 1e-5f), t);
+  });
+  run("rope", [](Graph& g) {
+    int x = g.param({6, 8}, "x"), t = g.input({6, 8}, "t");  // T=3, 2 heads of D=4
+    return g.mse(g.rope(x, 3, 2, 4, 10000.0f), t);
+  });
+  run("silu*mul+scale+add", [](Graph& g) {
+    int a = g.param({4, 5}, "a"), b = g.param({4, 5}, "b"), t = g.input({4, 5}, "t");
+    return g.mse(g.add(g.scale(g.mul(g.silu(a), b), 0.7f), a), t);
+  });
+  run("attention (GQA, causal)", [](Graph& g) {
+    int q = g.param({6, 8}, "q"), k = g.param({6, 4}, "k"), v = g.param({6, 4}, "v"), t = g.input({6, 8}, "t");
+    return g.mse(g.attention(q, k, v, 3, 2, 1, 4), t);  // 2 sequences of T=3, H=2, KV=1, D=4
+  });
+  run("attention (H=KV, T=4)", [](Graph& g) {
+    int q = g.param({4, 6}, "q"), k = g.param({4, 6}, "k"), v = g.param({4, 6}, "v"), t = g.input({4, 6}, "t");
+    return g.mse(g.attention(q, k, v, 4, 3, 3, 2), t);
+  });
+}
+
+static void test_attention_is_causal() {
+  // Changing a later token must not change earlier outputs (and rows of other sequences are independent).
+  Graph g;
+  int q = g.param({6, 4}, "q"), k = g.input({6, 4}, "k"), v = g.input({6, 4}, "v"), t = g.input({6, 4}, "t");
+  int o = g.attention(q, k, v, 3, 1, 1, 4);  // 2 sequences of T=3
+  const int loss = g.mse(o, t);  // (not inside the compile() call: argument evaluation order is unspecified)
+  Executor ex(compile(g, loss, {o}));
+  ex.param(q) = Tensor::randn({6, 4}, 1);
+  Tensor kk = Tensor::randn({6, 4}, 2), vv = Tensor::randn({6, 4}, 3);
+  ex.set_input(k, kk); ex.set_input(v, vv); ex.set_input(t, Tensor({6, 4}));
+  ex.run();
+  Tensor before({6, 4}); std::copy(ex.value(o), ex.value(o) + 24, before.data());
+  for (int d = 0; d < 4; ++d) { kk[2 * 4 + d] += 5.0f; vv[2 * 4 + d] -= 5.0f; }  // perturb token 2 of sequence 0
+  ex.set_input(k, kk); ex.set_input(v, vv);
+  ex.run();
+  bool early_same = true, other_seq_same = true, last_changed = false;
+  for (int r = 0; r < 6; ++r) for (int d = 0; d < 4; ++d) {
+    const bool eq = before[r * 4 + d] == ex.value(o)[r * 4 + d];
+    if (r < 2) early_same = early_same && eq;
+    if (r >= 3) other_seq_same = other_seq_same && eq;
+    if (r == 2 && !eq) last_changed = true;
+  }
+  check(early_same && other_seq_same && last_changed, "attention is causal and sequences are independent");
+}
+
+// ---- 2. tiny Llama: LoRA gradients and frozen-base behaviour -----------------------------------
+static void test_llama_gradients() {
+  nn::LlamaConfig c; c.lora_rank = 2; c.lora_attn = true; c.lora_mlp = true; c.layers = 1;
+  nn::LlamaModel m = nn::build_llama(c);
+  Executor ex(compile(m.g, m.loss));
+  init_model(&ex, nullptr, m, c, 5);
+  check(ex.program().param_grads.size() == m.lora_params.size(), "only LoRA adapters receive gradients (base frozen)");
+  gradcheck_cpu("llama(lora)", ex, 1e-3, 5);  // first 5 adapters: spot check keeps the test fast
+  // the full-finetune variant: all base params (except tied embedding) get gradients
+  nn::LlamaConfig f = c; f.lora_rank = 0;
+  nn::LlamaModel mf = nn::build_llama(f);
+  Executor exf(compile(mf.g, mf.loss));
+  init_model(&exf, nullptr, mf, f, 6);
+  gradcheck_cpu("llama(full)", exf, 1e-3, 4);
+}
+
+// ---- 3. GPU parity on the whole model -------------------------------------------------------
+static void test_llama_gpu_parity(cl::Device& dev, const char* label, nn::LlamaConfig c) {
+  nn::LlamaModel m = nn::build_llama(c);
+  Executor cpu(compile(m.g, m.loss));
+  AdrenoExecutor gpu(compile(m.g, m.loss, {}, AdrenoExecutor::program_alignment_floats(dev)), dev);
+  init_model(&cpu, &gpu, m, c, 9);
+  // make LoRA B non-zero so every adapter has a non-trivial gradient
+  cpu.run(); gpu.run();
+  double worst = std::fabs(cpu.loss() - gpu.loss()) / std::max(1.0f, std::fabs(cpu.loss()));
+  for (auto& [pn, gn] : cpu.program().param_grads) {
+    Tensor gg = gpu.read(gn); const float* cg = cpu.value(gn);
+    for (size_t i = 0; i < gg.numel(); ++i)
+      worst = std::max<double>(worst, std::fabs(cg[i] - gg[i]) / std::max(1.0f, std::fabs(cg[i]) + std::fabs(gg[i])));
+  }
+  char msg[160];
+  std::snprintf(msg, sizeof msg, "GPU == CPU on %s: loss %.4f, max rel err %.1e", label, cpu.loss(), worst);
+  check(worst < 3e-3 && !cpu.program().param_grads.empty(), msg);
+}
+
+// ---- 4. training: LoRA overfits a tiny sequence, base weights untouched ------------------------------
+static void test_lora_training_cpu() {
+  nn::LlamaConfig c; c.lora_rank = 4; c.lora_alpha = 16;
+  nn::LlamaModel m = nn::build_llama(c);
+  Executor ex(compile(m.g, m.loss));
+  init_model(&ex, nullptr, m, c, 21);
+  for (int id : m.lora_params) {  // LoRA convention: A random, B zero
+    const std::string& nm = m.g.node(id).name;
+    if (nm.find("lora_B") != std::string::npos) ex.param(id) = Tensor(m.g.node(id).shape, 0.0f);
+  }
+  std::vector<Tensor> base_before;
+  for (auto& [nm, id] : m.params) if (nm.find("lora") == std::string::npos) base_before.push_back(ex.param(id));
+  auto opt = make_adamw(ex.program(), {0.02f, 0.9f, 0.999f, 1e-8f, 0.0f});
+  const float first = train_step(ex, *opt);
+  float last = first;
+  for (int i = 0; i < 300; ++i) last = train_step(ex, *opt);
+  size_t k = 0; bool same = true;
+  for (auto& [nm, id] : m.params) if (nm.find("lora") == std::string::npos) {
+    const Tensor& b = base_before[k++];
+    for (size_t i = 0; i < b.numel(); ++i) same = same && b[i] == ex.param(id)[i];
+  }
+  char msg[120];
+  std::snprintf(msg, sizeof msg, "CPU LoRA training: loss %.3f -> %.4f (ln V = %.3f)", first, last, std::log(32.0));
+  check(last < 0.5f * first && last < 1.0f, msg);
+  check(same, "base weights bit-identical after LoRA training");
+}
+
+static void test_lora_training_gpu(cl::Device& dev) {
+  nn::LlamaConfig c; c.lora_rank = 4; c.lora_alpha = 16;
+  nn::LlamaModel m = nn::build_llama(c);
+  AdrenoExecutor gpu(compile(m.g, m.loss, {}, AdrenoExecutor::program_alignment_floats(dev)), dev);
+  init_model(nullptr, &gpu, m, c, 21);
+  for (int id : m.lora_params)
+    if (m.g.node(id).name.find("lora_B") != std::string::npos) gpu.set_param(id, Tensor(m.g.node(id).shape, 0.0f));
+  gpu.use_adamw({0.02f, 0.9f, 0.999f, 1e-8f, 0.0f});
+  const float first = gpu.train_step();
+  float last = first;
+  for (int i = 0; i < 300; ++i) last = gpu.train_step();
+  char msg[120];
+  std::snprintf(msg, sizeof msg, "GPU LoRA training: loss %.3f -> %.4f", first, last);
+  check(last < 0.5f * first && last < 1.0f, msg);
+}
+
+int main() {
+  test_op_gradients();
+  test_attention_is_causal();
+  test_llama_gradients();
+  test_lora_training_cpu();
+  std::unique_ptr<cl::Device> dev;
+  try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::printf("SKIP GPU tests: %s\n", e.what()); }
+  if (dev) {
+    std::printf("device: %s\n", dev->name().c_str());
+    nn::LlamaConfig a; a.lora_rank = 2; a.layers = 1; a.batch = 2; a.seq = 3;       // R=6: generic GEMM paths
+    test_llama_gpu_parity(*dev, "tiny (R=6, odd shapes)", a);
+    nn::LlamaConfig b; b.lora_rank = 4; b.layers = 2; b.batch = 2; b.seq = 8;        // R=16: blocked/NT GEMM paths
+    test_llama_gpu_parity(*dev, "small (R=16, aligned)", b);
+    nn::LlamaConfig f = b; f.lora_rank = 0;
+    test_llama_gpu_parity(*dev, "full finetune (R=16)", f);
+    test_lora_training_gpu(*dev);
+  }
+  std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);
+  return g_failures ? 1 : 0;
+}

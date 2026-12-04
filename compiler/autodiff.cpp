@@ -71,6 +71,38 @@ GradResult build_backward(Graph& g, int loss) {
         if (needs[b]) accumulate(b, g.add_node(Op::Conv2dGradB, {dy}, g.node(b).shape));
         break;
       }
+      case Op::Add:
+        for (int in : n.in) if (needs[in]) accumulate(in, dy);  // alias: no copy node
+        break;
+      case Op::Mul:
+        if (needs[n.in[0]]) accumulate(n.in[0], g.add_node(Op::Mul, {dy, n.in[1]}, n.shape));
+        if (needs[n.in[1]]) accumulate(n.in[1], g.add_node(Op::Mul, {dy, n.in[0]}, n.shape));
+        break;
+      case Op::Scale: accumulate(n.in[0], g.add_node(Op::Scale, {dy}, n.shape, {}, n.fattr)); break;
+      case Op::Silu: accumulate(n.in[0], g.add_node(Op::SiluGrad, {n.in[0], dy}, n.shape)); break;
+      case Op::RmsNorm:
+        if (needs[n.in[0]]) accumulate(n.in[0], g.add_node(Op::RmsNormGradX, {n.in[0], n.in[1], dy}, n.shape, {}, n.fattr));
+        if (needs[n.in[1]]) accumulate(n.in[1], g.add_node(Op::RmsNormGradW, {n.in[0], dy}, g.node(n.in[1]).shape, {}, n.fattr));
+        break;
+      case Op::Rope:  // the rotation's inverse is the transpose: same op with the angle negated
+        accumulate(n.in[0], g.add_node(Op::Rope, {dy}, n.shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3] ? 0 : 1}, n.fattr));
+        break;
+      case Op::Attention: {
+        const int q = n.in[0], k = n.in[1], v = n.in[2];
+        const int R = static_cast<int>(n.shape[0]), H = n.attr[1];
+        const std::vector<int64_t> rows{static_cast<int64_t>(R) * H};
+        const int lse = g.add_node(Op::AttnLse, {q, k}, rows, {n.attr[0], n.attr[1], n.attr[2], n.attr[3]});
+        if (needs[q] || needs[k]) {
+          const int rd = g.add_node(Op::AttnRowDot, {dy, i}, rows, {n.attr[0], n.attr[1], n.attr[2], n.attr[3]});
+          if (needs[q]) accumulate(q, g.add_node(Op::AttnGradQ, {q, k, v, lse, dy, rd}, g.node(q).shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3]}));
+          if (needs[k]) accumulate(k, g.add_node(Op::AttnGradK, {q, k, v, lse, dy, rd}, g.node(k).shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3]}));
+        }
+        if (needs[v]) accumulate(v, g.add_node(Op::AttnGradV, {q, k, lse, dy}, g.node(v).shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3]}));
+        break;
+      }
+      case Op::Embedding:
+        if (needs[n.in[0]]) throw std::invalid_argument("autodiff: embedding backward is not implemented; freeze the table");
+        break;
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");
     }

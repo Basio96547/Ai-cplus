@@ -88,6 +88,29 @@ void Executor::run() {
       case Op::MaxPool2Grad: { const auto& s = shp(0); K::maxpool2_grad(in(0), in(1), out, s[0], s[1], s[2], s[3]); break; }
       case Op::SoftmaxCEGrad: K::softmax_ce_grad(in(0), in(1), out, shp(0)[0], shp(0)[1]); break;
       case Op::MseGrad: K::mse_grad(in(0), in(1), out, cnt); break;
+      case Op::Mul: K::mul(in(0), in(1), out, cnt); break;
+      case Op::Scale: K::scale(in(0), n.fattr, out, cnt); break;
+      case Op::Silu: K::silu(in(0), out, cnt); break;
+      case Op::SiluGrad: K::silu_grad(in(0), in(1), out, cnt); break;
+      case Op::RmsNorm: K::rmsnorm(in(0), in(1), out, n.shape[0], n.shape[1], n.fattr); break;
+      case Op::RmsNormGradX: K::rmsnorm_gx(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.fattr); break;
+      case Op::RmsNormGradW: K::rmsnorm_gw(in(0), in(1), out, shp(0)[0], shp(0)[1], n.fattr); break;
+      case Op::Rope: K::rope(in(0), out, n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.fattr, n.attr[3] != 0); break;
+      case Op::Embedding: K::embedding(in(0), in(1), out, n.shape[0], n.shape[1]); break;
+      case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
+        // every attention op carries (T, H, KV, D); R is the row count of q (the first input, or dO for row-dot)
+        const int64_t R = shp(0)[0];
+        const K::AttnDims d{R, n.attr[0], n.attr[1], n.attr[2], n.attr[3]};
+        switch (n.op) {
+          case Op::Attention: K::attn_fwd(in(0), in(1), in(2), out, d); break;
+          case Op::AttnLse: K::attn_lse(in(0), in(1), out, d); break;
+          case Op::AttnRowDot: K::attn_rowdot(in(0), in(1), out, d); break;
+          case Op::AttnGradQ: K::attn_gq(in(0), in(1), in(2), in(3), in(4), in(5), out, d); break;
+          case Op::AttnGradK: K::attn_gk(in(0), in(1), in(2), in(3), in(4), in(5), out, d); break;
+          default: K::attn_gv(in(0), in(1), in(2), in(3), out, d); break;
+        }
+        break;
+      }
       default: throw std::logic_error("executor: unhandled op");
     }
   }

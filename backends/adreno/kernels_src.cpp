@@ -145,7 +145,10 @@ __kernel void ce_rows(const int B, const int C, __global const float* lg, __glob
   mx = ce_max(red, mx);
   float se = 0.0f; for (int c = l; c < C; c += CEW) se += exp(r[c] - mx);
   se = ce_sum(red, se);
-  if (l == 0) rowloss[b] = log(se) + mx - r[(int)lab[b]];
+  // labels < 0 are ignored (masked prompt tokens); the mean is over the valid rows
+  float nv = 0.0f; for (int i = l; i < B; i += CEW) nv += lab[i] >= 0.0f ? 1.0f : 0.0f;
+  nv = ce_sum(red, nv);
+  if (l == 0) rowloss[b] = lab[b] < 0.0f ? 0.0f : (log(se) + mx - r[(int)lab[b]]) / fmax(nv, 1.0f);
 }
 __kernel void ce_grad(const int B, const int C, __global const float* lg, __global const float* lab, __global float* d) {
   const int b = get_group_id(0); if (b >= B) return;
@@ -156,8 +159,10 @@ __kernel void ce_grad(const int B, const int C, __global const float* lg, __glob
   mx = ce_max(red, mx);
   float se = 0.0f; for (int c = l; c < C; c += CEW) se += exp(r[c] - mx);
   se = ce_sum(red, se);
+  float nv = 0.0f; for (int i = l; i < B; i += CEW) nv += lab[i] >= 0.0f ? 1.0f : 0.0f;
+  nv = fmax(ce_sum(red, nv), 1.0f);
   const int y = (int)lab[b];
-  for (int c = l; c < C; c += CEW) d[(size_t)b * C + c] = (exp(r[c] - mx) / se - (c == y ? 1.0f : 0.0f)) / (float)B;
+  for (int c = l; c < C; c += CEW) d[(size_t)b * C + c] = y < 0 ? 0.0f : (exp(r[c] - mx) / se - (c == y ? 1.0f : 0.0f)) / nv;
 }
 __kernel void sqdiff(const int n, __global const float* p, __global const float* t, __global float* out) { const int i = get_global_id(0); if (i < n) { const float d = p[i] - t[i]; out[i] = d * d; } }
 __kernel void mse_grad(const int n, __global const float* p, __global const float* t, __global float* d) { const int i = get_global_id(0); if (i < n) d[i] = 2.0f / (float)n * (p[i] - t[i]); }

@@ -36,25 +36,32 @@ void copy(const float* x, float* y, int64_t n) { std::memcpy(y, x, sizeof(float)
 
 float softmax_ce(const float* lg, const float* labels, int64_t B, int64_t C) {
   double total = 0.0;
+  int64_t valid = 0;
   for (int64_t b = 0; b < B; ++b) {
+    if (labels[b] < 0) continue;  // ignored (masked) row
+    ++valid;
     const float* r = lg + b * C;
     const float mx = *std::max_element(r, r + C);
     double se = 0.0;
     for (int64_t c = 0; c < C; ++c) se += std::exp(static_cast<double>(r[c]) - mx);
     total += std::log(se) + mx - r[static_cast<int64_t>(labels[b])];
   }
-  return static_cast<float>(total / static_cast<double>(B));
+  return static_cast<float>(total / static_cast<double>(std::max<int64_t>(valid, 1)));
 }
 
 void softmax_ce_grad(const float* lg, const float* labels, float* d, int64_t B, int64_t C) {
+  int64_t valid = 0;
+  for (int64_t b = 0; b < B; ++b) valid += labels[b] >= 0;
+  const double nv = static_cast<double>(std::max<int64_t>(valid, 1));
   for (int64_t b = 0; b < B; ++b) {
+    if (labels[b] < 0) { for (int64_t c = 0; c < C; ++c) d[b * C + c] = 0.0f; continue; }
     const float* r = lg + b * C;
     const float mx = *std::max_element(r, r + C);
     double se = 0.0;
     for (int64_t c = 0; c < C; ++c) se += std::exp(static_cast<double>(r[c]) - mx);
     for (int64_t c = 0; c < C; ++c) {
       const double p = std::exp(static_cast<double>(r[c]) - mx) / se;
-      d[b * C + c] = static_cast<float>((p - (c == static_cast<int64_t>(labels[b]) ? 1.0 : 0.0)) / static_cast<double>(B));
+      d[b * C + c] = static_cast<float>((p - (c == static_cast<int64_t>(labels[b]) ? 1.0 : 0.0)) / nv);
     }
   }
 }

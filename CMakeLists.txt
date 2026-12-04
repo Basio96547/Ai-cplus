@@ -13,6 +13,21 @@ add_library(aicplus_adreno STATIC
 target_link_libraries(aicplus_adreno PUBLIC aicplus_core ${CMAKE_DL_LIBS})
 target_compile_options(aicplus_adreno PRIVATE -Wall -Wextra)
 
+# High-level engine (train / generate / classify with events and pause/cancel) and its C API.
+add_library(aicplus_engine STATIC
+  engine/runner.cpp
+  engine/train.cpp
+  engine/generate.cpp
+  engine/capi.cpp)
+target_link_libraries(aicplus_engine PUBLIC aicplus_adreno)
+target_compile_options(aicplus_engine PRIVATE -Wall -Wextra)
+# libaicplus.so: what the Android app loads (JNI wraps engine/capi.h). Build with -DAICPLUS_BUILD_SHARED=ON.
+option(AICPLUS_BUILD_SHARED "Build libaicplus.so with the C API" OFF)
+if(AICPLUS_BUILD_SHARED)
+  add_library(aicplus SHARED engine/capi_export.cpp)
+  target_link_libraries(aicplus PRIVATE -Wl,--whole-archive aicplus_engine -Wl,--no-whole-archive)
+endif()
+
 option(AICPLUS_BUILD_TESTS "Build tests" ON)
 
 add_library(aicplus_core STATIC
@@ -50,6 +65,9 @@ if(AICPLUS_BUILD_TESTS)
   add_executable(test_llama tests/test_llama.cpp)
   target_link_libraries(test_llama PRIVATE aicplus_adreno)
   add_test(NAME llama COMMAND test_llama)
+  add_executable(test_engine tests/test_engine.cpp)
+  target_link_libraries(test_engine PRIVATE aicplus_engine)
+  add_test(NAME engine COMMAND test_engine)
   add_executable(test_gpu tests/test_gpu.cpp)
   target_link_libraries(test_gpu PRIVATE aicplus_adreno)
   add_test(NAME gpu COMMAND test_gpu)

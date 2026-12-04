@@ -388,6 +388,7 @@ int main() {
   test_llama_gradients();
   test_lora_training_cpu();
   { nn::LlamaConfig a; a.lora_rank = 2; a.layers = 1; test_decode_matches_full(nullptr, "tiny LoRA (CPU only)", a, 6); }
+  { nn::LlamaConfig a; a.lora_rank = 2; a.layers = 1; a.qkv_bias = true; test_decode_matches_full(nullptr, "Qwen2-style q/k/v bias (CPU only)", a, 6); }
   std::unique_ptr<cl::Device> dev;
   try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::printf("SKIP GPU tests: %s\n", e.what()); }
   if (dev) {
@@ -396,6 +397,9 @@ int main() {
     test_llama_gpu_parity(*dev, "tiny (R=6, odd shapes)", a);
     nn::LlamaConfig b; b.lora_rank = 4; b.layers = 2; b.batch = 2; b.seq = 8;        // R=16: blocked/NT GEMM paths
     test_llama_gpu_parity(*dev, "small (R=16, aligned)", b);
+    nn::LlamaConfig qb = b; qb.qkv_bias = true;
+    test_llama_gpu_parity(*dev, "Qwen2-style q/k/v bias", qb);
+    { nn::LlamaConfig a2; a2.lora_rank = 2; a2.layers = 1; a2.qkv_bias = true; test_decode_matches_full(dev.get(), "Qwen2-style q/k/v bias", a2, 6); }
     nn::LlamaConfig f = b; f.lora_rank = 0;
     test_llama_gpu_parity(*dev, "full finetune (R=16)", f);
     nn::LlamaConfig d128; d128.vocab = 64; d128.hidden = 256; d128.heads = 2; d128.kv_heads = 1; d128.inter = 64;

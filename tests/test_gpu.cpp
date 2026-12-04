@@ -66,6 +66,44 @@ static int mlp(Graph& g, int64_t B, int64_t in, int64_t hid, int64_t out, bool r
   return g.softmax_ce(g.add_bias(g.matmul(h, w2), b2), y);
 }
 
+// Labels < 0 are ignored: the loss is the mean over the remaining rows, ignored rows get no gradient, GPU == CPU.
+static void test_masked_loss(cl::Device& dev) {
+  const int B = 10, C = 4;
+  Graph g;
+  const int loss = mlp(g, B, 6, 8, C, true);
+  Executor cpu(compile(g, loss));
+  AdrenoExecutor gpu(compile(g, loss, {}, AdrenoExecutor::program_alignment_floats(dev)), dev);
+  Filled f = fill(g, 7);
+  Tensor lab({B});
+  for (int i = 0; i < B; ++i) lab[i] = (i % 3 == 1) ? -1.0f : static_cast<float>(i % C);  // rows 1, 4, 7 ignored
+  int labels_id = -1;
+  for (auto& [n, t] : f.params) { cpu.param(n) = t; gpu.set_param(n, t); }
+  for (auto& [n, t] : f.inputs) { const bool isl = g.node(n).name == "labels"; if (isl) labels_id = n; const Tensor& v = isl ? lab : t; cpu.set_input(n, v); gpu.set_input(n, v); }
+  cpu.run(); gpu.run();
+  double worst = std::fabs(cpu.loss() - gpu.loss()) / std::max(1.0f, std::fabs(cpu.loss()));
+  for (auto& [pn, gn] : cpu.program().param_grads) {
+    Tensor gg = gpu.read(gn);
+    const float* cg = cpu.value(gn);
+    for (size_t i = 0; i < gg.numel(); ++i) worst = std::max<double>(worst, std::fabs(cg[i] - gg[i]) / std::max(1.0f, std::fabs(cg[i]) + std::fabs(gg[i])));
+  }
+  // reference: a batch holding only the valid rows must give the same loss
+  Graph g2;
+  const int loss2 = mlp(g2, 7, 6, 8, C, true);
+  Executor ref(compile(g2, loss2));
+  Filled f2 = fill(g2, 7);
+  for (size_t i = 0; i < f2.params.size(); ++i) ref.param(f2.params[i].first) = f.params[i].second;  // same graph shape: same order
+  Tensor x2({7, 6}), l2({7});
+  const Tensor* x1 = nullptr;
+  for (auto& [n, t] : f.inputs) if (n != labels_id) x1 = &t;
+  for (int i = 0, k = 0; i < B; ++i) if (lab[i] >= 0) { for (int j = 0; j < 6; ++j) x2[k * 6 + j] = (*x1)[i * 6 + j]; l2[k] = lab[i]; ++k; }
+  for (auto& [n, t] : f2.inputs) ref.set_input(n, g2.node(n).name == "labels" ? l2 : x2);
+  ref.run();
+  const double dref = std::fabs(ref.loss() - cpu.loss());
+  char msg[160];
+  std::snprintf(msg, sizeof msg, "masked CE: GPU == CPU (%.1e) and == valid-rows-only batch (%.1e)", worst, dref);
+  check(worst < 2e-3 && dref < 1e-5, msg);
+}
+
 static int cnn(Graph& g, int64_t B, int pad) {
   int x = g.input({B, 2, 8, 8}, "x"), y = g.input({B}, "labels");
   int cw = g.param({3, 2, 3, 3}), cb = g.param({3});
@@ -145,6 +183,7 @@ int main() {
   catch (const std::exception& e) { std::printf("NO OPENCL DEVICE: %s\n", e.what()); return 2; }
   std::printf("device: %s (sub-buffer alignment %zu B)\n", dev->name().c_str(), dev->sub_buffer_align_bytes());
   test_matmul_shapes(*dev);
+  test_masked_loss(*dev);
   parity(*dev, "mlp relu (aligned dims)", [](Graph& g) { return mlp(g, 16, 8, 16, 4, true); });
   parity(*dev, "mlp tanh (odd dims)", [](Graph& g) { return mlp(g, 6, 5, 7, 3, false); });
   parity(*dev, "cnn pad=1", [](Graph& g) { return cnn(g, 3, 1); });

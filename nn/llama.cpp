@@ -8,7 +8,7 @@ namespace {
 struct Builder {
   const LlamaConfig& c;
   LlamaModel& m;
-  bool base_trainable() const { return c.lora_rank == 0; }
+  bool base_trainable() const { return c.lora_rank == 0 && !c.head_only; }
 
   int param(const std::string& name, std::vector<int64_t> shape, bool trainable) {
     int id = m.g.param(std::move(shape), name, trainable);
@@ -17,9 +17,10 @@ struct Builder {
   }
 
   // y = x W^T (HF layout: W is [out, in]) + scale * (x A) B  when LoRA is on for this layer.
-  int linear(int x, const std::string& name, int64_t in, int64_t out, bool lora) {
+  int linear(int x, const std::string& name, int64_t in, int64_t out, bool lora, bool bias = false) {
     const int w = param(name + ".weight", {out, in}, base_trainable());
     int y = m.g.matmul(x, w, false, true);
+    if (bias) y = m.g.add_bias(y, param(name + ".bias", {out}, base_trainable()));
     if (c.lora_rank > 0 && lora) {
       const int a = param(name + ".lora_A", {in, c.lora_rank}, true);
       const int b = param(name + ".lora_B", {c.lora_rank, out}, true);
@@ -62,9 +63,9 @@ LlamaModel build_llama(const LlamaConfig& c) {
   for (int l = 0; l < c.layers; ++l) {
     const std::string p = "model.layers." + std::to_string(l) + ".";
     int n = b.norm(h, p + "input_layernorm");
-    int q = b.linear(n, p + "self_attn.q_proj", c.hidden, c.hidden, c.lora_attn);
-    int k = b.linear(n, p + "self_attn.k_proj", c.hidden, kvd, c.lora_attn);
-    int v = b.linear(n, p + "self_attn.v_proj", c.hidden, kvd, c.lora_attn);
+    int q = b.linear(n, p + "self_attn.q_proj", c.hidden, c.hidden, c.lora_attn, c.qkv_bias);
+    int k = b.linear(n, p + "self_attn.k_proj", c.hidden, kvd, c.lora_attn, c.qkv_bias);
+    int v = b.linear(n, p + "self_attn.v_proj", c.hidden, kvd, c.lora_attn, c.qkv_bias);
     int a;
     if (decode) {
       q = g.rope_pos(q, m.pos, c.heads, D, c.rope_theta);

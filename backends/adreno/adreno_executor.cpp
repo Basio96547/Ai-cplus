@@ -354,7 +354,7 @@ void AdrenoExecutor::run() {
       case Op::SoftmaxCE: {
         const int B = (int)shp(0)[0], C = (int)shp(0)[1];
         dev_.launch("ce_rows", {B, C, in(0), in(1), scratch_r_}, {static_cast<size_t>(B) * 256}, {256});
-        dev_.launch("reduce_sum_scale", {B, 1.0f / static_cast<float>(B), scratch_r_, out}, {256}, {256}); break;
+        dev_.launch("reduce_sum_scale", {B, 1.0f, scratch_r_, out}, {256}, {256}); break;  // ce_rows already divided by the valid-row count
       }
       case Op::SoftmaxCEGrad: dev_.launch("ce_grad", {(int)shp(0)[0], (int)shp(0)[1], in(0), in(1), out}, {static_cast<size_t>(shp(0)[0]) * 256}, {256}); break;
       case Op::Mse: {

@@ -16,6 +16,8 @@ struct LlamaConfig {
   float rms_eps = 1e-5f, rope_theta = 10000.0f;
   // LoRA: rank 0 disables it. When enabled the base weights are frozen and only adapters train.
   int lora_rank = 0;
+  bool qkv_bias = false;    // Qwen2-style bias on the q/k/v projections (frozen)
+  bool head_only = false;   // no adapter and a frozen base: only the classification head `score.weight` trains
   float lora_alpha = 16.0f;
   bool lora_attn = true;                // q, k, v, o projections
   bool lora_mlp = true;                 // gate, up, down projections

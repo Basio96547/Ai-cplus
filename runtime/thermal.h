@@ -16,10 +16,11 @@ enum class ThermalClass { Gpu, Cpu, Skin };
 
 struct ThermalConfig {
   bool enabled = true;
+  bool observe_only = false;                   // read sensors and report, but never sleep (to find where the OS starts throttling)
   double min_duty = 0.35;                      // never run less than this fraction of the time
   // Per class, pacing starts at `soft` and is maximal at `hard` (deg C). The GPU is the workload; the host CPU
   // only waits for it, so its limits are looser. Skin class = battery / case sensors.
-  double soft_gpu = 70, hard_gpu = 90;
+  double soft_gpu = 80, hard_gpu = 95;
   double soft_cpu = 80, hard_cpu = 95;
   double soft_skin = 39, hard_skin = 43;
   double horizon_s = 20;                       // look-ahead used with the temperature trend

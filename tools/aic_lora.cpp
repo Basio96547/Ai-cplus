@@ -5,7 +5,7 @@
 //                     [--lr X] [--batch B] [--seq S] [--seed N]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
-//                     [--thermal auto|off] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
+//                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
@@ -215,11 +215,13 @@ int cmd_train(const Args& a, cl::Device& dev) {
 
   ThermalConfig tc;
   tc.enabled = a.str("thermal", "auto") != "off";
+  tc.observe_only = a.str("thermal", "auto") == "log";
   tc.soft_gpu = a.num("temp-soft", tc.soft_gpu); tc.hard_gpu = a.num("temp-hard", tc.hard_gpu);
   tc.soft_cpu = a.num("cpu-soft", tc.soft_cpu); tc.hard_cpu = a.num("cpu-hard", tc.hard_cpu);
   tc.min_duty = a.num("min-duty", tc.min_duty);
   ThermalGovernor gov = ThermalGovernor::for_system(tc);
   if (!tc.enabled) std::printf("thermal governor: off\n");
+  else if (tc.observe_only) std::printf("thermal governor: log only (%d sensors), no pacing\n", gov.sensor_count());
   else if (gov.sensor_count() > 0) std::printf("thermal governor: on, %d sensors readable (GPU %.0f..%.0fC, CPU %.0f..%.0fC, min duty %.0f%%)\n", gov.sensor_count(), tc.soft_gpu, tc.hard_gpu, tc.soft_cpu, tc.hard_cpu, 100 * tc.min_duty);
   else std::printf("thermal governor: on, no readable sensors -> pacing from step-time feedback only\n");
 

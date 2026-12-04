@@ -116,9 +116,14 @@ static void test_classes() {
   check(g.duty() == 1.0 && sleep == 0.0, "warm CPU with a cool GPU does not slow the run");
   check(g.hottest(ThermalClass::Gpu) == 50 && g.hottest(ThermalClass::Cpu) == 76 && g.hottest(ThermalClass::Skin) == 30, "per-class temperatures are reported");
   // A hot GPU does.
-  ThermalGovernor h(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 88}}; }, 1);
+  ThermalGovernor h(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 94}}; }, 1);
   for (int i = 0; i < 50; ++i) h.after_step(700, i * 0.8);
   check(h.duty() < 0.6, "a hot GPU lowers the duty cycle");
+  ThermalConfig obs = cfg; obs.observe_only = true;
+  ThermalGovernor o(obs, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 94}}; }, 1);
+  double slept = 0;
+  for (int i = 0; i < 50; ++i) slept += o.after_step(700, i * 0.8);
+  check(slept == 0.0 && o.duty() == 1.0 && o.hottest(ThermalClass::Gpu) == 94, "observe-only mode reports temperatures but never sleeps");
   ThermalGovernor k(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Skin, 42}}; }, 1);
   for (int i = 0; i < 50; ++i) k.after_step(700, i * 0.8);
   check(k.duty() < 0.6, "a hot battery/skin sensor lowers the duty cycle");

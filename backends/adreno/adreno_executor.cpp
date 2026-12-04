@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -48,6 +49,10 @@ float half_to_float(uint16_t h) {
   float f; std::memcpy(&f, &x, 4); return f;
 }
 
+// AIC_NO_OPT=1 turns off the transposed-activation cache and the skinny kernels, to A/B them on a device.
+static bool no_opt() { static const bool v = std::getenv("AIC_NO_OPT") != nullptr; return v; }
+static bool skinny_ok(int64_t N, int64_t K) { return !no_opt() && (N == 4 || N == 8 || N == 16) && K >= 128; }
+
 size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cast<size_t>(numel_of(prog_.graph.node(node).shape)); }
 
 AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
@@ -64,7 +69,8 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     for (size_t k = 0; k < n.in.size(); ++k) {
       const size_t src = static_cast<size_t>(n.in[k]);
       if (g.node(n.in[k]).op != Op::Param) continue;
-      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && n.shape[0] % 8 == 0 && n.shape[1] % 4 == 0;
+      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && n.shape[0] % 8 == 0 && n.shape[1] % 4 == 0 &&
+                        !skinny_ok(n.shape[1], g.node(n.in[0]).shape[n.attr[0] ? 0 : 1]);
       if (!fast) need_f32[src] = 1;
       else (n.attr[1] ? need_wt : need_w)[src] = 1;
     }
@@ -100,9 +106,18 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     if (n.op != Op::MatMul || n.attr[0] || !n.attr[1]) continue;
     const Node& w = g.node(n.in[1]);
     const int M = static_cast<int>(n.shape[0]), N = static_cast<int>(n.shape[1]);
-    if (w.op == Op::Param && !updated[static_cast<size_t>(n.in[1])] && !half_only_[static_cast<size_t>(n.in[1])] && M % 8 == 0 && N % 4 == 0 && !bt_[static_cast<size_t>(n.in[1])])
+    if (w.op == Op::Param && !updated[static_cast<size_t>(n.in[1])] && !half_only_[static_cast<size_t>(n.in[1])] && !skinny_ok(N, g.node(n.in[0]).shape[1]) && M % 8 == 0 && N % 4 == 0 && !bt_[static_cast<size_t>(n.in[1])])
       bt_[static_cast<size_t>(n.in[1])] = dev_.alloc(bytes(n.in[1]));
   }
+  // Transposed-activation cache: the same activation feeds several products per layer (q/k/v, gate/up, and the
+  // LoRA branches), so keep a few transposed copies per run() instead of re-transposing each time.
+  for (int i = 0; i < static_cast<int>(g.size()); ++i) {
+    const Node& n = g.node(i);
+    if (n.op != Op::MatMul || n.attr[0]) continue;
+    const size_t numel = static_cast<size_t>(numel_of(g.node(n.in[0]).shape));
+    if (!no_opt() && numel <= (4u << 20)) tcap_floats_ = std::max(tcap_floats_, numel);
+  }
+  if (tcap_floats_) for (auto& t : tslot_) t.buf = dev_.alloc(tcap_floats_ * 4);
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
 }
 
@@ -111,6 +126,7 @@ AdrenoExecutor::~AdrenoExecutor() {
   for (size_t i = 0; i < buf_.size(); ++i) dev_.release(buf_[i]);  // sub-buffers before their parent
   for (cl_mem m : state1_) dev_.release(m);
   for (cl_mem m : state2_) dev_.release(m);
+  for (auto& t : tslot_) if (t.buf) dev_.release(t.buf);
   for (cl_mem m : bt_) if (m) dev_.release(m);
   for (cl_mem m : hw_) if (m) dev_.release(m);
   for (cl_mem m : hwt_) if (m) dev_.release(m);
@@ -164,6 +180,23 @@ float AdrenoExecutor::loss() { float v = 0; dev_.read(buf_[prog_.loss], &v, size
 
 static size_t up(size_t v, size_t m) { return (v + m - 1) / m * m; }
 
+cl_mem AdrenoExecutor::transposed_a(int node, int M, int K) {
+  const size_t numel = static_cast<size_t>(M) * static_cast<size_t>(K);
+  cl_mem src = buf_[static_cast<size_t>(node)];
+  if (numel > tcap_floats_) {  // too large to cache: use the single scratch buffer
+    dev_.launch("transpose", {M, K, src, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16});
+    return scratch_a_;
+  }
+  TSlot* victim = &tslot_[0];
+  for (auto& s : tslot_) {
+    if (s.node == node) { s.used = ++tclock_; return s.buf; }
+    if (s.used < victim->used) victim = &s;
+  }
+  dev_.launch("transpose", {M, K, src, victim->buf}, {up(K, 16), up(M, 16)}, {16, 16});
+  victim->node = node; victim->used = ++tclock_;
+  return victim->buf;
+}
+
 // C[M,N] = op(A) op(B). Aligned shapes use the 8x4 blocked kernel (after transposing into the layout
 // it wants); everything else uses the generic kernel so every shape is correct.
 void AdrenoExecutor::launch_matmul(const Node& n, int id) {
@@ -175,11 +208,16 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
   cl_mem hb = tb ? hwt_[static_cast<size_t>(n.in[1])] : hw_[static_cast<size_t>(n.in[1])];
   if (hb) {  // frozen fp16 weight: [K][N] layout in both cases
     cl_mem at = A;
-    if (!ta) { dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16}); at = scratch_a_; }
+    if (!ta) at = transposed_a(n.in[0], M, K);
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
     std::vector<size_t> local;
     if (gx % 16 == 0 && gy % 16 == 0) local = {16, 16};
     dev_.launch("gemm_blocked_h", {M, K, N, at, hb, C}, {gx, gy}, local);
+    return;
+  }
+  if (skinny_ok(N, K)) {
+    const char* name = N == 4 ? "gemm_skinny4" : N == 8 ? "gemm_skinny8" : "gemm_skinny16";
+    dev_.launch(name, {M, K, N, static_cast<int>(ta), static_cast<int>(tb), A, B, C}, {static_cast<size_t>(M) * 64}, {64});
     return;
   }
   cl_mem wt = tb ? bt_[static_cast<size_t>(n.in[1])] : nullptr;  // pre-transposed frozen weight, if any
@@ -191,10 +229,7 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
     dev_.launch("gemm_nt", {M, K, N, A, B, C}, {gx, gy}, local);
   } else if (M % 8 == 0 && N % 4 == 0 && K > 0) {
     cl_mem at = A, bk = B;
-    if (!ta) {  // A is [M][K]; the kernel wants [K][M]
-      dev_.launch("transpose", {M, K, A, scratch_a_}, {up(K, 16), up(M, 16)}, {16, 16});
-      at = scratch_a_;
-    }
+    if (!ta) at = transposed_a(n.in[0], M, K);  // A is [M][K]; the kernel wants [K][M]
     if (use_wt) bk = wt;
     else if (tb) {   // B is [N][K]; the kernel wants [K][N]
       dev_.launch("transpose", {N, K, B, scratch_b_}, {up(K, 16), up(N, 16)}, {16, 16});
@@ -211,6 +246,7 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
 
 void AdrenoExecutor::run() {
   const Graph& g = prog_.graph;
+  for (auto& t : tslot_) t.node = -1;  // activations are new each run: forget cached transposes
   for (int id = 0; id < static_cast<int>(g.size()); ++id) {
     const Node& n = g.node(id);
     if (n.op == Op::Input || n.op == Op::Param) continue;

@@ -68,6 +68,7 @@ class Device {
   void write(cl_mem m, const void* src, size_t bytes);
   void read(cl_mem m, void* dst, size_t bytes, size_t offset = 0);  // blocking
   size_t max_alloc_bytes() const { return max_alloc_; }
+  size_t launch_count() const { return launches_; }  // kernels enqueued so far (for measuring dispatch overhead)
   void finish();
   // Enqueues `kernel` (compiled lazily, cached). `local` may be empty to let the driver choose.
   void launch(const char* kernel, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local = {});
@@ -82,6 +83,7 @@ class Device {
   std::string name_;
   size_t align_bytes_ = 128;
   size_t max_alloc_ = 0;
+  size_t launches_ = 0;
 };
 
 }  // namespace aic::cl

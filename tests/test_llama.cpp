@@ -188,6 +188,40 @@ static void test_lora_training_gpu(cl::Device& dev) {
   check(last < 0.5f * first && last < 1.0f, msg);
 }
 
+// Logits computed for a single chosen row must equal that row of the full logits (CPU and GPU).
+static void test_last_row_logits(cl::Device* dev) {
+  nn::LlamaConfig c; c.layers = 2; c.batch = 2; c.seq = 8; c.lora_rank = 0;
+  nn::LlamaModel full = nn::build_llama(c);
+  nn::LlamaConfig l = c; l.last_row_logits = true;
+  nn::LlamaModel last = nn::build_llama(l);
+  Executor ef(compile(full.g, full.loss, {full.logits}, 16, false)), el(compile(last.g, last.loss, {last.logits}, 16, false));
+  std::unique_ptr<AdrenoExecutor> gl;
+  if (dev) gl = std::make_unique<AdrenoExecutor>(compile(last.g, last.loss, {last.logits}, AdrenoExecutor::program_alignment_floats(*dev), false), *dev);
+  init_model(&ef, nullptr, full, c, 77);
+  for (auto& [name, id] : last.params) {
+    el.param(id) = ef.param(full.params.at(name));
+    if (gl) gl->set_param(id, ef.param(full.params.at(name)));
+  }
+  ef.run();
+  const int rows[2] = {3, 8 + 5};  // one position per sequence
+  Tensor pos({2}), lab({2}, 0.0f), ids({16});
+  for (int i = 0; i < 2; ++i) pos[i] = static_cast<float>(rows[i]);
+  for (int i = 0; i < 16; ++i) ids[i] = static_cast<float>((i * 5 + 1) % c.vocab);
+  for (Executor* e : {&el}) { e->set_input(last.ids, ids); e->set_input(last.pos, pos); e->set_input(last.labels, lab); e->run(); }
+  double worst = 0, worst_gpu = 0;
+  for (int i = 0; i < 2; ++i) for (int v = 0; v < c.vocab; ++v) {
+    const double want = ef.value(full.logits)[static_cast<size_t>(rows[i]) * c.vocab + v];
+    worst = std::max(worst, std::fabs(el.value(last.logits)[static_cast<size_t>(i) * c.vocab + v] - want));
+  }
+  if (gl) {
+    gl->set_input(last.ids, ids); gl->set_input(last.pos, pos); gl->set_input(last.labels, lab); gl->run();
+    Tensor g = gl->read(last.logits);
+    for (int i = 0; i < 2; ++i) for (int v = 0; v < c.vocab; ++v)
+      worst_gpu = std::max<double>(worst_gpu, std::fabs(g[static_cast<size_t>(i) * c.vocab + v] - ef.value(full.logits)[static_cast<size_t>(rows[i]) * c.vocab + v]));
+  }
+  check(worst < 1e-5 && worst_gpu < 1e-3, gl ? "last-row logits == same rows of full logits (CPU and GPU)" : "last-row logits == same rows of full logits (CPU)");
+}
+
 static void test_fp16_conversion() {
   bool ok = float_to_half(1.0f) == 0x3C00 && float_to_half(-2.0f) == 0xC000 && float_to_half(65504.0f) == 0x7BFF &&
             float_to_half(1e6f) == 0x7C00 && float_to_half(0.0f) == 0 && float_to_half(1e-9f) == 0;
@@ -201,6 +235,7 @@ static void test_fp16_conversion() {
 
 int main() {
   test_fp16_conversion();
+  test_last_row_logits(nullptr);
   test_op_gradients();
   test_attention_is_causal();
   test_llama_gradients();
@@ -220,6 +255,11 @@ int main() {
     test_llama_gpu_parity(*dev, "attention head_dim=128, T=96", d128);
     nn::LlamaConfig d64 = d128; d64.hidden = 192; d64.heads = 3; d64.seq = 80; d64.batch = 1;  // GQA group of 3, head_dim 64
     test_llama_gpu_parity(*dev, "attention head_dim=64, GQA 3:1, T=80", d64);
+    nn::LlamaConfig s8 = d64; s8.lora_rank = 8;                                           // skinny kernel N=8, K=192
+    test_llama_gpu_parity(*dev, "skinny LoRA r=8 (K=192)", s8);
+    nn::LlamaConfig s16 = d128; s16.lora_rank = 16;                                       // skinny kernel N=16, K=256
+    test_llama_gpu_parity(*dev, "skinny LoRA r=16 (K=256)", s16);
+    test_last_row_logits(&*dev);
     test_lora_training_gpu(*dev);
   }
   std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);

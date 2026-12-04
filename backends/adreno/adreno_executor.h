@@ -44,12 +44,14 @@ class AdrenoExecutor {
   // Profiling: when on, run() synchronises after every node and accumulates wall time per node (ms).
   void set_profile(bool on) { profile_ = on; node_ms_.assign(prog_.graph.size(), 0.0); }
   const std::vector<double>& node_ms() const { return node_ms_; }
+  size_t launches() const { return dev_.launch_count(); }
   void set_lr(float lr) { sgd_.lr = lr; adamw_.lr = lr; }  // for schedules / warmup
   float train_step();               // run + optimizer update + loss read
   const Program& program() const { return prog_; }
 
  private:
   void launch_matmul(const Node& n, int id);
+  cl::cl_mem transposed_a(int node, int M, int K);  // [K][M] copy of a [M][K] activation, cached within one run()
   size_t bytes(int node) const;
   Program prog_;
   cl::Device& dev_;
@@ -64,6 +66,10 @@ class AdrenoExecutor {
   std::vector<cl::cl_mem> bt_;           // per node: transposed copy of a frozen weight (right operand of x W^T)
   std::vector<cl::cl_mem> state1_, state2_;
   long step_ = 0;
+  struct TSlot { cl::cl_mem buf = nullptr; int node = -1; uint64_t used = 0; };
+  TSlot tslot_[3];
+  uint64_t tclock_ = 0;
+  size_t tcap_floats_ = 0;
   bool profile_ = false;
   std::vector<double> node_ms_;
 };

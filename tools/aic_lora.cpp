@@ -281,28 +281,33 @@ int cmd_generate(const Args& a, cl::Device& dev) {
   const std::string dir = a.str("model");
   nn::LlamaConfig cfg = read_config(dir);
   cfg.batch = 1;
-  cfg.seq = static_cast<int>(a.num("seq", 128));
   if (a.has("adapter")) read_adapter_config(a.str("adapter"), cfg);
   io::Tokenizer tok = io::Tokenizer::from_dir(dir);
   std::vector<int> ids = tok.encode(a.str("prompt"));
   if (ids.empty()) ids.push_back(tok.eos_id());
+  const int want_new = static_cast<int>(a.num("tokens", 40));
+  // Size the sequence to what is needed (prompt + new tokens, in multiples of 16) instead of a fixed 128:
+  // every position beyond the current length is padding that would only burn energy.
+  const int need = static_cast<int>(ids.size()) + want_new;
+  cfg.seq = static_cast<int>(a.num("seq", std::min(1024, std::max(32, (need + 15) / 16 * 16))));
+  cfg.last_row_logits = true;  // the output head only for the one position being sampled
   if (static_cast<int>(ids.size()) >= cfg.seq) throw std::runtime_error("prompt is longer than --seq");
   Runner r = make_runner(dev, dir, cfg, false);
   if (a.has("adapter")) apply_adapter(r, a.str("adapter"));
   g_rng ^= static_cast<uint64_t>(a.num("seed", 1)) * 0x9E3779B97F4A7C15ull;
-  const int max_new = std::min(static_cast<int>(a.num("tokens", 40)), cfg.seq - static_cast<int>(ids.size()));
+  const int max_new = std::min(want_new, cfg.seq - static_cast<int>(ids.size()));
   const float temp = static_cast<float>(a.num("temp", 0.0));
-  Tensor labels({cfg.seq}, 0.0f);
-  r.gpu->set_input(r.model.labels, labels);
-  std::vector<int> prompt = ids;
+  r.gpu->set_input(r.model.labels, Tensor({1}, 0.0f));
   auto t0 = std::chrono::steady_clock::now();
   int made = 0;
   for (; made < max_new; ++made) {
-    Tensor in({cfg.seq}, 0.0f);
+    Tensor in({cfg.seq}, 0.0f), pos({1});
     for (size_t i = 0; i < ids.size(); ++i) in[i] = static_cast<float>(ids[i]);
+    pos[0] = static_cast<float>(ids.size() - 1);
     r.gpu->set_input(r.model.ids, in);
+    r.gpu->set_input(r.model.pos, pos);
     r.gpu->run();
-    Tensor row = r.gpu->read_rows(r.model.logits, static_cast<int64_t>(ids.size()) - 1, 1);
+    Tensor row = r.gpu->read_rows(r.model.logits, 0, 1);
     const size_t V = row.numel();
     size_t best = 0;
     if (temp <= 0) {
@@ -323,7 +328,7 @@ int cmd_generate(const Args& a, cl::Device& dev) {
     if (static_cast<int>(best) == tok.eos_id()) { ++made; break; }
   }
   std::printf("%s\n", tok.decode(ids).c_str());
-  std::fprintf(stderr, "[%d new tokens, %.2fs, %.1f tok/s]\n", made, seconds_since(t0), made / std::max(1e-9, seconds_since(t0)));
+  std::fprintf(stderr, "[%d new tokens, seq %d, %.2fs, %.1f tok/s]\n", made, cfg.seq, seconds_since(t0), made / std::max(1e-9, seconds_since(t0)));
   return 0;
 }
 
@@ -342,8 +347,10 @@ int cmd_profile(const Args& a, cl::Device& dev) {
   r.gpu->set_input(r.model.labels, labels);
   r.gpu->run(); r.gpu->loss();  // warm-up (kernel compilation, caches)
   auto t0 = std::chrono::steady_clock::now();
+  const size_t l0 = r.gpu->launches();
   r.gpu->run(); r.gpu->loss();
   const double plain_ms = 1000 * seconds_since(t0);
+  const size_t launches = r.gpu->launches() - l0;
   r.gpu->set_profile(true);
   r.gpu->run(); r.gpu->loss();
   const auto& ms = r.gpu->node_ms();
@@ -362,7 +369,7 @@ int cmd_profile(const Args& a, cl::Device& dev) {
       m.first += ms[i]; ++m.second;
     }
   }
-  std::printf("%s step, batch %d x seq %d: %.1f ms unprofiled, %.1f ms with per-node sync (sync overhead ~%.2f ms/node)\n", fwd ? "forward" : "train", cfg.batch, cfg.seq, plain_ms, total, ovh);
+  std::printf("%s step, batch %d x seq %d: %.1f ms unprofiled, %.1f ms with per-node sync (sync overhead ~%.2f ms/node), %zu kernel launches\n", fwd ? "forward" : "train", cfg.batch, cfg.seq, plain_ms, total, ovh, launches);
   auto print = [&](const char* title, std::map<std::string, std::pair<double, int>>& m, size_t top) {
     std::vector<std::pair<std::string, std::pair<double, int>>> v(m.begin(), m.end());
     std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second.first > y.second.first; });
@@ -387,9 +394,12 @@ int cmd_make_tiny(const Args& a) {
   const std::string out = a.str("out", "tiny_model");
   fs::create_directories(out);
   nn::LlamaConfig c;
-  c.vocab = 257; c.hidden = 32; c.layers = 2; c.heads = 4; c.kv_heads = 2; c.inter = 64; c.rope_theta = 10000.0f;
-  std::ofstream(out + "/config.json") << "{\"vocab_size\": 257, \"hidden_size\": 32, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, "
-                                         "\"num_key_value_heads\": 2, \"intermediate_size\": 64, \"rms_norm_eps\": 1e-5, \"rope_theta\": 10000.0, "
+  c.vocab = 257; c.rope_theta = 10000.0f;
+  c.hidden = static_cast<int>(a.num("hidden", 32)); c.layers = static_cast<int>(a.num("layers", 2));
+  c.heads = static_cast<int>(a.num("heads", 4)); c.kv_heads = static_cast<int>(a.num("kv", 2)); c.inter = static_cast<int>(a.num("inter", 64));
+  std::ofstream(out + "/config.json") << "{\"vocab_size\": 257, \"hidden_size\": " << c.hidden << ", \"num_hidden_layers\": " << c.layers
+                                      << ", \"num_attention_heads\": " << c.heads << ", \"num_key_value_heads\": " << c.kv_heads
+                                      << ", \"intermediate_size\": " << c.inter << ", \"rms_norm_eps\": 1e-5, \"rope_theta\": 10000.0, "
                                          "\"tie_word_embeddings\": true}\n";
   std::ofstream(out + "/vocab.json") << io::Tokenizer::byte_level_vocab_json();
   std::ofstream(out + "/merges.txt") << "#version: 0.2\n";

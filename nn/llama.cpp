@@ -45,7 +45,8 @@ LlamaModel build_llama(const LlamaConfig& c) {
   const int R = c.batch * c.seq, D = c.head_dim(), kvd = c.kv_heads * D;
 
   m.ids = g.input({R}, "ids");
-  m.labels = g.input({R}, "labels");
+  m.labels = g.input({c.last_row_logits ? c.batch : R}, "labels");
+  if (c.last_row_logits) m.pos = g.input({c.batch}, "pos");
   const int embed = b.param("model.embed_tokens.weight", {c.vocab, c.hidden}, false);
   int h = g.embedding(embed, m.ids);
 
@@ -67,6 +68,7 @@ LlamaModel build_llama(const LlamaConfig& c) {
     h = g.add(h, b.linear(mid, p + "mlp.down_proj", c.inter, c.hidden, c.lora_mlp));
   }
   h = b.norm(h, "model.norm");
+  if (c.last_row_logits) h = g.embedding(h, m.pos);  // gather the rows that are actually needed
   m.logits = g.matmul(h, embed, false, true);  // tied output head: logits = h E^T
   m.loss = g.softmax_ce(m.logits, m.labels);
   return m;

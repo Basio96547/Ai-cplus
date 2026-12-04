@@ -124,6 +124,7 @@ void Device::finish() { check(Api::get().Finish(q_), "clFinish"); }
 
 void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local) {
   const Api& a = Api::get();
+  ++launches_;
   auto it = kernels_.find(name);
   if (it == kernels_.end()) {
     cl_int err = 0;

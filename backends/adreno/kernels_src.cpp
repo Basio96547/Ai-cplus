@@ -37,6 +37,34 @@ __kernel void gemm_blocked_h(const int M, const int K, const int N, __global con
   vstore4(c0, col, o); vstore4(c1, col, o + N); vstore4(c2, col, o + 2 * N); vstore4(c3, col, o + 3 * N);
   vstore4(c4, col, o + 4 * N); vstore4(c5, col, o + 5 * N); vstore4(c6, col, o + 6 * N); vstore4(c7, col, o + 7 * N);
 }
+// Skinny products (N = LoRA rank, long K): the blocked kernels would launch only M/8 x N/4 threads, so the
+// GPU idles at full clock. Here one 64-lane group handles one output row, lanes split K and reduce in local
+// memory. Handles any M, both transpose flags; N fixed per kernel (4, 8, 16).
+#define SKW 64
+#define SKINNY(NAME, NN) \
+__kernel void NAME(const int M, const int K, const int N, const int ta, const int tb, \
+                   __global const float* A, __global const float* B, __global float* C) { \
+  const int m = get_group_id(0); if (m >= M) return; \
+  const int l = get_local_id(0); \
+  __local float red[NN][SKW]; \
+  float acc[NN]; \
+  for (int j = 0; j < NN; ++j) acc[j] = 0.0f; \
+  for (int k = l; k < K; k += SKW) { \
+    const float a = ta ? A[(size_t)k * M + m] : A[(size_t)m * K + k]; \
+    if (tb) { for (int j = 0; j < NN; ++j) acc[j] += a * B[(size_t)j * K + k]; } \
+    else { for (int j = 0; j < NN; ++j) acc[j] += a * B[(size_t)k * NN + j]; } \
+  } \
+  for (int j = 0; j < NN; ++j) red[j][l] = acc[j]; \
+  barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = SKW / 2; o > 0; o >>= 1) { \
+    if (l < o) for (int j = 0; j < NN; ++j) red[j][l] += red[j][l + o]; \
+    barrier(CLK_LOCAL_MEM_FENCE); \
+  } \
+  if (l < NN) C[(size_t)m * NN + l] = red[l][0]; \
+}
+SKINNY(gemm_skinny4, 4)
+SKINNY(gemm_skinny8, 8)
+SKINNY(gemm_skinny16, 16)
 // Any shape, any transpose flags: one output per work-item.
 __kernel void gemm_generic(const int M, const int K, const int N, const int ta, const int tb,
                            __global const float* A, __global const float* B, __global float* C) {

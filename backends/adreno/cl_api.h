@@ -33,6 +33,10 @@ struct Api {
   cl_int (*Read)(cl_command_queue, cl_mem, cl_bool, size_t, size_t, void*, cl_uint, const cl_event*, cl_event*);
   cl_int (*Write)(cl_command_queue, cl_mem, cl_bool, size_t, size_t, const void*, cl_uint, const cl_event*, cl_event*);
   cl_int (*Finish)(cl_command_queue);
+  cl_int (*Flush)(cl_command_queue);
+  cl_int (*Marker)(cl_command_queue, cl_uint, const cl_event*, cl_event*);  // clEnqueueMarkerWithWaitList
+  cl_int (*EventInfo)(cl_event, cl_uint, size_t, void*, size_t*);
+  cl_int (*ReleaseEvent)(cl_event);
   cl_int (*ReleaseMem)(cl_mem);
   cl_int (*ReleaseKernel)(cl_kernel);
   cl_int (*ReleaseProgram)(cl_program);
@@ -69,6 +73,9 @@ class Device {
   void read(cl_mem m, void* dst, size_t bytes, size_t offset = 0);  // blocking
   size_t max_alloc_bytes() const { return max_alloc_; }
   size_t launch_count() const { return launches_; }  // kernels enqueued so far (for measuring dispatch overhead)
+  // Waits for all queued work. Sleeps between polls instead of spinning inside the driver (Qualcomm's
+  // blocking waits keep a CPU core at full speed): same result, the host stays cool and idle.
+  // AIC_SPIN_WAIT=1 restores the plain clFinish for comparison.
   void finish();
   // Enqueues `kernel` (compiled lazily, cached). `local` may be empty to let the driver choose.
   void launch(const char* kernel, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local = {});

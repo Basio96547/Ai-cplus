@@ -3,7 +3,10 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace aic::cl {
 
@@ -34,7 +37,7 @@ Api load_api(void*& handle) {
   BIND(CreateSubBuffer, "clCreateSubBuffer"); BIND(CreateProgram, "clCreateProgramWithSource"); BIND(Build, "clBuildProgram");
   BIND(BuildInfo, "clGetProgramBuildInfo"); BIND(CreateKernel, "clCreateKernel"); BIND(SetArg, "clSetKernelArg");
   BIND(Enqueue, "clEnqueueNDRangeKernel"); BIND(Read, "clEnqueueReadBuffer"); BIND(Write, "clEnqueueWriteBuffer");
-  BIND(Finish, "clFinish"); BIND(ReleaseMem, "clReleaseMemObject"); BIND(ReleaseKernel, "clReleaseKernel");
+  BIND(Finish, "clFinish"); BIND(Flush, "clFlush"); BIND(Marker, "clEnqueueMarkerWithWaitList"); BIND(EventInfo, "clGetEventInfo"); BIND(ReleaseEvent, "clReleaseEvent"); BIND(ReleaseMem, "clReleaseMemObject"); BIND(ReleaseKernel, "clReleaseKernel");
   BIND(ReleaseProgram, "clReleaseProgram"); BIND(ReleaseQueue, "clReleaseCommandQueue"); BIND(ReleaseContext, "clReleaseContext");
 #undef BIND
   return a;
@@ -119,8 +122,24 @@ cl_mem Device::sub_buffer(cl_mem parent, size_t off, size_t bytes) {
 
 void Device::release(cl_mem m) { if (m) Api::get().ReleaseMem(m); }
 void Device::write(cl_mem m, const void* src, size_t bytes) { check(Api::get().Write(q_, m, 1, 0, bytes, src, 0, nullptr, nullptr), "write"); }
-void Device::read(cl_mem m, void* dst, size_t bytes, size_t offset) { check(Api::get().Read(q_, m, 1, offset, bytes, dst, 0, nullptr, nullptr), "read"); }
-void Device::finish() { check(Api::get().Finish(q_), "clFinish"); }
+void Device::read(cl_mem m, void* dst, size_t bytes, size_t offset) { finish(); check(Api::get().Read(q_, m, 1, offset, bytes, dst, 0, nullptr, nullptr), "read"); }
+void Device::finish() {
+  const Api& a = Api::get();
+  static const bool spin = std::getenv("AIC_SPIN_WAIT") != nullptr;
+  cl_event ev = nullptr;
+  if (spin || a.Marker(q_, 0, nullptr, &ev) != 0 || !ev) { check(a.Finish(q_), "clFinish"); return; }
+  a.Flush(q_);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (;;) {
+    cl_int status = 1;
+    a.EventInfo(ev, 0x11D3 /*CL_EVENT_COMMAND_EXECUTION_STATUS*/, sizeof status, &status, nullptr);
+    if (status <= 0) break;  // CL_COMPLETE (0) or an error code (<0): either way the wait is over
+    const double waited_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long>(std::min(2000.0, std::max(50.0, waited_us / 10)))));
+  }
+  a.ReleaseEvent(ev);
+  check(a.Finish(q_), "clFinish");  // already complete: returns at once, surfaces any deferred error
+}
 
 void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local) {
   const Api& a = Api::get();

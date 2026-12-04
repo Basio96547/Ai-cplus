@@ -40,15 +40,17 @@ std::vector<ThermalSensor> discover_thermal_sensors(const std::string& root) {
     ThermalSensor s;
     s.name = type;
     s.path = dir + "/temp";
-    if (contains_any(type, {"skin", "quiet", "battery", "bms", "case", "shell", "back", "front"})) s.skin = true;
-    else if (!contains_any(type, {"gpu", "cpu", "nsp", "cluster", "gold", "silver", "prime", "cdsp"})) continue;
+    if (contains_any(type, {"skin", "quiet", "battery", "bms", "case", "shell", "back", "front"})) s.cls = ThermalClass::Skin;
+    else if (contains_any(type, {"gpu"})) s.cls = ThermalClass::Gpu;
+    else if (contains_any(type, {"cpu", "cluster", "gold", "silver", "prime"})) s.cls = ThermalClass::Cpu;
+    else continue;  // NPU/DSP, memory, modem, ... : not part of this workload
     double c;
     if (read_thermal_sensor(s, &c)) out.push_back(s);
   }
   ThermalSensor b;  // the battery gauge reports tenths of a degree
   b.name = "battery(power_supply)";
   b.path = root + "/power_supply/battery/temp";
-  b.skin = true;
+  b.cls = ThermalClass::Skin;
   b.scale = 0.1;
   double c;
   if (read_thermal_sensor(b, &c)) out.push_back(b);
@@ -56,14 +58,16 @@ std::vector<ThermalSensor> discover_thermal_sensors(const std::string& root) {
 }
 
 ThermalGovernor::ThermalGovernor(ThermalConfig cfg, Reader reader, int sensor_count)
-    : cfg_(cfg), reader_(std::move(reader)), sensors_(sensor_count), hottest_(std::numeric_limits<double>::quiet_NaN()) {}
+    : cfg_(cfg), reader_(std::move(reader)), sensors_(sensor_count) {
+  for (double& h : hottest_) h = std::numeric_limits<double>::quiet_NaN();
+}
 
 ThermalGovernor ThermalGovernor::for_system(ThermalConfig cfg) {
   auto sensors = discover_thermal_sensors();
   const int n = static_cast<int>(sensors.size());
   return ThermalGovernor(cfg, [sensors]() {
-    std::vector<std::pair<bool, double>> v;
-    for (const auto& s : sensors) { double c; if (read_thermal_sensor(s, &c)) v.emplace_back(s.skin, c); }
+    std::vector<std::pair<ThermalClass, double>> v;
+    for (const auto& s : sensors) { double c; if (read_thermal_sensor(s, &c)) v.emplace_back(s.cls, c); }
     return v;
   }, n);
 }
@@ -78,29 +82,23 @@ double ThermalGovernor::after_step(double compute_ms, double now_s) {
   else ref_ = std::min(ema_, ref_ * 1.001);                       // best EMA, allowed to creep up slowly
   const double p_time = steps_ <= 5 ? 0.0 : clamp01((ema_ / ref_ - cfg_.slow_start) / (cfg_.slow_full - cfg_.slow_start));
 
-  // 2. temperature, extrapolated along its trend so the response is not late.
+  // 2. temperature pressure per class, extrapolated along its trend so the response is not late.
   double p_temp = 0.0;
-  hottest_ = std::numeric_limits<double>::quiet_NaN();
+  for (double& h : hottest_) h = std::numeric_limits<double>::quiet_NaN();
   if (reader_) {
-    double worst = -1e9;
-    double max_t = -1e9;
     const auto temps = reader_();
-    for (const auto& [skin, c] : temps) {
-      const double soft = skin ? cfg_.soft_skin : cfg_.soft_hot, hard = skin ? cfg_.hard_skin : cfg_.hard_hot;
-      max_t = std::max(max_t, c);
+    double worst = -1e9;
+    for (const auto& [cls, c] : temps) {
+      const int k = static_cast<int>(cls);
+      if (std::isnan(hottest_[k]) || c > hottest_[k]) hottest_[k] = c;
+      const double soft = cls == ThermalClass::Gpu ? cfg_.soft_gpu : cls == ThermalClass::Cpu ? cfg_.soft_cpu : cfg_.soft_skin;
+      const double hard = cls == ThermalClass::Gpu ? cfg_.hard_gpu : cls == ThermalClass::Cpu ? cfg_.hard_cpu : cfg_.hard_skin;
       worst = std::max(worst, (c - soft) / (hard - soft));
     }
     if (!temps.empty()) {
-      hottest_ = max_t;
-      if (last_t_ >= 0 && now_s > last_t_) {
-        const double inst = (max_t - last_temp_) / (now_s - last_t_);
-        slope_ = 0.8 * slope_ + 0.2 * inst;
-      }
-      last_t_ = now_s; last_temp_ = max_t;
-      // temperature rise over the look-ahead window, expressed in the same units as the pressure
-      double span = cfg_.hard_hot - cfg_.soft_hot;
-      const double lead = std::max(0.0, slope_) * cfg_.horizon_s / span;
-      p_temp = clamp01(worst + (worst > -0.25 ? lead : 0.0));
+      if (last_t_ >= 0 && now_s > last_t_) slope_ = 0.8 * slope_ + 0.2 * (worst - last_worst_) / (now_s - last_t_);
+      last_t_ = now_s; last_worst_ = worst;
+      p_temp = clamp01(worst + (worst > -0.25 ? std::max(0.0, slope_) * cfg_.horizon_s : 0.0));
     }
   }
 

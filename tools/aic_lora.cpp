@@ -5,7 +5,7 @@
 //                     [--lr X] [--batch B] [--seq S] [--seed N]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
 //   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
-//                     [--thermal auto|off] [--temp-soft C] [--temp-hard C] [--min-duty F]   (thermal pacing, default auto)
+//                     [--thermal auto|off] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
@@ -29,6 +29,7 @@
 #include "nn/llama.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
+#include <sys/resource.h>
 #include <thread>
 
 using namespace aic;
@@ -169,6 +170,12 @@ float eval_loss(Runner& r, const std::vector<int>& toks, size_t lo, size_t hi, i
   return static_cast<float>(sum / batches);
 }
 
+double cpu_seconds() {  // user + system CPU time of this process, all threads
+  struct rusage ru;
+  getrusage(RUSAGE_SELF, &ru);
+  return static_cast<double>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) + 1e-6 * static_cast<double>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec);
+}
+
 double seconds_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -208,17 +215,19 @@ int cmd_train(const Args& a, cl::Device& dev) {
 
   ThermalConfig tc;
   tc.enabled = a.str("thermal", "auto") != "off";
-  tc.soft_hot = a.num("temp-soft", tc.soft_hot); tc.hard_hot = a.num("temp-hard", tc.hard_hot);
+  tc.soft_gpu = a.num("temp-soft", tc.soft_gpu); tc.hard_gpu = a.num("temp-hard", tc.hard_gpu);
+  tc.soft_cpu = a.num("cpu-soft", tc.soft_cpu); tc.hard_cpu = a.num("cpu-hard", tc.hard_cpu);
   tc.min_duty = a.num("min-duty", tc.min_duty);
   ThermalGovernor gov = ThermalGovernor::for_system(tc);
   if (!tc.enabled) std::printf("thermal governor: off\n");
-  else if (gov.sensor_count() > 0) std::printf("thermal governor: on, %d sensors readable (GPU/CPU soft %.0fC hard %.0fC, min duty %.0f%%)\n", gov.sensor_count(), tc.soft_hot, tc.hard_hot, 100 * tc.min_duty);
+  else if (gov.sensor_count() > 0) std::printf("thermal governor: on, %d sensors readable (GPU %.0f..%.0fC, CPU %.0f..%.0fC, min duty %.0f%%)\n", gov.sensor_count(), tc.soft_gpu, tc.hard_gpu, tc.soft_cpu, tc.hard_cpu, 100 * tc.min_duty);
   else std::printf("thermal governor: on, no readable sensors -> pacing from step-time feedback only\n");
 
   const int B = cfg.batch, S = cfg.seq;
   Tensor ids({B * S}), labels({B * S});
   size_t cursor = 0;
-  double acc = 0, acc_compute = 0, acc_duty = 0, last_temp = std::numeric_limits<double>::quiet_NaN(); int cnt = 0;
+  double acc = 0, acc_compute = 0, acc_duty = 0; int cnt = 0;
+  double cpu_mark = cpu_seconds();
   t0 = std::chrono::steady_clock::now();
   auto tlog = t0;
   for (int step = 0; step < steps; ++step) {
@@ -235,7 +244,6 @@ int cmd_train(const Args& a, cl::Device& dev) {
       const double sleep_ms = gov.after_step(step_ms, seconds_since(t0));
       if (sleep_ms > 1.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(sleep_ms));
       acc_duty += gov.duty();
-      if (!std::isnan(gov.hottest())) last_temp = gov.hottest();
     }
     acc_compute += step_ms;
     if (!std::isfinite(loss)) throw std::runtime_error("loss became non-finite at step " + std::to_string(step) + ": lower --lr");
@@ -243,8 +251,14 @@ int cmd_train(const Args& a, cl::Device& dev) {
     if ((step + 1) % log_every == 0 || step + 1 == steps) {
       const double dt = seconds_since(tlog);
       std::printf("step %4d/%d  loss %.4f  lr %.2e  %.0f ms/step (compute %.0f)  %.0f tok/s", step + 1, steps, acc / cnt, base_lr * f, 1000 * dt / cnt, acc_compute / cnt, cnt * B * S / dt);
-      if (tc.enabled) { std::printf("  duty %.0f%%", 100 * acc_duty / cnt); if (!std::isnan(last_temp)) std::printf("  hottest %.0fC", last_temp); }
-      std::printf("\n");
+      if (tc.enabled) {
+        std::printf("  duty %.0f%%", 100 * acc_duty / cnt);
+        const char* nm[3] = {"gpu", "cpu", "skin"};
+        for (int k = 0; k < 3; ++k) { const double t = gov.hottest(static_cast<ThermalClass>(k)); if (!std::isnan(t)) std::printf(" %s %.0fC", nm[k], t); }
+      }
+      const double cpu_now = cpu_seconds();
+      std::printf("  host cpu %.0f%%\n", 100 * (cpu_now - cpu_mark) / dt);
+      cpu_mark = cpu_now;
       std::fflush(stdout);
       acc = 0; acc_compute = 0; acc_duty = 0; cnt = 0; tlog = std::chrono::steady_clock::now();
     }
@@ -386,7 +400,7 @@ int cmd_thermal() {
   const auto sensors = discover_thermal_sensors();
   if (sensors.empty()) { std::printf("no readable temperature sensors (the OS hides them from this process); the governor will use step-time feedback only\n"); return 0; }
   std::printf("%zu readable sensors:\n", sensors.size());
-  for (const auto& s : sensors) { double c = 0; read_thermal_sensor(s, &c); std::printf("  %-28s %-6s %5.1f C\n", s.name.c_str(), s.skin ? "skin" : "hot", c); }
+  for (const auto& s : sensors) { double c = 0; read_thermal_sensor(s, &c); std::printf("  %-28s %-5s %5.1f C\n", s.name.c_str(), s.cls == ThermalClass::Skin ? "skin" : s.cls == ThermalClass::Gpu ? "gpu" : "cpu", c); }
   return 0;
 }
 

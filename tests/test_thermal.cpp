@@ -25,13 +25,14 @@ static void test_discovery() {
   write(root / "thermal/thermal_zone1/type", "cpuss-0-0");          write(root / "thermal/thermal_zone1/temp", "55000");
   write(root / "thermal/thermal_zone2/type", "skin-msm-therm");     write(root / "thermal/thermal_zone2/temp", "35500");
   write(root / "thermal/thermal_zone3/type", "ddr");                write(root / "thermal/thermal_zone3/temp", "50000");   // ignored class
+  write(root / "thermal/thermal_zone6/type", "nsphmx-0");           write(root / "thermal/thermal_zone6/temp", "48000");   // NPU: ignored
   write(root / "thermal/thermal_zone4/type", "gpuss-1");            write(root / "thermal/thermal_zone4/temp", "-273000"); // implausible
   write(root / "thermal/thermal_zone5/type", "cpuss-1-0");                                                                    // no temp file
   write(root / "power_supply/battery/temp", "312");
   auto s = discover_thermal_sensors(root.string());
-  int hot = 0, skin = 0; double gpu = 0, batt = 0;
-  for (auto& x : s) { (x.skin ? skin : hot)++; double c = 0; read_thermal_sensor(x, &c); if (x.name == "gpuss-0") gpu = c; if (x.name.find("battery") == 0) batt = c; }
-  check(s.size() == 4 && hot == 2 && skin == 2, "classifies sensors, skips unreadable / implausible / unrelated ones");
+  int ngpu = 0, ncpu = 0, skin = 0; double gpu = 0, batt = 0;
+  for (auto& x : s) { if (x.cls == ThermalClass::Skin) ++skin; else if (x.cls == ThermalClass::Gpu) ++ngpu; else ++ncpu; double c = 0; read_thermal_sensor(x, &c); if (x.name == "gpuss-0") gpu = c; if (x.name.find("battery") == 0) batt = c; }
+  check(s.size() == 4 && ngpu == 1 && ncpu == 1 && skin == 2, "classifies sensors, skips unreadable / implausible / unrelated ones");
   check(std::fabs(gpu - 61.5) < 1e-9 && std::fabs(batt - 31.2) < 1e-9, "unit conversion (millidegrees, battery tenths)");
   check(discover_thermal_sensors("/nonexistent/path").empty(), "missing sysfs tree -> no sensors, no crash");
 }
@@ -55,8 +56,9 @@ struct RunStats { int throttled_steps = 0, steps = 0; double max_T = 0, worst_ra
 static RunStats simulate(bool governed, bool with_sensor, double minutes) {
   Phone ph;
   ThermalConfig cfg;
+  cfg.soft_gpu = 72; cfg.hard_gpu = 88;  // the toy phone's limit is 80
   cfg.enabled = governed;
-  ThermalGovernor g2(cfg, with_sensor ? ThermalGovernor::Reader([&]() { return std::vector<std::pair<bool, double>>{{false, ph.T}}; }) : ThermalGovernor::Reader(), with_sensor ? 1 : 0);
+  ThermalGovernor g2(cfg, with_sensor ? ThermalGovernor::Reader([&]() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, ph.T}}; }) : ThermalGovernor::Reader(), with_sensor ? 1 : 0);
   RunStats st;
   const double base_ms = 700;  // compute time of one step at full speed
   double t = 0;
@@ -89,7 +91,8 @@ static void test_closed_loop() {
 static void test_duty_smoothness() {
   Phone ph;
   ThermalConfig cfg;
-  ThermalGovernor g(cfg, [&]() { return std::vector<std::pair<bool, double>>{{false, ph.T}}; }, 1);
+  cfg.soft_gpu = 72; cfg.hard_gpu = 88;
+  ThermalGovernor g(cfg, [&]() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, ph.T}}; }, 1);
   double t = 0, prev = 1.0, max_jump = 0;
   for (int i = 0; i < 2000; ++i) {
     const double c = 0.7 / ph.speed();
@@ -104,10 +107,29 @@ static void test_duty_smoothness() {
   check(g0.after_step(700, 1.0) == 0.0 && g0.duty() == 1.0, "disabled governor never sleeps");
 }
 
+static void test_classes() {
+  ThermalConfig cfg;
+  // GPU cool, CPU warm but under its own limit: no pacing (this is what the first on-device run got wrong).
+  ThermalGovernor g(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 50}, {ThermalClass::Cpu, 76}, {ThermalClass::Skin, 30}}; }, 3);
+  double sleep = 0;
+  for (int i = 0; i < 50; ++i) sleep += g.after_step(700, i * 0.8);
+  check(g.duty() == 1.0 && sleep == 0.0, "warm CPU with a cool GPU does not slow the run");
+  check(g.hottest(ThermalClass::Gpu) == 50 && g.hottest(ThermalClass::Cpu) == 76 && g.hottest(ThermalClass::Skin) == 30, "per-class temperatures are reported");
+  // A hot GPU does.
+  ThermalGovernor h(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Gpu, 88}}; }, 1);
+  for (int i = 0; i < 50; ++i) h.after_step(700, i * 0.8);
+  check(h.duty() < 0.6, "a hot GPU lowers the duty cycle");
+  ThermalGovernor k(cfg, []() { return std::vector<std::pair<ThermalClass, double>>{{ThermalClass::Skin, 42}}; }, 1);
+  for (int i = 0; i < 50; ++i) k.after_step(700, i * 0.8);
+  check(k.duty() < 0.6, "a hot battery/skin sensor lowers the duty cycle");
+  check(std::isnan(h.hottest(ThermalClass::Cpu)), "class without sensors reports NaN");
+}
+
 int main() {
   std::cout << "[discovery]\n"; test_discovery();
   std::cout << "[closed loop]\n"; test_closed_loop();
   std::cout << "[smoothness]\n"; test_duty_smoothness();
+  std::cout << "[classes]\n"; test_classes();
   std::cout << (g_fail ? "\nSOME THERMAL TESTS FAILED\n" : "\nALL THERMAL TESTS PASSED\n");
   return g_fail ? 1 : 0;
 }

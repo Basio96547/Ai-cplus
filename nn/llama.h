@@ -22,11 +22,16 @@ struct LlamaConfig {
   // Inference only (compile with with_backward=false): compute logits for one row per sequence, chosen by the
   // `pos` input (absolute row index), instead of for every position. Labels then have one entry per sequence.
   bool last_row_logits = false;
+  // Inference only (compile with with_backward=false, loss = logits): one-token decode step with a KV cache of
+  // `decode_ctx` positions per layer. Inputs: ids[1], pos[1] (position of this token) and the cache Inputs
+  // (LlamaModel::kcache/vcache). batch and seq are ignored. Logits are [1, vocab].
+  int decode_ctx = 0;
   int head_dim() const { return hidden / heads; }
 };
 
 struct LlamaModel {
   Graph g;
+  std::vector<int> kcache, vcache;      // decode graphs: per-layer cache inputs [decode_ctx, kv_heads*head_dim]
   int ids = -1, labels = -1, logits = -1, loss = -1, pos = -1;
   std::map<std::string, int> params;    // all parameters by name (base + adapters)
   std::vector<int> lora_params;         // adapter parameter nodes, in creation order

@@ -27,6 +27,8 @@ const char* op_name(Op op) {
     case Op::Conv2dGradW: return "Conv2dGradW"; case Op::Conv2dGradB: return "Conv2dGradB";
     case Op::MaxPool2Grad: return "MaxPool2Grad"; case Op::SoftmaxCEGrad: return "SoftmaxCEGrad";
     case Op::MseGrad: return "MseGrad";
+    case Op::RopePos: return "RopePos";        case Op::KVWrite: return "KVWrite";
+    case Op::AttnDecode: return "AttnDecode";
   }
   return "?";
 }
@@ -135,6 +137,23 @@ int Graph::attention(int q, int k, int v, int T, int H, int KV, int D) {
   const std::vector<int64_t> skv{sq[0], static_cast<int64_t>(KV) * D};
   require(node(k).shape == skv && node(v).shape == skv, "attention: k/v shape mismatch");
   return add_node(Op::Attention, {q, k, v}, sq, {T, H, KV, D});
+}
+int Graph::rope_pos(int x, int pos, int nh, int D, float theta) {
+  const auto& sx = node(x).shape;
+  require(sx.size() == 2 && sx[1] == static_cast<int64_t>(nh) * D && D % 2 == 0 && node(pos).shape == std::vector<int64_t>{1}, "rope_pos: shape mismatch");
+  return add_node(Op::RopePos, {x, pos}, sx, {nh, D}, theta);
+}
+int Graph::kv_write(int kc, int vc, int k, int v, int pos) {
+  const auto& sc = node(kc).shape;
+  require(sc.size() == 2 && node(vc).shape == sc && node(k).shape == std::vector<int64_t>{1, sc[1]} && node(v).shape == node(k).shape &&
+          node(pos).shape == std::vector<int64_t>{1} && node(kc).op == Op::Input && node(vc).op == Op::Input, "kv_write: shape mismatch");
+  return add_node(Op::KVWrite, {kc, vc, k, v, pos}, {1});
+}
+int Graph::attn_decode(int q, int kc, int vc, int pos, int dep, int H, int KV, int D) {
+  const auto& sq = node(q).shape; const auto& sc = node(kc).shape;
+  require(sq == std::vector<int64_t>{1, static_cast<int64_t>(H) * D} && sc.size() == 2 && sc[1] == static_cast<int64_t>(KV) * D && node(vc).shape == sc &&
+          KV > 0 && H % KV == 0 && node(pos).shape == std::vector<int64_t>{1}, "attn_decode: shape mismatch");
+  return add_node(Op::AttnDecode, {q, kc, vc, pos, dep}, sq, {static_cast<int>(sc[0]), H, KV, D});
 }
 int Graph::embedding(int table, int ids) {
   require(node(table).shape.size() == 2 && node(ids).shape.size() == 1, "embedding: shape mismatch");

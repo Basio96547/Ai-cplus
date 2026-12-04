@@ -53,6 +53,8 @@ float half_to_float(uint16_t h) {
 // AIC_NO_OPT=1 turns off the transposed-activation cache and the skinny kernels, to A/B them on a device.
 static bool no_opt() { static const bool v = std::getenv("AIC_NO_OPT") != nullptr; return v; }
 static bool skinny_ok(int64_t N, int64_t K) { return !no_opt() && (N == 4 || N == 8 || N == 16) && K >= 128; }
+// One-row products (decoding) read the whole weight once: a dedicated GEMV over the fp16 [K][N] copy.
+static bool gemv_ok(int64_t M, int64_t N) { return M == 1 && N % 4 == 0; }
 
 size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cast<size_t>(numel_of(prog_.graph.node(node).shape)); }
 
@@ -70,7 +72,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     for (size_t k = 0; k < n.in.size(); ++k) {
       const size_t src = static_cast<size_t>(n.in[k]);
       if (g.node(n.in[k]).op != Op::Param) continue;
-      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && n.shape[0] % 8 == 0 && n.shape[1] % 4 == 0 &&
+      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && (n.shape[0] % 8 == 0 || gemv_ok(n.shape[0], n.shape[1])) && n.shape[1] % 4 == 0 &&
                         !skinny_ok(n.shape[1], g.node(n.in[0]).shape[n.attr[0] ? 0 : 1]);
       if (!fast) need_f32[src] = 1;
       else (n.attr[1] ? need_wt : need_w)[src] = 1;
@@ -208,6 +210,11 @@ void AdrenoExecutor::launch_matmul(const Node& n, int id) {
   cl_mem A = buf_[n.in[0]], B = buf_[n.in[1]], C = buf_[id];
   cl_mem hb = tb ? hwt_[static_cast<size_t>(n.in[1])] : hw_[static_cast<size_t>(n.in[1])];
   if (hb) {  // frozen fp16 weight: [K][N] layout in both cases
+    if (M == 1) {  // decoding: [1,K] x [K,N]
+      batch_flops_ += 2.0 * K * N;
+      dev_.launch("gemv_h", {K, N, A, hb, C}, {up(static_cast<size_t>(N / 4), 16), 16}, {16, 16});
+      return;
+    }
     cl_mem at = A;
     if (!ta) at = transposed_a(n.in[0], M, K);
     const size_t gx = static_cast<size_t>(N / 4), gy = static_cast<size_t>(M / 8);
@@ -368,6 +375,14 @@ void AdrenoExecutor::run() {
       case Op::Rope: {
         const size_t total = static_cast<size_t>(n.shape[0]) * n.attr[1] * (n.attr[2] / 2);
         dev_.launch("rope", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.attr[3], n.fattr, in(0), out}, {up(total, 64)}, {64}); break;
+      }
+      case Op::RopePos: dev_.launch("rope_pos", {(int)n.shape[0], n.attr[0], n.attr[1], n.fattr, in(1), in(0), out}, {up(static_cast<size_t>(n.shape[0]) * n.attr[0] * (n.attr[1] / 2), 64)}, {64}); break;
+      case Op::KVWrite: { const int kvd = (int)shp(2)[1]; dev_.launch("kv_write", {kvd, in(2), in(3), in(4), in(0), in(1), out}, {up(static_cast<size_t>(kvd), 64)}, {64}); break; }
+      case Op::AttnDecode: {
+        const int H = n.attr[1], KV = n.attr[2], D = n.attr[3];
+        if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");
+        if (n.attr[0] > 1024) throw std::invalid_argument("gpu attention: context must be <= 1024");
+        dev_.launch("attn_dec", {H, KV, D, in(0), in(1), in(2), in(3), out}, {static_cast<size_t>(H) * 64}, {64}); break;
       }
       case Op::Embedding: ew("embedding", {(int)n.shape[0], (int)n.shape[1], in(0), in(1), out}); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {

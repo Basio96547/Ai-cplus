@@ -4,7 +4,7 @@
 //   aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A]
 //                     [--lr X] [--batch B] [--seq S] [--seed N]
 //   aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]
-//   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]
+//   aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T] [--cache on|off]
 //                     [--thermal auto|off|log] [--temp-soft C] [--temp-hard C] [--cpu-soft C] [--cpu-hard C] [--min-duty F]   (thermal pacing, default auto)
 //   (all GPU modes)   [--gpu-share F] [--slice-ms MS]   graphics-friendly pacing: keep the GPU F busy (default 0.75, 1 = full speed;
 //                     profile defaults to 1), work in ~MS bursts (default 6) so the display / other apps never starve;
@@ -299,6 +299,27 @@ int cmd_eval(const Args& a, cl::Device& dev) {
   return 0;
 }
 
+// Sampling from one row of logits: greedy at temp <= 0, otherwise temperature sampling over the 40 likeliest tokens.
+size_t sample_token(const Tensor& row, float temp) {
+  const size_t V = row.numel();
+  size_t best = 0;
+  if (temp <= 0) {
+    for (size_t v = 1; v < V; ++v) if (row[v] > row[best]) best = v;
+    return best;
+  }
+  std::vector<size_t> idx(V);
+  for (size_t v = 0; v < V; ++v) idx[v] = v;
+  const size_t K = std::min<size_t>(40, V);
+  std::partial_sort(idx.begin(), idx.begin() + static_cast<std::ptrdiff_t>(K), idx.end(), [&](size_t x, size_t y) { return row[x] > row[y]; });
+  std::vector<double> p(K);
+  double z = 0;
+  for (size_t k = 0; k < K; ++k) { p[k] = std::exp((row[idx[k]] - row[idx[0]]) / temp); z += p[k]; }
+  double u = static_cast<double>(next_rand() % 1000003) / 1000003.0 * z;
+  best = idx[K - 1];
+  for (size_t k = 0; k < K; ++k) { u -= p[k]; if (u <= 0) { best = idx[k]; break; } }
+  return best;
+}
+
 int cmd_generate(const Args& a, cl::Device& dev) {
   const std::string dir = a.str("model");
   nn::LlamaConfig cfg = read_config(dir);
@@ -308,49 +329,58 @@ int cmd_generate(const Args& a, cl::Device& dev) {
   std::vector<int> ids = tok.encode(a.str("prompt"));
   if (ids.empty()) ids.push_back(tok.eos_id());
   const int want_new = static_cast<int>(a.num("tokens", 40));
-  // Size the sequence to what is needed (prompt + new tokens, in multiples of 16) instead of a fixed 128:
-  // every position beyond the current length is padding that would only burn energy.
+  const bool cached = a.str("cache", "on") != "off";  // KV cache: one token per run instead of re-reading the whole sequence
+  // Size the sequence / cache to what is needed (prompt + new tokens, in multiples of 16).
   const int need = static_cast<int>(ids.size()) + want_new;
-  cfg.seq = static_cast<int>(a.num("seq", std::min(1024, std::max(32, (need + 15) / 16 * 16))));
-  cfg.last_row_logits = true;  // the output head only for the one position being sampled
-  if (static_cast<int>(ids.size()) >= cfg.seq) throw std::runtime_error("prompt is longer than --seq");
+  const int ctx = static_cast<int>(a.num("seq", std::min(1024, std::max(32, (need + 15) / 16 * 16))));
+  if (static_cast<int>(ids.size()) >= ctx) throw std::runtime_error("prompt is longer than --seq");
+  if (cached) cfg.decode_ctx = ctx;
+  else { cfg.seq = ctx; cfg.last_row_logits = true; }  // fallback: whole sequence each token, output head for one row only
   Runner r = make_runner(dev, dir, cfg, false);
   if (a.has("adapter")) apply_adapter(r, a.str("adapter"));
   g_rng ^= static_cast<uint64_t>(a.num("seed", 1)) * 0x9E3779B97F4A7C15ull;
-  const int max_new = std::min(want_new, cfg.seq - static_cast<int>(ids.size()));
+  const int max_new = std::min(want_new, ctx - static_cast<int>(ids.size()));
   const float temp = static_cast<float>(a.num("temp", 0.0));
-  r.gpu->set_input(r.model.labels, Tensor({1}, 0.0f));
+  const size_t prompt_len = ids.size();
   auto t0 = std::chrono::steady_clock::now();
+  double prefill_s = 0;
   int made = 0;
-  for (; made < max_new; ++made) {
-    Tensor in({cfg.seq}, 0.0f), pos({1});
-    for (size_t i = 0; i < ids.size(); ++i) in[i] = static_cast<float>(ids[i]);
-    pos[0] = static_cast<float>(ids.size() - 1);
-    r.gpu->set_input(r.model.ids, in);
-    r.gpu->set_input(r.model.pos, pos);
-    r.gpu->run();
-    Tensor row = r.gpu->read_rows(r.model.logits, 0, 1);
-    const size_t V = row.numel();
-    size_t best = 0;
-    if (temp <= 0) {
-      for (size_t v = 1; v < V; ++v) if (row[v] > row[best]) best = v;
-    } else {  // temperature sampling over the 40 most likely tokens
-      std::vector<size_t> idx(V);
-      for (size_t v = 0; v < V; ++v) idx[v] = v;
-      const size_t K = std::min<size_t>(40, V);
-      std::partial_sort(idx.begin(), idx.begin() + static_cast<std::ptrdiff_t>(K), idx.end(), [&](size_t x, size_t y) { return row[x] > row[y]; });
-      std::vector<double> p(K);
-      double z = 0;
-      for (size_t k = 0; k < K; ++k) { p[k] = std::exp((row[idx[k]] - row[idx[0]]) / temp); z += p[k]; }
-      double u = static_cast<double>(next_rand() % 1000003) / 1000003.0 * z;
-      best = idx[K - 1];
-      for (size_t k = 0; k < K; ++k) { u -= p[k]; if (u <= 0) { best = idx[k]; break; } }
+  if (cached) {
+    // Feed every token once (prompt, then each sampled token) at its own position; only the last prompt token and
+    // the sampled ones need their logits read back.
+    size_t fed = 0;
+    while (made < max_new) {
+      while (fed < ids.size()) {
+        r.gpu->set_input(r.model.ids, Tensor({1}, static_cast<float>(ids[fed])));
+        r.gpu->set_input(r.model.pos, Tensor({1}, static_cast<float>(fed)));
+        r.gpu->run();
+        ++fed;
+      }
+      if (made == 0) prefill_s = seconds_since(t0);
+      const size_t best = sample_token(r.gpu->read_rows(r.model.logits, 0, 1), temp);
+      ids.push_back(static_cast<int>(best));
+      ++made;
+      if (static_cast<int>(best) == tok.eos_id()) break;
     }
-    ids.push_back(static_cast<int>(best));
-    if (static_cast<int>(best) == tok.eos_id()) { ++made; break; }
+  } else {
+    r.gpu->set_input(r.model.labels, Tensor({1}, 0.0f));
+    for (; made < max_new; ++made) {
+      Tensor in({cfg.seq}, 0.0f), pos({1});
+      for (size_t i = 0; i < ids.size(); ++i) in[i] = static_cast<float>(ids[i]);
+      pos[0] = static_cast<float>(ids.size() - 1);
+      r.gpu->set_input(r.model.ids, in);
+      r.gpu->set_input(r.model.pos, pos);
+      r.gpu->run();
+      const size_t best = sample_token(r.gpu->read_rows(r.model.logits, 0, 1), temp);
+      ids.push_back(static_cast<int>(best));
+      if (static_cast<int>(best) == tok.eos_id()) { ++made; break; }
+    }
   }
   std::printf("%s\n", tok.decode(ids).c_str());
-  std::fprintf(stderr, "[%d new tokens, seq %d, %.2fs, %.1f tok/s]\n", made, cfg.seq, seconds_since(t0), made / std::max(1e-9, seconds_since(t0)));
+  const double total = seconds_since(t0);
+  if (cached) std::fprintf(stderr, "[%d new tokens, KV cache %d, prompt %zu tokens in %.2fs, then %.1f tok/s]\n", made, ctx, prompt_len, prefill_s,
+                           (made - 1) / std::max(1e-9, total - prefill_s));
+  else std::fprintf(stderr, "[%d new tokens, seq %d (no cache), %.2fs, %.1f tok/s]\n", made, cfg.seq, total, made / std::max(1e-9, total));
   return 0;
 }
 

@@ -97,6 +97,9 @@ void Executor::run() {
       case Op::RmsNormGradX: K::rmsnorm_gx(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.fattr); break;
       case Op::RmsNormGradW: K::rmsnorm_gw(in(0), in(1), out, shp(0)[0], shp(0)[1], n.fattr); break;
       case Op::Rope: K::rope(in(0), out, n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.fattr, n.attr[3] != 0); break;
+      case Op::RopePos: K::rope_pos(in(0), in(1), out, n.shape[0], n.attr[0], n.attr[1], n.fattr); break;
+      case Op::KVWrite: K::kv_write(in(2), in(3), in(4), ptr(n.in[0]), ptr(n.in[1]), shp(2)[1]); out[0] = 0.0f; break;
+      case Op::AttnDecode: K::attn_decode(in(0), in(1), in(2), in(3), out, n.attr[1], n.attr[2], n.attr[3]); break;
       case Op::Embedding: K::embedding(in(0), in(1), out, n.shape[0], n.shape[1]); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         // every attention op carries (T, H, KV, D); R is the row count of q (the first input, or dO for row-dot)

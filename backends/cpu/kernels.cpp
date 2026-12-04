@@ -219,6 +219,43 @@ void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta
   }
 }
 
+static inline float att_score(const float* q, const float* k, int D, float sc);
+void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta) {
+  const int half = D / 2, p0 = static_cast<int>(pos[0]);
+  for (int64_t r = 0; r < R; ++r)
+    for (int h = 0; h < nh; ++h)
+      for (int i = 0; i < half; ++i) {
+        const float ang = static_cast<float>(p0 + r) * std::pow(theta, -2.0f * static_cast<float>(i) / static_cast<float>(D));
+        const float c = std::cos(ang), s = std::sin(ang);
+        const float* p = x + r * nh * D + h * D; float* o = y + r * nh * D + h * D;
+        const float x1 = p[i], x2 = p[i + half];
+        o[i] = x1 * c - x2 * s;
+        o[i + half] = x2 * c + x1 * s;
+      }
+}
+void kv_write(const float* k, const float* v, const float* pos, float* kc, float* vc, int64_t kvd) {
+  const int64_t row = static_cast<int64_t>(pos[0]);
+  std::memcpy(kc + row * kvd, k, sizeof(float) * static_cast<size_t>(kvd));
+  std::memcpy(vc + row * kvd, v, sizeof(float) * static_cast<size_t>(kvd));
+}
+void attn_decode(const float* q, const float* kc, const float* vc, const float* pos, float* o, int H, int KV, int D) {
+  const int t = static_cast<int>(pos[0]), g = H / KV; const float sc = 1.0f / std::sqrt(static_cast<float>(D));
+  std::vector<float> p(static_cast<size_t>(t) + 1);
+  for (int h = 0; h < H; ++h) {
+    const float* qq = q + h * D; const int kv = h / g;
+    float mx = -INFINITY;
+    for (int s = 0; s <= t; ++s) { p[static_cast<size_t>(s)] = att_score(qq, kc + static_cast<int64_t>(s) * KV * D + kv * D, D, sc); mx = std::max(mx, p[static_cast<size_t>(s)]); }
+    float z = 0.0f;
+    for (int s = 0; s <= t; ++s) { p[static_cast<size_t>(s)] = std::exp(p[static_cast<size_t>(s)] - mx); z += p[static_cast<size_t>(s)]; }
+    float* out = o + h * D;
+    for (int d = 0; d < D; ++d) out[d] = 0.0f;
+    for (int s = 0; s <= t; ++s) {
+      const float* vv = vc + static_cast<int64_t>(s) * KV * D + kv * D;
+      for (int d = 0; d < D; ++d) out[d] += p[static_cast<size_t>(s)] / z * vv[d];
+    }
+  }
+}
+
 void embedding(const float* table, const float* ids, float* y, int64_t R, int64_t H) {
   for (int64_t r = 0; r < R; ++r) std::memcpy(y + r * H, table + static_cast<int64_t>(ids[r]) * H, sizeof(float) * static_cast<size_t>(H));
 }

@@ -37,6 +37,22 @@ __kernel void gemm_blocked_h(const int M, const int K, const int N, __global con
   vstore4(c0, col, o); vstore4(c1, col, o + N); vstore4(c2, col, o + 2 * N); vstore4(c3, col, o + 3 * N);
   vstore4(c4, col, o + 4 * N); vstore4(c5, col, o + 5 * N); vstore4(c6, col, o + 6 * N); vstore4(c7, col, o + 7 * N);
 }
+// One-row product y[1,N] = x[1,K] W[K,N] with W fp16 (decoding: memory bound). Work-group (16 x 16): 16 column quads x
+// 16 interleaved K slices, reduced through local memory. N % 4 == 0.
+__kernel void gemv_h(const int K, const int N, __global const float* x, __global const half* W, __global float* y) {
+  const int cx = get_global_id(0), lx = get_local_id(0), ly = get_local_id(1);
+  const int nq = N / 4;
+  float4 acc = (float4)(0.0f);
+  if (cx < nq) for (int k = ly; k < K; k += 16) acc += x[k] * vload_half4(cx, W + (size_t)k * N);
+  __local float4 part[16][16];
+  part[ly][lx] = acc;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (ly == 0 && cx < nq) {
+    float4 t = part[0][lx];
+    for (int j = 1; j < 16; ++j) t += part[j][lx];
+    vstore4(t, cx, y);
+  }
+}
 // Skinny products (N = LoRA rank, long K): the blocked kernels would launch only M/8 x N/4 threads, so the
 // GPU idles at full clock. Here one 64-lane group handles one output row, lanes split K and reduce in local
 // memory. Handles any M, both transpose flags; N fixed per kernel (4, 8, 16).
@@ -286,6 +302,25 @@ __kernel void rope(const int R, const int T, const int nh, const int D, const in
   y[base + i] = x1 * c - x2 * s;
   y[base + i + half_] = x2 * c + x1 * s;
 }
+// ---- KV-cache decoding (one token per run) ----
+__kernel void rope_pos(const int R, const int nh, const int D, const float theta, __global const float* pos,
+                       __global const float* x, __global float* y) {
+  const int half_ = D / 2, id = get_global_id(0); if (id >= R * nh * half_) return;
+  const int i = id % half_, h = (id / half_) % nh, r = id / (half_ * nh);
+  const float ang = ((float)((int)pos[0]) + (float)r) * pow(theta, -2.0f * (float)i / (float)D);
+  const float c = cos(ang), s = sin(ang);
+  const size_t base = (size_t)r * nh * D + (size_t)h * D;
+  const float x1 = x[base + i], x2 = x[base + i + half_];
+  y[base + i] = x1 * c - x2 * s;
+  y[base + i + half_] = x2 * c + x1 * s;
+}
+__kernel void kv_write(const int kvd, __global const float* k, __global const float* v, __global const float* pos,
+                       __global float* kc, __global float* vc, __global float* dummy) {
+  const int i = get_global_id(0);
+  const size_t row = (size_t)((int)pos[0]);
+  if (i < kvd) { kc[row * kvd + i] = k[i]; vc[row * kvd + i] = v[i]; }
+  if (i == 0) dummy[0] = 0.0f;
+}
 __kernel void embedding(const int R, const int H, __global const float* table, __global const float* ids, __global float* y) {
   const int id = get_global_id(0); if (id >= R * H) return;
   y[id] = table[(size_t)(int)ids[id / H] * H + id % H];
@@ -352,6 +387,36 @@ __kernel void attn_fwd(const int R, const int T, const int H, const int KV, cons
   const size_t ob = (size_t)r * H * D + (size_t)h * D;
   if (l < D) o[ob + l] = a0 / se;
   if (l + WG < D) o[ob + l + WG] = a1 / se;
+}
+// Decoding: the single query row at position pos[0] attends to cache rows 0..pos[0]. One group per head.
+__kernel void attn_dec(const int H, const int KV, const int D, __global const float* q, __global const float* kc,
+                       __global const float* vc, __global const float* pos, __global float* o) {
+  const int h = get_group_id(0); if (h >= H) return;
+  const int l = get_local_id(0);
+  const int t = (int)pos[0], kv = h / (H / KV);
+  __local float qs[MAXD]; __local float p[MAXT]; __local float red[WG];
+  const float sc = rsqrt((float)D);
+  for (int d = l; d < D; d += WG) qs[d] = q[(size_t)h * D + d];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float mx = -INFINITY;
+  for (int s = l; s <= t; s += WG) {
+    __global const float* kk = kc + (size_t)s * KV * D + (size_t)kv * D;
+    float a = 0.0f; for (int d = 0; d < D; ++d) a += qs[d] * kk[d];
+    a *= sc; p[s] = a; mx = fmax(mx, a);
+  }
+  mx = wg_max(red, mx);
+  float se = 0.0f;
+  for (int s = l; s <= t; s += WG) { const float e = exp(p[s] - mx); p[s] = e; se += e; }
+  se = wg_sum(red, se);
+  float a0 = 0.0f, a1 = 0.0f;
+  for (int s = 0; s <= t; ++s) {
+    __global const float* vv = vc + (size_t)s * KV * D + (size_t)kv * D;
+    const float ps = p[s];
+    if (l < D) a0 += ps * vv[l];
+    if (l + WG < D) a1 += ps * vv[l + WG];
+  }
+  if (l < D) o[(size_t)h * D + l] = a0 / se;
+  if (l + WG < D) o[(size_t)h * D + l + WG] = a1 / se;
 }
 __kernel void attn_rowdot(const int R, const int H, const int D, __global const float* dO, __global const float* O, __global float* out) {
   const int id = get_global_id(0); if (id >= R * H) return;

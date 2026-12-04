@@ -148,6 +148,51 @@ static void test_llama_gpu_parity(cl::Device& dev, const char* label, nn::LlamaC
   check(worst < 3e-3 && !cpu.program().param_grads.empty(), msg);
 }
 
+// ---- 3b. KV-cache decoding == full forward ----------------------------------------------------------
+// Feeds a sequence token by token through the decode graph (CPU, and GPU when given) and compares the logits of
+// every position with the logits the full-sequence graph produces for that position.
+static void test_decode_matches_full(cl::Device* dev, const char* label, nn::LlamaConfig c, int T) {
+  nn::LlamaConfig fc = c; fc.batch = 1; fc.seq = T; fc.last_row_logits = false;
+  nn::LlamaModel fm = nn::build_llama(fc);
+  Executor full(compile(fm.g, fm.loss, {fm.logits}, 16, false));
+  init_model(&full, nullptr, fm, fc, 31);
+  nn::LlamaConfig dc = c; dc.decode_ctx = T + 3;
+  nn::LlamaModel dm = nn::build_llama(dc);
+  Executor cd(compile(dm.g, dm.loss, {}, 16, false));
+  std::unique_ptr<AdrenoExecutor> gd;
+  if (dev) gd = std::make_unique<AdrenoExecutor>(compile(dm.g, dm.loss, {}, AdrenoExecutor::program_alignment_floats(*dev), false), *dev);
+  for (auto& [name, id] : dm.params) {
+    const Tensor& t = full.param(fm.params.at(name));
+    cd.param(id) = t;
+    if (gd) gd->set_param(id, t);
+  }
+  Tensor ids({T});
+  for (int i = 0; i < T; ++i) ids[i] = static_cast<float>((i * 5 + 1) % c.vocab);
+  full.set_input(fm.ids, ids); full.set_input(fm.labels, Tensor({T}, 0.0f));
+  full.run();
+  const float* fl = full.value(fm.logits);
+  double worst_cpu = 0, worst_gpu = 0;
+  for (int t = 0; t < T; ++t) {
+    Tensor id1({1}, ids[t]), pos({1}, static_cast<float>(t));
+    cd.set_input(dm.ids, id1); cd.set_input(dm.pos, pos); cd.run();
+    const float* dl = cd.value(dm.logits);
+    Tensor gl;
+    if (gd) { gd->set_input(dm.ids, id1); gd->set_input(dm.pos, pos); gd->run(); gl = gd->read(dm.logits); }
+    for (int v = 0; v < c.vocab; ++v) {
+      const float ref = fl[static_cast<size_t>(t) * c.vocab + v];
+      worst_cpu = std::max<double>(worst_cpu, std::fabs(ref - dl[v]) / std::max(1.0f, std::fabs(ref)));
+      if (gd) worst_gpu = std::max<double>(worst_gpu, std::fabs(ref - gl[static_cast<size_t>(v)]) / std::max(1.0f, std::fabs(ref)));
+    }
+  }
+  char msg[160];
+  std::snprintf(msg, sizeof msg, "KV-cache decode == full forward (CPU) on %s: max rel err %.1e", label, worst_cpu);
+  check(worst_cpu < 1e-3, msg);  // long contexts: float vs double softmax sums differ at ~1e-4
+  if (gd) {
+    std::snprintf(msg, sizeof msg, "KV-cache decode == full forward (GPU) on %s: max rel err %.1e", label, worst_gpu);
+    check(worst_gpu < 3e-3, msg);
+  }
+}
+
 // ---- 4. training: LoRA overfits a tiny sequence, base weights untouched ------------------------------
 static void test_lora_training_cpu() {
   nn::LlamaConfig c; c.lora_rank = 4; c.lora_alpha = 16;
@@ -243,6 +288,7 @@ int main() {
   test_attention_is_causal();
   test_llama_gradients();
   test_lora_training_cpu();
+  { nn::LlamaConfig a; a.lora_rank = 2; a.layers = 1; test_decode_matches_full(nullptr, "tiny LoRA (CPU only)", a, 6); }
   std::unique_ptr<cl::Device> dev;
   try { dev = std::make_unique<cl::Device>(); } catch (const std::exception& e) { std::printf("SKIP GPU tests: %s\n", e.what()); }
   if (dev) {
@@ -273,6 +319,11 @@ int main() {
     check(l_paced > l_full, pm);
     nn::LlamaConfig odd = b; odd.seq = 7; odd.batch = 3;                                  // slice boundaries with odd row counts
     test_llama_gpu_parity(*dev, "tiny shapes, paced", odd, true);
+    test_decode_matches_full(&*dev, "tiny LoRA", a, 5);
+    nn::LlamaConfig dg = d128; dg.lora_rank = 4;                                        // GQA 2:1, head_dim 128, LoRA, N%4 GEMV shapes
+    test_decode_matches_full(&*dev, "head_dim=128 LoRA, 70 steps", dg, 70);
+    nn::LlamaConfig dn = b; dn.lora_rank = 0;
+    test_decode_matches_full(&*dev, "full weights", dn, 9);
     test_last_row_logits(&*dev);
     test_lora_training_gpu(*dev);
   }

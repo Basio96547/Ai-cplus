@@ -26,6 +26,10 @@ enum class Op : uint8_t {
   RmsNorm,      // x[R,H], w[H]; fattr = eps
   Rope,         // x[R, nh*D]; attrs: T, nh, D, inverse; fattr = theta (rotate-half layout)
   Attention,    // causal GQA self-attention: q[R,H*D], k[R,KV*D], v[R,KV*D]; attrs: T, H, KV, D
+  // inference-only ops for KV-cache decoding (no backward): the caches are Inputs that persist across runs
+  RopePos,      // x[R, nh*D], pos[1]; row r sits at position pos[0] + r; attrs: nh, D; fattr = theta
+  KVWrite,      // (kcache[Tmax,KV*D], vcache, k[1,KV*D], v, pos[1]) -> [1] dummy; writes row pos[0] of both caches
+  AttnDecode,   // (q[1,H*D], kcache, vcache, pos[1], dep) -> [1,H*D]; attends to cache rows 0..pos[0]; attrs: Tmax, H, KV, D
   Embedding,    // table[V,H], ids[R] (float class ids) -> [R,H]; table must be frozen
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar
@@ -84,6 +88,9 @@ class Graph {
   int rope(int x, int T, int nh, int D, float theta, bool inverse = false);
   int attention(int q, int k, int v, int T, int H, int KV, int D);
   int embedding(int table, int ids);
+  int rope_pos(int x, int pos, int nh, int D, float theta);
+  int kv_write(int kcache, int vcache, int k, int v, int pos);
+  int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);

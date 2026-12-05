@@ -42,6 +42,12 @@ void embedding(const float* table, const float* ids, float* y, int64_t R, int64_
 void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta);
 void kv_write(const float* k, const float* v, const float* pos, float* kc, float* vc, int64_t kvd);
 void attn_decode(const float* q, const float* kc, const float* vc, const float* pos, float* o, int H, int KV, int D);
+// ---- encoder ops (BERT / XLM-R), forward only ----
+void layernorm(const float* x, const float* gamma, const float* beta, float* y, int64_t R, int64_t H, float eps);
+void gelu(const float* x, float* y, int64_t n);
+// R = B*T rows; lens[b] = valid tokens of sequence b (rounded, clamped to 0..T); keys j >= lens[b] are masked out.
+struct BidirDims { int64_t R; int T, H, D; };
+void attn_bidir(const float* q, const float* k, const float* v, const float* lens, float* o, const BidirDims& d);
 struct AttnDims { int64_t R; int T, H, KV, D; };
 void attn_fwd(const float* q, const float* k, const float* v, float* o, const AttnDims& d);
 void attn_lse(const float* q, const float* k, float* lse, const AttnDims& d);

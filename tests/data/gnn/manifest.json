@@ -1,0 +1,4870 @@
+{
+"floats": 47351,
+"cases": [
+{
+"name": "gcn_random",
+"op": "gcn",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 5,
+"Fout": 4,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+0,
+60
+],
+"src": [
+60,
+30
+],
+"dst": [
+90,
+30
+],
+"W": [
+120,
+20
+],
+"target": [
+140,
+48
+],
+"y": [
+188,
+48
+],
+"dx": [
+236,
+60
+],
+"dW": [
+296,
+20
+],
+"n_src": [
+316,
+40
+],
+"n_dst": [
+356,
+40
+],
+"n_w": [
+396,
+40
+],
+"b": [
+436,
+4
+],
+"db": [
+440,
+4
+]
+}
+},
+{
+"name": "gcn_isolated_dups_loops",
+"op": "gcn",
+"dims": {
+"N": 16,
+"E": 45,
+"Fin": 5,
+"Fout": 4,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+444,
+80
+],
+"src": [
+524,
+45
+],
+"dst": [
+569,
+45
+],
+"W": [
+614,
+20
+],
+"target": [
+634,
+64
+],
+"y": [
+698,
+64
+],
+"dx": [
+762,
+80
+],
+"dW": [
+842,
+20
+],
+"n_src": [
+862,
+53
+],
+"n_dst": [
+915,
+53
+],
+"n_w": [
+968,
+53
+],
+"b": [
+1021,
+4
+],
+"db": [
+1025,
+4
+]
+}
+},
+{
+"name": "gcn_improved_loops",
+"op": "gcn",
+"dims": {
+"N": 12,
+"E": 32,
+"Fin": 4,
+"Fout": 3,
+"bias": 1,
+"improved": 1,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+1029,
+48
+],
+"src": [
+1077,
+32
+],
+"dst": [
+1109,
+32
+],
+"W": [
+1141,
+12
+],
+"target": [
+1153,
+36
+],
+"y": [
+1189,
+36
+],
+"dx": [
+1225,
+48
+],
+"dW": [
+1273,
+12
+],
+"n_src": [
+1285,
+37
+],
+"n_dst": [
+1322,
+37
+],
+"n_w": [
+1359,
+37
+],
+"b": [
+1396,
+3
+],
+"db": [
+1399,
+3
+]
+}
+},
+{
+"name": "gcn_no_self_loops",
+"op": "gcn",
+"dims": {
+"N": 12,
+"E": 28,
+"Fin": 4,
+"Fout": 3,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 0,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+1402,
+48
+],
+"src": [
+1450,
+28
+],
+"dst": [
+1478,
+28
+],
+"W": [
+1506,
+12
+],
+"target": [
+1518,
+36
+],
+"y": [
+1554,
+36
+],
+"dx": [
+1590,
+48
+],
+"dW": [
+1638,
+12
+],
+"n_src": [
+1650,
+28
+],
+"n_dst": [
+1678,
+28
+],
+"n_w": [
+1706,
+28
+],
+"b": [
+1734,
+3
+],
+"db": [
+1737,
+3
+]
+}
+},
+{
+"name": "gcn_no_normalize_weights",
+"op": "gcn",
+"dims": {
+"N": 10,
+"E": 29,
+"Fin": 4,
+"Fout": 3,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 0,
+"edge_weight": 1
+},
+"arrays": {
+"x": [
+1740,
+40
+],
+"src": [
+1780,
+29
+],
+"dst": [
+1809,
+29
+],
+"W": [
+1838,
+12
+],
+"target": [
+1850,
+30
+],
+"y": [
+1880,
+30
+],
+"dx": [
+1910,
+40
+],
+"dW": [
+1950,
+12
+],
+"n_src": [
+1962,
+29
+],
+"n_dst": [
+1991,
+29
+],
+"n_w": [
+2020,
+29
+],
+"b": [
+2049,
+3
+],
+"db": [
+2052,
+3
+],
+"ew": [
+2055,
+29
+]
+}
+},
+{
+"name": "gcn_edge_weight_loops",
+"op": "gcn",
+"dims": {
+"N": 12,
+"E": 38,
+"Fin": 4,
+"Fout": 3,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 1
+},
+"arrays": {
+"x": [
+2084,
+48
+],
+"src": [
+2132,
+38
+],
+"dst": [
+2170,
+38
+],
+"W": [
+2208,
+12
+],
+"target": [
+2220,
+36
+],
+"y": [
+2256,
+36
+],
+"dx": [
+2292,
+48
+],
+"dW": [
+2340,
+12
+],
+"n_src": [
+2352,
+40
+],
+"n_dst": [
+2392,
+40
+],
+"n_w": [
+2432,
+40
+],
+"b": [
+2472,
+3
+],
+"db": [
+2475,
+3
+],
+"ew": [
+2478,
+38
+]
+}
+},
+{
+"name": "gcn_hub",
+"op": "gcn",
+"dims": {
+"N": 64,
+"E": 1120,
+"Fin": 6,
+"Fout": 4,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+2516,
+384
+],
+"src": [
+2900,
+1120
+],
+"dst": [
+4020,
+1120
+],
+"W": [
+5140,
+24
+],
+"target": [
+5164,
+256
+],
+"y": [
+5420,
+256
+],
+"dx": [
+5676,
+384
+],
+"dW": [
+6060,
+24
+],
+"n_src": [
+6084,
+1163
+],
+"n_dst": [
+7247,
+1163
+],
+"n_w": [
+8410,
+1163
+],
+"b": [
+9573,
+4
+],
+"db": [
+9577,
+4
+]
+}
+},
+{
+"name": "gcn_no_bias_wide",
+"op": "gcn",
+"dims": {
+"N": 20,
+"E": 50,
+"Fin": 7,
+"Fout": 11,
+"bias": 0,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+9581,
+140
+],
+"src": [
+9721,
+50
+],
+"dst": [
+9771,
+50
+],
+"W": [
+9821,
+77
+],
+"target": [
+9898,
+220
+],
+"y": [
+10118,
+220
+],
+"dx": [
+10338,
+140
+],
+"dW": [
+10478,
+77
+],
+"n_src": [
+10555,
+70
+],
+"n_dst": [
+10625,
+70
+],
+"n_w": [
+10695,
+70
+]
+}
+},
+{
+"name": "sage_mean_root",
+"op": "sage",
+"dims": {
+"N": 14,
+"E": 44,
+"Fin": 5,
+"Fout": 4,
+"max": 0,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+10765,
+70
+],
+"src": [
+10835,
+44
+],
+"dst": [
+10879,
+44
+],
+"Wl": [
+10923,
+20
+],
+"target": [
+10943,
+56
+],
+"y": [
+10999,
+56
+],
+"dx": [
+11055,
+70
+],
+"dWl": [
+11125,
+20
+],
+"bl": [
+11145,
+4
+],
+"dbl": [
+11149,
+4
+],
+"Wr": [
+11153,
+20
+],
+"dWr": [
+11173,
+20
+],
+"m_w": [
+11193,
+44
+]
+}
+},
+{
+"name": "sage_mean_wide_in",
+"op": "sage",
+"dims": {
+"N": 14,
+"E": 39,
+"Fin": 9,
+"Fout": 3,
+"max": 0,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+11237,
+126
+],
+"src": [
+11363,
+39
+],
+"dst": [
+11402,
+39
+],
+"Wl": [
+11441,
+27
+],
+"target": [
+11468,
+42
+],
+"y": [
+11510,
+42
+],
+"dx": [
+11552,
+126
+],
+"dWl": [
+11678,
+27
+],
+"bl": [
+11705,
+3
+],
+"dbl": [
+11708,
+3
+],
+"Wr": [
+11711,
+27
+],
+"dWr": [
+11738,
+27
+],
+"m_w": [
+11765,
+39
+]
+}
+},
+{
+"name": "sage_mean_no_root_no_bias",
+"op": "sage",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 4,
+"Fout": 5,
+"max": 0,
+"root": 0,
+"normalize": 0,
+"bias": 0
+},
+"arrays": {
+"x": [
+11804,
+48
+],
+"src": [
+11852,
+30
+],
+"dst": [
+11882,
+30
+],
+"Wl": [
+11912,
+20
+],
+"target": [
+11932,
+60
+],
+"y": [
+11992,
+60
+],
+"dx": [
+12052,
+48
+],
+"dWl": [
+12100,
+20
+],
+"m_w": [
+12120,
+30
+]
+}
+},
+{
+"name": "sage_mean_normalize",
+"op": "sage",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 5,
+"Fout": 4,
+"max": 0,
+"root": 1,
+"normalize": 1,
+"bias": 1
+},
+"arrays": {
+"x": [
+12150,
+60
+],
+"src": [
+12210,
+30
+],
+"dst": [
+12240,
+30
+],
+"Wl": [
+12270,
+20
+],
+"target": [
+12290,
+48
+],
+"y": [
+12338,
+48
+],
+"dx": [
+12386,
+60
+],
+"dWl": [
+12446,
+20
+],
+"bl": [
+12466,
+4
+],
+"dbl": [
+12470,
+4
+],
+"Wr": [
+12474,
+20
+],
+"dWr": [
+12494,
+20
+],
+"m_w": [
+12514,
+30
+]
+}
+},
+{
+"name": "sage_max_root",
+"op": "sage",
+"dims": {
+"N": 14,
+"E": 43,
+"Fin": 5,
+"Fout": 4,
+"max": 1,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+12544,
+70
+],
+"src": [
+12614,
+43
+],
+"dst": [
+12657,
+43
+],
+"Wl": [
+12700,
+20
+],
+"target": [
+12720,
+56
+],
+"y": [
+12776,
+56
+],
+"dx": [
+12832,
+70
+],
+"dWl": [
+12902,
+20
+],
+"bl": [
+12922,
+4
+],
+"dbl": [
+12926,
+4
+],
+"Wr": [
+12930,
+20
+],
+"dWr": [
+12950,
+20
+],
+"m_w": [
+12970,
+43
+]
+}
+},
+{
+"name": "sage_max_normalize_no_root",
+"op": "sage",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 4,
+"Fout": 4,
+"max": 1,
+"root": 0,
+"normalize": 1,
+"bias": 1
+},
+"arrays": {
+"x": [
+13013,
+48
+],
+"src": [
+13061,
+30
+],
+"dst": [
+13091,
+30
+],
+"Wl": [
+13121,
+16
+],
+"target": [
+13137,
+48
+],
+"y": [
+13185,
+48
+],
+"dx": [
+13233,
+48
+],
+"dWl": [
+13281,
+16
+],
+"bl": [
+13297,
+4
+],
+"dbl": [
+13301,
+4
+],
+"m_w": [
+13305,
+30
+]
+}
+},
+{
+"name": "sage_mean_hub",
+"op": "sage",
+"dims": {
+"N": 64,
+"E": 1120,
+"Fin": 6,
+"Fout": 4,
+"max": 0,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+13335,
+384
+],
+"src": [
+13719,
+1120
+],
+"dst": [
+14839,
+1120
+],
+"Wl": [
+15959,
+24
+],
+"target": [
+15983,
+256
+],
+"y": [
+16239,
+256
+],
+"dx": [
+16495,
+384
+],
+"dWl": [
+16879,
+24
+],
+"bl": [
+16903,
+4
+],
+"dbl": [
+16907,
+4
+],
+"Wr": [
+16911,
+24
+],
+"dWr": [
+16935,
+24
+],
+"m_w": [
+16959,
+1120
+]
+}
+},
+{
+"name": "sage_max_hub",
+"op": "sage",
+"dims": {
+"N": 64,
+"E": 1120,
+"Fin": 6,
+"Fout": 4,
+"max": 1,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+18079,
+384
+],
+"src": [
+18463,
+1120
+],
+"dst": [
+19583,
+1120
+],
+"Wl": [
+20703,
+24
+],
+"target": [
+20727,
+256
+],
+"y": [
+20983,
+256
+],
+"dx": [
+21239,
+384
+],
+"dWl": [
+21623,
+24
+],
+"bl": [
+21647,
+4
+],
+"dbl": [
+21651,
+4
+],
+"Wr": [
+21655,
+24
+],
+"dWr": [
+21679,
+24
+],
+"m_w": [
+21703,
+1120
+]
+}
+},
+{
+"name": "gat_1head",
+"op": "gat",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 5,
+"C": 4,
+"heads": 1,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+22823,
+60
+],
+"src": [
+22883,
+30
+],
+"dst": [
+22913,
+30
+],
+"W": [
+22943,
+20
+],
+"att_src": [
+22963,
+4
+],
+"att_dst": [
+22967,
+4
+],
+"target": [
+22971,
+48
+],
+"y": [
+23019,
+48
+],
+"dx": [
+23067,
+60
+],
+"dW": [
+23127,
+20
+],
+"datt_src": [
+23147,
+4
+],
+"datt_dst": [
+23151,
+4
+],
+"e_src": [
+23155,
+34
+],
+"e_dst": [
+23189,
+34
+],
+"b": [
+23223,
+4
+],
+"db": [
+23227,
+4
+]
+}
+},
+{
+"name": "gat_4heads_concat",
+"op": "gat",
+"dims": {
+"N": 14,
+"E": 45,
+"Fin": 5,
+"C": 3,
+"heads": 4,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+23231,
+70
+],
+"src": [
+23301,
+45
+],
+"dst": [
+23346,
+45
+],
+"W": [
+23391,
+60
+],
+"att_src": [
+23451,
+12
+],
+"att_dst": [
+23463,
+12
+],
+"target": [
+23475,
+168
+],
+"y": [
+23643,
+168
+],
+"dx": [
+23811,
+70
+],
+"dW": [
+23881,
+60
+],
+"datt_src": [
+23941,
+12
+],
+"datt_dst": [
+23953,
+12
+],
+"e_src": [
+23965,
+53
+],
+"e_dst": [
+24018,
+53
+],
+"b": [
+24071,
+12
+],
+"db": [
+24083,
+12
+]
+}
+},
+{
+"name": "gat_3heads_mean",
+"op": "gat",
+"dims": {
+"N": 14,
+"E": 42,
+"Fin": 5,
+"C": 4,
+"heads": 3,
+"concat": 0,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+24095,
+70
+],
+"src": [
+24165,
+42
+],
+"dst": [
+24207,
+42
+],
+"W": [
+24249,
+60
+],
+"att_src": [
+24309,
+12
+],
+"att_dst": [
+24321,
+12
+],
+"target": [
+24333,
+56
+],
+"y": [
+24389,
+56
+],
+"dx": [
+24445,
+70
+],
+"dW": [
+24515,
+60
+],
+"datt_src": [
+24575,
+12
+],
+"datt_dst": [
+24587,
+12
+],
+"e_src": [
+24599,
+53
+],
+"e_dst": [
+24652,
+53
+],
+"b": [
+24705,
+4
+],
+"db": [
+24709,
+4
+]
+}
+},
+{
+"name": "gat_no_self_loops",
+"op": "gat",
+"dims": {
+"N": 12,
+"E": 36,
+"Fin": 4,
+"C": 3,
+"heads": 2,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 0,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+24713,
+48
+],
+"src": [
+24761,
+36
+],
+"dst": [
+24797,
+36
+],
+"W": [
+24833,
+24
+],
+"att_src": [
+24857,
+6
+],
+"att_dst": [
+24863,
+6
+],
+"target": [
+24869,
+72
+],
+"y": [
+24941,
+72
+],
+"dx": [
+25013,
+48
+],
+"dW": [
+25061,
+24
+],
+"datt_src": [
+25085,
+6
+],
+"datt_dst": [
+25091,
+6
+],
+"e_src": [
+25097,
+36
+],
+"e_dst": [
+25133,
+36
+],
+"b": [
+25169,
+6
+],
+"db": [
+25175,
+6
+]
+}
+},
+{
+"name": "gat_slope_0p1_no_bias",
+"op": "gat",
+"dims": {
+"N": 12,
+"E": 30,
+"Fin": 4,
+"C": 3,
+"heads": 2,
+"concat": 1,
+"bias": 0,
+"add_self_loops": 1,
+"slope": 0.1
+},
+"arrays": {
+"x": [
+25181,
+48
+],
+"src": [
+25229,
+30
+],
+"dst": [
+25259,
+30
+],
+"W": [
+25289,
+24
+],
+"att_src": [
+25313,
+6
+],
+"att_dst": [
+25319,
+6
+],
+"target": [
+25325,
+72
+],
+"y": [
+25397,
+72
+],
+"dx": [
+25469,
+48
+],
+"dW": [
+25517,
+24
+],
+"datt_src": [
+25541,
+6
+],
+"datt_dst": [
+25547,
+6
+],
+"e_src": [
+25553,
+39
+],
+"e_dst": [
+25592,
+39
+]
+}
+},
+{
+"name": "gat_hub",
+"op": "gat",
+"dims": {
+"N": 64,
+"E": 1120,
+"Fin": 6,
+"C": 4,
+"heads": 3,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+25631,
+384
+],
+"src": [
+26015,
+1120
+],
+"dst": [
+27135,
+1120
+],
+"W": [
+28255,
+72
+],
+"att_src": [
+28327,
+12
+],
+"att_dst": [
+28339,
+12
+],
+"target": [
+28351,
+768
+],
+"y": [
+29119,
+768
+],
+"dx": [
+29887,
+384
+],
+"dW": [
+30271,
+72
+],
+"datt_src": [
+30343,
+12
+],
+"datt_dst": [
+30355,
+12
+],
+"e_src": [
+30367,
+1175
+],
+"e_dst": [
+31542,
+1175
+],
+"b": [
+32717,
+12
+],
+"db": [
+32729,
+12
+]
+}
+},
+{
+"name": "gat_wide",
+"op": "gat",
+"dims": {
+"N": 20,
+"E": 60,
+"Fin": 8,
+"C": 8,
+"heads": 4,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+32741,
+160
+],
+"src": [
+32901,
+60
+],
+"dst": [
+32961,
+60
+],
+"W": [
+33021,
+256
+],
+"att_src": [
+33277,
+32
+],
+"att_dst": [
+33309,
+32
+],
+"target": [
+33341,
+640
+],
+"y": [
+33981,
+640
+],
+"dx": [
+34621,
+160
+],
+"dW": [
+34781,
+256
+],
+"datt_src": [
+35037,
+32
+],
+"datt_dst": [
+35069,
+32
+],
+"e_src": [
+35101,
+73
+],
+"e_dst": [
+35174,
+73
+],
+"b": [
+35247,
+32
+],
+"db": [
+35279,
+32
+]
+}
+},
+{
+"name": "gcn_no_edges",
+"op": "gcn",
+"dims": {
+"N": 6,
+"E": 0,
+"Fin": 3,
+"Fout": 2,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+35311,
+18
+],
+"src": [
+35329,
+0
+],
+"dst": [
+35329,
+0
+],
+"W": [
+35329,
+6
+],
+"target": [
+35335,
+12
+],
+"y": [
+35347,
+12
+],
+"dx": [
+35359,
+18
+],
+"dW": [
+35377,
+6
+],
+"n_src": [
+35383,
+6
+],
+"n_dst": [
+35389,
+6
+],
+"n_w": [
+35395,
+6
+],
+"b": [
+35401,
+2
+],
+"db": [
+35403,
+2
+]
+}
+},
+{
+"name": "gcn_single_node",
+"op": "gcn",
+"dims": {
+"N": 1,
+"E": 0,
+"Fin": 3,
+"Fout": 2,
+"bias": 1,
+"improved": 0,
+"add_self_loops": 1,
+"normalize": 1,
+"edge_weight": 0
+},
+"arrays": {
+"x": [
+35405,
+3
+],
+"src": [
+35408,
+0
+],
+"dst": [
+35408,
+0
+],
+"W": [
+35408,
+6
+],
+"target": [
+35414,
+2
+],
+"y": [
+35416,
+2
+],
+"dx": [
+35418,
+3
+],
+"dW": [
+35421,
+6
+],
+"n_src": [
+35427,
+1
+],
+"n_dst": [
+35428,
+1
+],
+"n_w": [
+35429,
+1
+],
+"b": [
+35430,
+2
+],
+"db": [
+35432,
+2
+]
+}
+},
+{
+"name": "sage_no_edges",
+"op": "sage",
+"dims": {
+"N": 6,
+"E": 0,
+"Fin": 3,
+"Fout": 2,
+"max": 0,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+35434,
+18
+],
+"src": [
+35452,
+0
+],
+"dst": [
+35452,
+0
+],
+"Wl": [
+35452,
+6
+],
+"target": [
+35458,
+12
+],
+"y": [
+35470,
+12
+],
+"dx": [
+35482,
+18
+],
+"dWl": [
+35500,
+6
+],
+"bl": [
+35506,
+2
+],
+"dbl": [
+35508,
+2
+],
+"Wr": [
+35510,
+6
+],
+"dWr": [
+35516,
+6
+],
+"m_w": [
+35522,
+0
+]
+}
+},
+{
+"name": "sage_single_node",
+"op": "sage",
+"dims": {
+"N": 1,
+"E": 0,
+"Fin": 3,
+"Fout": 2,
+"max": 0,
+"root": 1,
+"normalize": 0,
+"bias": 1
+},
+"arrays": {
+"x": [
+35522,
+3
+],
+"src": [
+35525,
+0
+],
+"dst": [
+35525,
+0
+],
+"Wl": [
+35525,
+6
+],
+"target": [
+35531,
+2
+],
+"y": [
+35533,
+2
+],
+"dx": [
+35535,
+3
+],
+"dWl": [
+35538,
+6
+],
+"bl": [
+35544,
+2
+],
+"dbl": [
+35546,
+2
+],
+"Wr": [
+35548,
+6
+],
+"dWr": [
+35554,
+6
+],
+"m_w": [
+35560,
+0
+]
+}
+},
+{
+"name": "gat_no_edges",
+"op": "gat",
+"dims": {
+"N": 6,
+"E": 0,
+"Fin": 3,
+"C": 2,
+"heads": 2,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+35560,
+18
+],
+"src": [
+35578,
+0
+],
+"dst": [
+35578,
+0
+],
+"W": [
+35578,
+12
+],
+"att_src": [
+35590,
+4
+],
+"att_dst": [
+35594,
+4
+],
+"target": [
+35598,
+24
+],
+"y": [
+35622,
+24
+],
+"dx": [
+35646,
+18
+],
+"dW": [
+35664,
+12
+],
+"datt_src": [
+35676,
+4
+],
+"datt_dst": [
+35680,
+4
+],
+"e_src": [
+35684,
+6
+],
+"e_dst": [
+35690,
+6
+],
+"b": [
+35696,
+4
+],
+"db": [
+35700,
+4
+]
+}
+},
+{
+"name": "gat_single_node",
+"op": "gat",
+"dims": {
+"N": 1,
+"E": 0,
+"Fin": 3,
+"C": 2,
+"heads": 2,
+"concat": 1,
+"bias": 1,
+"add_self_loops": 1,
+"slope": 0.2
+},
+"arrays": {
+"x": [
+35704,
+3
+],
+"src": [
+35707,
+0
+],
+"dst": [
+35707,
+0
+],
+"W": [
+35707,
+12
+],
+"att_src": [
+35719,
+4
+],
+"att_dst": [
+35723,
+4
+],
+"target": [
+35727,
+4
+],
+"y": [
+35731,
+4
+],
+"dx": [
+35735,
+3
+],
+"dW": [
+35738,
+12
+],
+"datt_src": [
+35750,
+4
+],
+"datt_dst": [
+35754,
+4
+],
+"e_src": [
+35758,
+1
+],
+"e_dst": [
+35759,
+1
+],
+"b": [
+35760,
+4
+],
+"db": [
+35764,
+4
+]
+}
+},
+{
+"name": "pool_add",
+"op": "pool",
+"dims": {
+"N": 19,
+"B": 5,
+"F": 4,
+"kind": 0
+},
+"arrays": {
+"x": [
+35768,
+76
+],
+"batch": [
+35844,
+19
+],
+"target": [
+35863,
+20
+],
+"y": [
+35883,
+20
+],
+"dx": [
+35903,
+76
+]
+}
+},
+{
+"name": "pool_mean",
+"op": "pool",
+"dims": {
+"N": 19,
+"B": 5,
+"F": 4,
+"kind": 1
+},
+"arrays": {
+"x": [
+35979,
+76
+],
+"batch": [
+36055,
+19
+],
+"target": [
+36074,
+20
+],
+"y": [
+36094,
+20
+],
+"dx": [
+36114,
+76
+]
+}
+},
+{
+"name": "pool_max",
+"op": "pool",
+"dims": {
+"N": 19,
+"B": 5,
+"F": 4,
+"kind": 2
+},
+"arrays": {
+"x": [
+36190,
+76
+],
+"batch": [
+36266,
+19
+],
+"target": [
+36285,
+20
+],
+"y": [
+36305,
+20
+],
+"dx": [
+36325,
+76
+]
+}
+},
+{
+"name": "link_dot",
+"op": "link",
+"dims": {
+"N": 10,
+"D": 6,
+"P": 14,
+"mlp": 0,
+"hidden": 6
+},
+"arrays": {
+"z": [
+36401,
+60
+],
+"ps": [
+36461,
+14
+],
+"pd": [
+36475,
+14
+],
+"targets": [
+36489,
+14
+],
+"y": [
+36503,
+14
+],
+"loss": [
+36517,
+1
+],
+"dz": [
+36518,
+60
+]
+}
+},
+{
+"name": "link_mlp",
+"op": "link",
+"dims": {
+"N": 10,
+"D": 6,
+"P": 14,
+"mlp": 1,
+"hidden": 6
+},
+"arrays": {
+"w1": [
+36578,
+36
+],
+"b1": [
+36614,
+6
+],
+"w2": [
+36620,
+6
+],
+"b2": [
+36626,
+1
+],
+"z": [
+36627,
+60
+],
+"ps": [
+36687,
+14
+],
+"pd": [
+36701,
+14
+],
+"targets": [
+36715,
+14
+],
+"y": [
+36729,
+14
+],
+"loss": [
+36743,
+1
+],
+"dz": [
+36744,
+60
+],
+"dw1": [
+36804,
+36
+],
+"db1": [
+36840,
+6
+],
+"dw2": [
+36846,
+6
+],
+"db2": [
+36852,
+1
+]
+}
+},
+{
+"name": "model_node_gcn",
+"op": "model",
+"kind": "gcn",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 45,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+36853,
+56
+],
+"src": [
+36909,
+45
+],
+"dst": [
+36954,
+45
+],
+"labels": [
+36999,
+14
+],
+"p:convs.0.lin.weight": [
+37013,
+20
+],
+"g:convs.0.lin.weight": [
+37033,
+20
+],
+"p:convs.0.bias": [
+37053,
+5
+],
+"g:convs.0.bias": [
+37058,
+5
+],
+"p:convs.1.lin.weight": [
+37063,
+15
+],
+"g:convs.1.lin.weight": [
+37078,
+15
+],
+"p:convs.1.bias": [
+37093,
+3
+],
+"g:convs.1.bias": [
+37096,
+3
+],
+"out": [
+37099,
+42
+],
+"loss": [
+37141,
+1
+],
+"emb": [
+37142,
+42
+]
+}
+},
+{
+"name": "model_node_gcn_dropout",
+"op": "model",
+"kind": "gcn",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.3,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.bias"
+],
+"masks": [
+"drop.0",
+"drop.1"
+],
+"arrays": {
+"x": [
+37184,
+56
+],
+"src": [
+37240,
+40
+],
+"dst": [
+37280,
+40
+],
+"labels": [
+37320,
+14
+],
+"p:convs.0.lin.weight": [
+37334,
+20
+],
+"g:convs.0.lin.weight": [
+37354,
+20
+],
+"p:convs.0.bias": [
+37374,
+5
+],
+"g:convs.0.bias": [
+37379,
+5
+],
+"p:convs.1.lin.weight": [
+37384,
+15
+],
+"g:convs.1.lin.weight": [
+37399,
+15
+],
+"p:convs.1.bias": [
+37414,
+3
+],
+"g:convs.1.bias": [
+37417,
+3
+],
+"m:drop.0": [
+37420,
+56
+],
+"m:drop.1": [
+37476,
+70
+],
+"out": [
+37546,
+42
+],
+"loss": [
+37588,
+1
+],
+"emb": [
+37589,
+42
+]
+}
+},
+{
+"name": "model_graph_gcn",
+"op": "model",
+"kind": "gcn",
+"task": "graph",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.bias",
+"head.weight",
+"head.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+37631,
+64
+],
+"src": [
+37695,
+44
+],
+"dst": [
+37739,
+44
+],
+"batch": [
+37783,
+16
+],
+"labels": [
+37799,
+4
+],
+"p:convs.0.lin.weight": [
+37803,
+20
+],
+"g:convs.0.lin.weight": [
+37823,
+20
+],
+"p:convs.0.bias": [
+37843,
+5
+],
+"g:convs.0.bias": [
+37848,
+5
+],
+"p:convs.1.lin.weight": [
+37853,
+25
+],
+"g:convs.1.lin.weight": [
+37878,
+25
+],
+"p:convs.1.bias": [
+37903,
+5
+],
+"g:convs.1.bias": [
+37908,
+5
+],
+"p:head.weight": [
+37913,
+15
+],
+"g:head.weight": [
+37928,
+15
+],
+"p:head.bias": [
+37943,
+3
+],
+"g:head.bias": [
+37946,
+3
+],
+"out": [
+37949,
+12
+],
+"loss": [
+37961,
+1
+],
+"emb": [
+37962,
+80
+]
+}
+},
+{
+"name": "model_link_gcn",
+"op": "model",
+"kind": "gcn",
+"task": "link",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 43,
+"in_dim": 4,
+"out_dim": 4,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 12,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+38042,
+56
+],
+"src": [
+38098,
+43
+],
+"dst": [
+38141,
+43
+],
+"ps": [
+38184,
+12
+],
+"pd": [
+38196,
+12
+],
+"targets": [
+38208,
+12
+],
+"p:convs.0.lin.weight": [
+38220,
+20
+],
+"g:convs.0.lin.weight": [
+38240,
+20
+],
+"p:convs.0.bias": [
+38260,
+5
+],
+"g:convs.0.bias": [
+38265,
+5
+],
+"p:convs.1.lin.weight": [
+38270,
+20
+],
+"g:convs.1.lin.weight": [
+38290,
+20
+],
+"p:convs.1.bias": [
+38310,
+4
+],
+"g:convs.1.bias": [
+38314,
+4
+],
+"out": [
+38318,
+12
+],
+"loss": [
+38330,
+1
+],
+"emb": [
+38331,
+56
+]
+}
+},
+{
+"name": "model_node_sage",
+"op": "model",
+"kind": "sage",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 45,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight"
+],
+"masks": [],
+"arrays": {
+"x": [
+38387,
+56
+],
+"src": [
+38443,
+45
+],
+"dst": [
+38488,
+45
+],
+"labels": [
+38533,
+14
+],
+"p:convs.0.lin_l.weight": [
+38547,
+20
+],
+"g:convs.0.lin_l.weight": [
+38567,
+20
+],
+"p:convs.0.lin_l.bias": [
+38587,
+5
+],
+"g:convs.0.lin_l.bias": [
+38592,
+5
+],
+"p:convs.0.lin_r.weight": [
+38597,
+20
+],
+"g:convs.0.lin_r.weight": [
+38617,
+20
+],
+"p:convs.1.lin_l.weight": [
+38637,
+15
+],
+"g:convs.1.lin_l.weight": [
+38652,
+15
+],
+"p:convs.1.lin_l.bias": [
+38667,
+3
+],
+"g:convs.1.lin_l.bias": [
+38670,
+3
+],
+"p:convs.1.lin_r.weight": [
+38673,
+15
+],
+"g:convs.1.lin_r.weight": [
+38688,
+15
+],
+"out": [
+38703,
+42
+],
+"loss": [
+38745,
+1
+],
+"emb": [
+38746,
+42
+]
+}
+},
+{
+"name": "model_node_sage_dropout",
+"op": "model",
+"kind": "sage",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.3,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight"
+],
+"masks": [
+"drop.0",
+"drop.1"
+],
+"arrays": {
+"x": [
+38788,
+56
+],
+"src": [
+38844,
+40
+],
+"dst": [
+38884,
+40
+],
+"labels": [
+38924,
+14
+],
+"p:convs.0.lin_l.weight": [
+38938,
+20
+],
+"g:convs.0.lin_l.weight": [
+38958,
+20
+],
+"p:convs.0.lin_l.bias": [
+38978,
+5
+],
+"g:convs.0.lin_l.bias": [
+38983,
+5
+],
+"p:convs.0.lin_r.weight": [
+38988,
+20
+],
+"g:convs.0.lin_r.weight": [
+39008,
+20
+],
+"p:convs.1.lin_l.weight": [
+39028,
+15
+],
+"g:convs.1.lin_l.weight": [
+39043,
+15
+],
+"p:convs.1.lin_l.bias": [
+39058,
+3
+],
+"g:convs.1.lin_l.bias": [
+39061,
+3
+],
+"p:convs.1.lin_r.weight": [
+39064,
+15
+],
+"g:convs.1.lin_r.weight": [
+39079,
+15
+],
+"m:drop.0": [
+39094,
+56
+],
+"m:drop.1": [
+39150,
+70
+],
+"out": [
+39220,
+42
+],
+"loss": [
+39262,
+1
+],
+"emb": [
+39263,
+42
+]
+}
+},
+{
+"name": "model_graph_sage",
+"op": "model",
+"kind": "sage",
+"task": "graph",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight",
+"head.weight",
+"head.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+39305,
+64
+],
+"src": [
+39369,
+44
+],
+"dst": [
+39413,
+44
+],
+"batch": [
+39457,
+16
+],
+"labels": [
+39473,
+4
+],
+"p:convs.0.lin_l.weight": [
+39477,
+20
+],
+"g:convs.0.lin_l.weight": [
+39497,
+20
+],
+"p:convs.0.lin_l.bias": [
+39517,
+5
+],
+"g:convs.0.lin_l.bias": [
+39522,
+5
+],
+"p:convs.0.lin_r.weight": [
+39527,
+20
+],
+"g:convs.0.lin_r.weight": [
+39547,
+20
+],
+"p:convs.1.lin_l.weight": [
+39567,
+25
+],
+"g:convs.1.lin_l.weight": [
+39592,
+25
+],
+"p:convs.1.lin_l.bias": [
+39617,
+5
+],
+"g:convs.1.lin_l.bias": [
+39622,
+5
+],
+"p:convs.1.lin_r.weight": [
+39627,
+25
+],
+"g:convs.1.lin_r.weight": [
+39652,
+25
+],
+"p:head.weight": [
+39677,
+15
+],
+"g:head.weight": [
+39692,
+15
+],
+"p:head.bias": [
+39707,
+3
+],
+"g:head.bias": [
+39710,
+3
+],
+"out": [
+39713,
+12
+],
+"loss": [
+39725,
+1
+],
+"emb": [
+39726,
+80
+]
+}
+},
+{
+"name": "model_link_sage",
+"op": "model",
+"kind": "sage",
+"task": "link",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 43,
+"in_dim": 4,
+"out_dim": 4,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 12,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight"
+],
+"masks": [],
+"arrays": {
+"x": [
+39806,
+56
+],
+"src": [
+39862,
+43
+],
+"dst": [
+39905,
+43
+],
+"ps": [
+39948,
+12
+],
+"pd": [
+39960,
+12
+],
+"targets": [
+39972,
+12
+],
+"p:convs.0.lin_l.weight": [
+39984,
+20
+],
+"g:convs.0.lin_l.weight": [
+40004,
+20
+],
+"p:convs.0.lin_l.bias": [
+40024,
+5
+],
+"g:convs.0.lin_l.bias": [
+40029,
+5
+],
+"p:convs.0.lin_r.weight": [
+40034,
+20
+],
+"g:convs.0.lin_r.weight": [
+40054,
+20
+],
+"p:convs.1.lin_l.weight": [
+40074,
+20
+],
+"g:convs.1.lin_l.weight": [
+40094,
+20
+],
+"p:convs.1.lin_l.bias": [
+40114,
+4
+],
+"g:convs.1.lin_l.bias": [
+40118,
+4
+],
+"p:convs.1.lin_r.weight": [
+40122,
+20
+],
+"g:convs.1.lin_r.weight": [
+40142,
+20
+],
+"out": [
+40162,
+12
+],
+"loss": [
+40174,
+1
+],
+"emb": [
+40175,
+56
+]
+}
+},
+{
+"name": "model_node_gat",
+"op": "model",
+"kind": "gat",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 45,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 2,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+40231,
+56
+],
+"src": [
+40287,
+45
+],
+"dst": [
+40332,
+45
+],
+"labels": [
+40377,
+14
+],
+"p:convs.0.lin.weight": [
+40391,
+40
+],
+"g:convs.0.lin.weight": [
+40431,
+40
+],
+"p:convs.0.att_src": [
+40471,
+10
+],
+"g:convs.0.att_src": [
+40481,
+10
+],
+"p:convs.0.att_dst": [
+40491,
+10
+],
+"g:convs.0.att_dst": [
+40501,
+10
+],
+"p:convs.0.bias": [
+40511,
+10
+],
+"g:convs.0.bias": [
+40521,
+10
+],
+"p:convs.1.lin.weight": [
+40531,
+60
+],
+"g:convs.1.lin.weight": [
+40591,
+60
+],
+"p:convs.1.att_src": [
+40651,
+6
+],
+"g:convs.1.att_src": [
+40657,
+6
+],
+"p:convs.1.att_dst": [
+40663,
+6
+],
+"g:convs.1.att_dst": [
+40669,
+6
+],
+"p:convs.1.bias": [
+40675,
+3
+],
+"g:convs.1.bias": [
+40678,
+3
+],
+"out": [
+40681,
+42
+],
+"loss": [
+40723,
+1
+],
+"emb": [
+40724,
+42
+]
+}
+},
+{
+"name": "model_node_gat_dropout",
+"op": "model",
+"kind": "gat",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.3,
+"attn_dropout": 0.2,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias"
+],
+"masks": [
+"drop.0",
+"attn_drop.0",
+"drop.1",
+"attn_drop.1"
+],
+"arrays": {
+"x": [
+40766,
+56
+],
+"src": [
+40822,
+40
+],
+"dst": [
+40862,
+40
+],
+"labels": [
+40902,
+14
+],
+"p:convs.0.lin.weight": [
+40916,
+40
+],
+"g:convs.0.lin.weight": [
+40956,
+40
+],
+"p:convs.0.att_src": [
+40996,
+10
+],
+"g:convs.0.att_src": [
+41006,
+10
+],
+"p:convs.0.att_dst": [
+41016,
+10
+],
+"g:convs.0.att_dst": [
+41026,
+10
+],
+"p:convs.0.bias": [
+41036,
+10
+],
+"g:convs.0.bias": [
+41046,
+10
+],
+"p:convs.1.lin.weight": [
+41056,
+30
+],
+"g:convs.1.lin.weight": [
+41086,
+30
+],
+"p:convs.1.att_src": [
+41116,
+3
+],
+"g:convs.1.att_src": [
+41119,
+3
+],
+"p:convs.1.att_dst": [
+41122,
+3
+],
+"g:convs.1.att_dst": [
+41125,
+3
+],
+"p:convs.1.bias": [
+41128,
+3
+],
+"g:convs.1.bias": [
+41131,
+3
+],
+"m:drop.0": [
+41134,
+56
+],
+"m:attn_drop.0": [
+41190,
+108
+],
+"m:drop.1": [
+41298,
+140
+],
+"m:attn_drop.1": [
+41438,
+54
+],
+"out": [
+41492,
+42
+],
+"loss": [
+41534,
+1
+],
+"emb": [
+41535,
+42
+]
+}
+},
+{
+"name": "model_graph_gat",
+"op": "model",
+"kind": "gat",
+"task": "graph",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias",
+"head.weight",
+"head.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+41577,
+64
+],
+"src": [
+41641,
+44
+],
+"dst": [
+41685,
+44
+],
+"batch": [
+41729,
+16
+],
+"labels": [
+41745,
+4
+],
+"p:convs.0.lin.weight": [
+41749,
+40
+],
+"g:convs.0.lin.weight": [
+41789,
+40
+],
+"p:convs.0.att_src": [
+41829,
+10
+],
+"g:convs.0.att_src": [
+41839,
+10
+],
+"p:convs.0.att_dst": [
+41849,
+10
+],
+"g:convs.0.att_dst": [
+41859,
+10
+],
+"p:convs.0.bias": [
+41869,
+10
+],
+"g:convs.0.bias": [
+41879,
+10
+],
+"p:convs.1.lin.weight": [
+41889,
+100
+],
+"g:convs.1.lin.weight": [
+41989,
+100
+],
+"p:convs.1.att_src": [
+42089,
+10
+],
+"g:convs.1.att_src": [
+42099,
+10
+],
+"p:convs.1.att_dst": [
+42109,
+10
+],
+"g:convs.1.att_dst": [
+42119,
+10
+],
+"p:convs.1.bias": [
+42129,
+10
+],
+"g:convs.1.bias": [
+42139,
+10
+],
+"p:head.weight": [
+42149,
+30
+],
+"g:head.weight": [
+42179,
+30
+],
+"p:head.bias": [
+42209,
+3
+],
+"g:head.bias": [
+42212,
+3
+],
+"out": [
+42215,
+12
+],
+"loss": [
+42227,
+1
+],
+"emb": [
+42228,
+160
+]
+}
+},
+{
+"name": "model_link_gat",
+"op": "model",
+"kind": "gat",
+"task": "link",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 43,
+"in_dim": 4,
+"out_dim": 4,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 12,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+42388,
+56
+],
+"src": [
+42444,
+43
+],
+"dst": [
+42487,
+43
+],
+"ps": [
+42530,
+12
+],
+"pd": [
+42542,
+12
+],
+"targets": [
+42554,
+12
+],
+"p:convs.0.lin.weight": [
+42566,
+40
+],
+"g:convs.0.lin.weight": [
+42606,
+40
+],
+"p:convs.0.att_src": [
+42646,
+10
+],
+"g:convs.0.att_src": [
+42656,
+10
+],
+"p:convs.0.att_dst": [
+42666,
+10
+],
+"g:convs.0.att_dst": [
+42676,
+10
+],
+"p:convs.0.bias": [
+42686,
+10
+],
+"g:convs.0.bias": [
+42696,
+10
+],
+"p:convs.1.lin.weight": [
+42706,
+40
+],
+"g:convs.1.lin.weight": [
+42746,
+40
+],
+"p:convs.1.att_src": [
+42786,
+4
+],
+"g:convs.1.att_src": [
+42790,
+4
+],
+"p:convs.1.att_dst": [
+42794,
+4
+],
+"g:convs.1.att_dst": [
+42798,
+4
+],
+"p:convs.1.bias": [
+42802,
+4
+],
+"g:convs.1.bias": [
+42806,
+4
+],
+"out": [
+42810,
+12
+],
+"loss": [
+42822,
+1
+],
+"emb": [
+42823,
+56
+]
+}
+},
+{
+"name": "model_graph_gcn_meanmax_dropout",
+"op": "model",
+"kind": "gcn",
+"task": "graph",
+"pool": "meanmax",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.25,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.bias",
+"head.weight",
+"head.bias"
+],
+"masks": [
+"drop.0",
+"drop.1",
+"drop.head"
+],
+"arrays": {
+"x": [
+42879,
+64
+],
+"src": [
+42943,
+44
+],
+"dst": [
+42987,
+44
+],
+"batch": [
+43031,
+16
+],
+"labels": [
+43047,
+4
+],
+"p:convs.0.lin.weight": [
+43051,
+20
+],
+"g:convs.0.lin.weight": [
+43071,
+20
+],
+"p:convs.0.bias": [
+43091,
+5
+],
+"g:convs.0.bias": [
+43096,
+5
+],
+"p:convs.1.lin.weight": [
+43101,
+25
+],
+"g:convs.1.lin.weight": [
+43126,
+25
+],
+"p:convs.1.bias": [
+43151,
+5
+],
+"g:convs.1.bias": [
+43156,
+5
+],
+"p:head.weight": [
+43161,
+30
+],
+"g:head.weight": [
+43191,
+30
+],
+"p:head.bias": [
+43221,
+3
+],
+"g:head.bias": [
+43224,
+3
+],
+"m:drop.0": [
+43227,
+64
+],
+"m:drop.1": [
+43291,
+80
+],
+"m:drop.head": [
+43371,
+40
+],
+"out": [
+43411,
+12
+],
+"loss": [
+43423,
+1
+],
+"emb": [
+43424,
+80
+]
+}
+},
+{
+"name": "model_graph_sage_max_sum",
+"op": "model",
+"kind": "sage",
+"task": "graph",
+"pool": "sum",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 1,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight",
+"head.weight",
+"head.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+43504,
+64
+],
+"src": [
+43568,
+44
+],
+"dst": [
+43612,
+44
+],
+"batch": [
+43656,
+16
+],
+"labels": [
+43672,
+4
+],
+"p:convs.0.lin_l.weight": [
+43676,
+20
+],
+"g:convs.0.lin_l.weight": [
+43696,
+20
+],
+"p:convs.0.lin_l.bias": [
+43716,
+5
+],
+"g:convs.0.lin_l.bias": [
+43721,
+5
+],
+"p:convs.0.lin_r.weight": [
+43726,
+20
+],
+"g:convs.0.lin_r.weight": [
+43746,
+20
+],
+"p:convs.1.lin_l.weight": [
+43766,
+25
+],
+"g:convs.1.lin_l.weight": [
+43791,
+25
+],
+"p:convs.1.lin_l.bias": [
+43816,
+5
+],
+"g:convs.1.lin_l.bias": [
+43821,
+5
+],
+"p:convs.1.lin_r.weight": [
+43826,
+25
+],
+"g:convs.1.lin_r.weight": [
+43851,
+25
+],
+"p:head.weight": [
+43876,
+15
+],
+"g:head.weight": [
+43891,
+15
+],
+"p:head.bias": [
+43906,
+3
+],
+"g:head.bias": [
+43909,
+3
+],
+"out": [
+43912,
+12
+],
+"loss": [
+43924,
+1
+],
+"emb": [
+43925,
+80
+]
+}
+},
+{
+"name": "model_graph_gat_max",
+"op": "model",
+"kind": "gat",
+"task": "graph",
+"pool": "max",
+"decoder": "dot",
+"dims": {
+"N": 16,
+"E": 44,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 2,
+"hidden": 4,
+"heads": 3,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 4,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias",
+"head.weight",
+"head.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+44005,
+64
+],
+"src": [
+44069,
+44
+],
+"dst": [
+44113,
+44
+],
+"batch": [
+44157,
+16
+],
+"labels": [
+44173,
+4
+],
+"p:convs.0.lin.weight": [
+44177,
+48
+],
+"g:convs.0.lin.weight": [
+44225,
+48
+],
+"p:convs.0.att_src": [
+44273,
+12
+],
+"g:convs.0.att_src": [
+44285,
+12
+],
+"p:convs.0.att_dst": [
+44297,
+12
+],
+"g:convs.0.att_dst": [
+44309,
+12
+],
+"p:convs.0.bias": [
+44321,
+12
+],
+"g:convs.0.bias": [
+44333,
+12
+],
+"p:convs.1.lin.weight": [
+44345,
+144
+],
+"g:convs.1.lin.weight": [
+44489,
+144
+],
+"p:convs.1.att_src": [
+44633,
+12
+],
+"g:convs.1.att_src": [
+44645,
+12
+],
+"p:convs.1.att_dst": [
+44657,
+12
+],
+"g:convs.1.att_dst": [
+44669,
+12
+],
+"p:convs.1.bias": [
+44681,
+12
+],
+"g:convs.1.bias": [
+44693,
+12
+],
+"p:head.weight": [
+44705,
+36
+],
+"g:head.weight": [
+44741,
+36
+],
+"p:head.bias": [
+44777,
+3
+],
+"g:head.bias": [
+44780,
+3
+],
+"out": [
+44783,
+12
+],
+"loss": [
+44795,
+1
+],
+"emb": [
+44796,
+192
+]
+}
+},
+{
+"name": "model_link_gat_mlp",
+"op": "model",
+"kind": "gat",
+"task": "link",
+"pool": "mean",
+"decoder": "mlp",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 4,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 2,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 12,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias",
+"decoder.0.weight",
+"decoder.0.bias",
+"decoder.2.weight",
+"decoder.2.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+44988,
+56
+],
+"src": [
+45044,
+40
+],
+"dst": [
+45084,
+40
+],
+"ps": [
+45124,
+12
+],
+"pd": [
+45136,
+12
+],
+"targets": [
+45148,
+12
+],
+"p:convs.0.lin.weight": [
+45160,
+40
+],
+"g:convs.0.lin.weight": [
+45200,
+40
+],
+"p:convs.0.att_src": [
+45240,
+10
+],
+"g:convs.0.att_src": [
+45250,
+10
+],
+"p:convs.0.att_dst": [
+45260,
+10
+],
+"g:convs.0.att_dst": [
+45270,
+10
+],
+"p:convs.0.bias": [
+45280,
+10
+],
+"g:convs.0.bias": [
+45290,
+10
+],
+"p:convs.1.lin.weight": [
+45300,
+80
+],
+"g:convs.1.lin.weight": [
+45380,
+80
+],
+"p:convs.1.att_src": [
+45460,
+8
+],
+"g:convs.1.att_src": [
+45468,
+8
+],
+"p:convs.1.att_dst": [
+45476,
+8
+],
+"g:convs.1.att_dst": [
+45484,
+8
+],
+"p:convs.1.bias": [
+45492,
+4
+],
+"g:convs.1.bias": [
+45496,
+4
+],
+"p:decoder.0.weight": [
+45500,
+24
+],
+"g:decoder.0.weight": [
+45524,
+24
+],
+"p:decoder.0.bias": [
+45548,
+6
+],
+"g:decoder.0.bias": [
+45554,
+6
+],
+"p:decoder.2.weight": [
+45560,
+6
+],
+"g:decoder.2.weight": [
+45566,
+6
+],
+"p:decoder.2.bias": [
+45572,
+1
+],
+"g:decoder.2.bias": [
+45573,
+1
+],
+"out": [
+45574,
+12
+],
+"loss": [
+45586,
+1
+],
+"emb": [
+45587,
+56
+]
+}
+},
+{
+"name": "model_link_sage_mlp_max",
+"op": "model",
+"kind": "sage",
+"task": "link",
+"pool": "mean",
+"decoder": "mlp",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 4,
+"layers": 2,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 1,
+"sage_root": 0,
+"B": 0,
+"P": 12,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"decoder.0.weight",
+"decoder.0.bias",
+"decoder.2.weight",
+"decoder.2.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+45643,
+56
+],
+"src": [
+45699,
+40
+],
+"dst": [
+45739,
+40
+],
+"ps": [
+45779,
+12
+],
+"pd": [
+45791,
+12
+],
+"targets": [
+45803,
+12
+],
+"p:convs.0.lin_l.weight": [
+45815,
+20
+],
+"g:convs.0.lin_l.weight": [
+45835,
+20
+],
+"p:convs.0.lin_l.bias": [
+45855,
+5
+],
+"g:convs.0.lin_l.bias": [
+45860,
+5
+],
+"p:convs.1.lin_l.weight": [
+45865,
+20
+],
+"g:convs.1.lin_l.weight": [
+45885,
+20
+],
+"p:convs.1.lin_l.bias": [
+45905,
+4
+],
+"g:convs.1.lin_l.bias": [
+45909,
+4
+],
+"p:decoder.0.weight": [
+45913,
+24
+],
+"g:decoder.0.weight": [
+45937,
+24
+],
+"p:decoder.0.bias": [
+45961,
+6
+],
+"g:decoder.0.bias": [
+45967,
+6
+],
+"p:decoder.2.weight": [
+45973,
+6
+],
+"g:decoder.2.weight": [
+45979,
+6
+],
+"p:decoder.2.bias": [
+45985,
+1
+],
+"g:decoder.2.bias": [
+45986,
+1
+],
+"out": [
+45987,
+12
+],
+"loss": [
+45999,
+1
+],
+"emb": [
+46000,
+56
+]
+}
+},
+{
+"name": "model_node_gcn_1layer",
+"op": "model",
+"kind": "gcn",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 1,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+46056,
+56
+],
+"src": [
+46112,
+40
+],
+"dst": [
+46152,
+40
+],
+"labels": [
+46192,
+14
+],
+"p:convs.0.lin.weight": [
+46206,
+12
+],
+"g:convs.0.lin.weight": [
+46218,
+12
+],
+"p:convs.0.bias": [
+46230,
+3
+],
+"g:convs.0.bias": [
+46233,
+3
+],
+"out": [
+46236,
+42
+],
+"loss": [
+46278,
+1
+],
+"emb": [
+46279,
+42
+]
+}
+},
+{
+"name": "model_node_gat_3layers",
+"op": "model",
+"kind": "gat",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 3,
+"hidden": 3,
+"heads": 2,
+"out_heads": 2,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin.weight",
+"convs.0.att_src",
+"convs.0.att_dst",
+"convs.0.bias",
+"convs.1.lin.weight",
+"convs.1.att_src",
+"convs.1.att_dst",
+"convs.1.bias",
+"convs.2.lin.weight",
+"convs.2.att_src",
+"convs.2.att_dst",
+"convs.2.bias"
+],
+"masks": [],
+"arrays": {
+"x": [
+46321,
+56
+],
+"src": [
+46377,
+40
+],
+"dst": [
+46417,
+40
+],
+"labels": [
+46457,
+14
+],
+"p:convs.0.lin.weight": [
+46471,
+24
+],
+"g:convs.0.lin.weight": [
+46495,
+24
+],
+"p:convs.0.att_src": [
+46519,
+6
+],
+"g:convs.0.att_src": [
+46525,
+6
+],
+"p:convs.0.att_dst": [
+46531,
+6
+],
+"g:convs.0.att_dst": [
+46537,
+6
+],
+"p:convs.0.bias": [
+46543,
+6
+],
+"g:convs.0.bias": [
+46549,
+6
+],
+"p:convs.1.lin.weight": [
+46555,
+36
+],
+"g:convs.1.lin.weight": [
+46591,
+36
+],
+"p:convs.1.att_src": [
+46627,
+6
+],
+"g:convs.1.att_src": [
+46633,
+6
+],
+"p:convs.1.att_dst": [
+46639,
+6
+],
+"g:convs.1.att_dst": [
+46645,
+6
+],
+"p:convs.1.bias": [
+46651,
+6
+],
+"g:convs.1.bias": [
+46657,
+6
+],
+"p:convs.2.lin.weight": [
+46663,
+36
+],
+"g:convs.2.lin.weight": [
+46699,
+36
+],
+"p:convs.2.att_src": [
+46735,
+6
+],
+"g:convs.2.att_src": [
+46741,
+6
+],
+"p:convs.2.att_dst": [
+46747,
+6
+],
+"g:convs.2.att_dst": [
+46753,
+6
+],
+"p:convs.2.bias": [
+46759,
+3
+],
+"g:convs.2.bias": [
+46762,
+3
+],
+"out": [
+46765,
+42
+],
+"loss": [
+46807,
+1
+],
+"emb": [
+46808,
+42
+]
+}
+},
+{
+"name": "model_node_sage_3layers",
+"op": "model",
+"kind": "sage",
+"task": "node",
+"pool": "mean",
+"decoder": "dot",
+"dims": {
+"N": 14,
+"E": 40,
+"in_dim": 4,
+"out_dim": 3,
+"layers": 3,
+"hidden": 5,
+"heads": 2,
+"out_heads": 1,
+"dropout": 0.0,
+"attn_dropout": 0.0,
+"sage_max": 0,
+"sage_root": 1,
+"B": 0,
+"P": 0,
+"dec_hidden": 6
+},
+"params": [
+"convs.0.lin_l.weight",
+"convs.0.lin_l.bias",
+"convs.0.lin_r.weight",
+"convs.1.lin_l.weight",
+"convs.1.lin_l.bias",
+"convs.1.lin_r.weight",
+"convs.2.lin_l.weight",
+"convs.2.lin_l.bias",
+"convs.2.lin_r.weight"
+],
+"masks": [],
+"arrays": {
+"x": [
+46850,
+56
+],
+"src": [
+46906,
+40
+],
+"dst": [
+46946,
+40
+],
+"labels": [
+46986,
+14
+],
+"p:convs.0.lin_l.weight": [
+47000,
+20
+],
+"g:convs.0.lin_l.weight": [
+47020,
+20
+],
+"p:convs.0.lin_l.bias": [
+47040,
+5
+],
+"g:convs.0.lin_l.bias": [
+47045,
+5
+],
+"p:convs.0.lin_r.weight": [
+47050,
+20
+],
+"g:convs.0.lin_r.weight": [
+47070,
+20
+],
+"p:convs.1.lin_l.weight": [
+47090,
+25
+],
+"g:convs.1.lin_l.weight": [
+47115,
+25
+],
+"p:convs.1.lin_l.bias": [
+47140,
+5
+],
+"g:convs.1.lin_l.bias": [
+47145,
+5
+],
+"p:convs.1.lin_r.weight": [
+47150,
+25
+],
+"g:convs.1.lin_r.weight": [
+47175,
+25
+],
+"p:convs.2.lin_l.weight": [
+47200,
+15
+],
+"g:convs.2.lin_l.weight": [
+47215,
+15
+],
+"p:convs.2.lin_l.bias": [
+47230,
+3
+],
+"g:convs.2.lin_l.bias": [
+47233,
+3
+],
+"p:convs.2.lin_r.weight": [
+47236,
+15
+],
+"g:convs.2.lin_r.weight": [
+47251,
+15
+],
+"out": [
+47266,
+42
+],
+"loss": [
+47308,
+1
+],
+"emb": [
+47309,
+42
+]
+}
+}
+]
+}

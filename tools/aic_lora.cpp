@@ -61,6 +61,7 @@
 #include "runtime/thermal.h"
 #include <sys/resource.h>
 #include <thread>
+#include "engine/graph_train_cli.h"
 
 using namespace aic;
 namespace fs = std::filesystem;
@@ -488,7 +489,8 @@ void usage() {
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n"
-               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
+               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
+               "  aic_lora gen-graph | train-graph | predict-graph   (graph neural networks, see engine/graph_train_cli.h)\n");
 }
 
 }  // namespace
@@ -502,6 +504,7 @@ int main(int argc, char** argv) {
     if (a.mode == "tokenize") return cmd_tokenize(a);
     if (a.mode == "imgprep") return cmd_imgprep(a);
     if (a.mode == "melspec") return cmd_melspec(a);
+    if (aic::engine::is_graph_command(a.mode)) return aic::engine::graph_cli(a.mode, a.kv);  // gen-graph | train-graph | predict-graph (engine/graph_train_cli.h)
     const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

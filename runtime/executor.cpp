@@ -8,6 +8,7 @@
 #include "backends/cpu/kernels_conv.h"
 #include "backends/cpu/kernels_index.h"
 #include "core/index_ops.h"
+#include "backends/cpu/kernels_vision.h"
 
 namespace aic {
 
@@ -89,6 +90,18 @@ void Executor::run() {
         break;
       }
       case Op::MaxPool2: { const auto& s = shp(0); K::maxpool2(in(0), out, s[0], s[1], s[2], s[3]); break; }
+      // ---- vision ----
+      case Op::MaxPool2d: case Op::AvgPool2d: case Op::AdaptiveAvgPool2d: case Op::BatchNormInfer: case Op::BatchNormTrain:
+      case Op::BatchNormStats: case Op::GroupNorm: case Op::UpsampleNearest2d: case Op::UpsampleBilinear2d:
+      case Op::PixelShuffle: case Op::PixelUnshuffle: case Op::Pad2d: case Op::MaxPool2dGrad: case Op::AvgPool2dGrad:
+      case Op::AdaptiveAvgPool2dGrad: case Op::ChannelSum: case Op::BatchNormInferGradX: case Op::BatchNormInferGradGamma:
+      case Op::BatchNormTrainGradX: case Op::BatchNormTrainGradGamma: case Op::GroupNormGradX: case Op::GroupNormGradGamma:
+      case Op::UpsampleNearest2dGrad: case Op::UpsampleBilinear2dGrad: case Op::Pad2dGrad: {
+        const float* ins[8] = {};
+        for (size_t i = 0; i < n.in.size() && i < 8; ++i) ins[i] = ptr(n.in[i]);
+        K::run_vision(g, n, ins, out);
+        break;
+      }
       case Op::SoftmaxCE: *out = K::softmax_ce(in(0), in(1), shp(0)[0], shp(0)[1]); break;
       case Op::Mse: *out = K::mse(in(0), in(1), numel_of(shp(0))); break;
       case Op::Add: K::add(in(0), in(1), out, cnt); break;

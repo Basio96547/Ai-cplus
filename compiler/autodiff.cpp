@@ -9,6 +9,8 @@
 
 #include "compiler/autodiff_index.h"
 
+#include "compiler/autodiff_vision.h"
+
 namespace aic {
 
 // compiler/autodiff_conv.cpp
@@ -74,6 +76,12 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::Tanh: accumulate(n.in[0], g.add_node(Op::TanhGrad, {i, dy}, n.shape)); break;
       case Op::Reshape: accumulate(n.in[0], g.add_node(Op::Reshape, {dy}, g.node(n.in[0]).shape)); break;
       case Op::MaxPool2: accumulate(n.in[0], g.add_node(Op::MaxPool2Grad, {n.in[0], dy}, g.node(n.in[0]).shape)); break;
+      // ---- vision ----
+      case Op::MaxPool2d: case Op::AvgPool2d: case Op::AdaptiveAvgPool2d: case Op::BatchNormInfer: case Op::BatchNormTrain:
+      case Op::BatchNormStats: case Op::GroupNorm: case Op::UpsampleNearest2d: case Op::UpsampleBilinear2d:
+      case Op::PixelShuffle: case Op::PixelUnshuffle: case Op::Pad2d:
+        vision_backward(g, i, dy, needs, accumulate);
+        break;
       case Op::Conv2d: {
         const int x = n.in[0], w = n.in[1], b = n.in[2], pad = n.attr[0];
         if (needs[x]) accumulate(x, g.add_node(Op::Conv2dGradX, {w, dy}, g.node(x).shape, pad));

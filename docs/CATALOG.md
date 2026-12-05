@@ -11,7 +11,7 @@
 |---|---|---|
 | **A. مفكك Llama** | RMSNorm، RoPE، GQA، SwiGLU، LoRA، KV-cache | ✅ |
 | **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🔧 الارتداد للتدريب (SimCSE / رأس لكل توكن) |
-| **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🟡 عائلة conv (conv2d بكل خياراته، conv1d، conv_transpose، SAME) أمامي وخلفي على CPU وOpenCL ومطابقة لـ PyTorch (58 حالة)؛ وعمليات الموتّرات (بث، اختزال، permute، concat، slice)؛ ينقص: التجميع والتطبيع والتصغير/التكبير (قيد المراجعة) وقياس السرعة على Adreno |
+| **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🟡 عائلة conv (conv2d بكل خياراته، conv1d، conv_transpose، SAME) أمامي وخلفي على CPU وOpenCL ومطابقة لـ PyTorch (58 حالة)؛ وعمليات الموتّرات (بث، اختزال، permute، concat، slice)؛ **كل اختبارات GPU نجحت على Adreno 830** (conv، تجميع، BatchNorm/GroupNorm، تكبير، pixel_shuffle، فهرسة، خسائر، موتّرات؛ 313 حالة golden و372 تدرجاً مقابل PyTorch بخطأ ≤3e-5، وتدريب CNN كامل يخفض الخسارة 0.939→0.0001)؛ ينقص قياس السرعة على Adreno (النوى بلا ضبط) |
 | **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | 🔧 |
 | **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🔧 (يتبع B وC) |
 | **F. UNet/Diffusion** | conv + GroupNorm + انتباه + تضمين خطوة الزمن | 🔧⛔ ثقيل (سقف 1 GiB للذاكرة المفردة) |

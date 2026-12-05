@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "backends/cpu/kernels.h"
+#include "backends/cpu/kernels_conv.h"
 
 namespace aic {
 
@@ -76,6 +77,12 @@ void Executor::run() {
       case Op::Tanh: K::tanh_fwd(in(0), out, cnt); break;
       case Op::Reshape: K::copy(in(0), out, cnt); break;
       case Op::Conv2d: K::conv2d(in(0), in(1), in(2), out, conv_dims(shp(0), shp(1), n.shape, n.attr[0])); break;
+      // ---- conv ----
+      case Op::Conv2dEx: case Op::ConvTranspose2d: case Op::Conv2dExGradX: case Op::Conv2dExGradW: case Op::Conv2dExGradB: {
+        const float* ins[3] = {in(0), n.in.size() > 1 ? in(1) : nullptr, n.in.size() > 2 ? in(2) : nullptr};
+        K::conv_run_node(g, id, ins, out);
+        break;
+      }
       case Op::MaxPool2: { const auto& s = shp(0); K::maxpool2(in(0), out, s[0], s[1], s[2], s[3]); break; }
       case Op::SoftmaxCE: *out = K::softmax_ce(in(0), in(1), shp(0)[0], shp(0)[1]); break;
       case Op::Mse: *out = K::mse(in(0), in(1), numel_of(shp(0))); break;

@@ -17,6 +17,9 @@ enum class Op : uint8_t {
   AddBias,      // [M,N] + [N]
   Relu, Tanh,
   Conv2d,       // x[N,C,H,W], w[F,C,KH,KW], b[F]; attrs: a0=pad; stride 1
+  // ---- conv ---- (general convolution family, see core/conv_geom.h for the attribute packing)
+  Conv2dEx,     // x[N,C,H,W], w[F,C/G,KH,KW], optional b[F] -> [N,F,OH,OW]; attrs: sh, sw, pad_h(top|bottom<<16), pad_w(left|right<<16), dh, dw, G
+  ConvTranspose2d, // x[N,Cin,H,W], w[Cin,Cout/G,KH,KW], optional b[Cout] -> [N,Cout,OH,OW]; attrs as Conv2dEx + a7 = out_pad_h | out_pad_w<<16
   MaxPool2,     // 2x2 stride 2, NCHW
   Reshape,      // same data, new shape
   Add,          // elementwise a + b (also used for gradient accumulation)
@@ -40,6 +43,10 @@ enum class Op : uint8_t {
   Conv2dGradX,  // (w, dy); attrs: a0=pad
   Conv2dGradW,  // (x, dy); attrs: a0=pad
   Conv2dGradB,  // (dy)
+  // ---- conv ----
+  Conv2dExGradX, // (w, dy) -> dx (the x of the equivalent forward convolution); attrs as the forward op
+  Conv2dExGradW, // (x, dy) -> dw; attrs as the forward op; may need planner scratch (split-K partials)
+  Conv2dExGradB, // (dy[N,F,...]) -> [F]: sum over batch and pixels
   MaxPool2Grad, // (x, dy)
   SoftmaxCEGrad,// (logits, labels)
   MseGrad,      // (pred, target)
@@ -76,6 +83,18 @@ class Graph {
   int relu(int x);
   int tanh(int x);
   int conv2d(int x, int w, int b, int pad);
+  // ---- conv ---- (definitions in core/graph_conv.cpp). b = -1: no bias. Weights are laid out exactly like PyTorch.
+  int conv2d_ex(int x, int w, int b, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups);
+  // Same with explicit (possibly asymmetric) padding: top/bottom/left/right.
+  int conv2d_pad(int x, int w, int b, int stride_h, int stride_w, int pad_top, int pad_bottom, int pad_left, int pad_right,
+                 int dil_h, int dil_w, int groups);
+  // TF / timm "same" padding: output = ceil(input / stride); the odd pixel of the padding goes to the bottom/right.
+  int conv2d_same(int x, int w, int b, int stride_h, int stride_w, int dil_h = 1, int dil_w = 1, int groups = 1);
+  // x[N,C,L], w[Cout,Cin/groups,k]: implemented as reshape + conv2d_ex over an H=1 image.
+  int conv1d(int x, int w, int b, int stride, int pad, int dil = 1, int groups = 1);
+  int conv_transpose2d(int x, int w, int b, int stride_h, int stride_w, int pad_h, int pad_w, int out_pad_h, int out_pad_w,
+                       int dil_h, int dil_w, int groups);
+  int conv_transpose1d(int x, int w, int b, int stride, int pad, int out_pad = 0, int dil = 1, int groups = 1);
   int maxpool2(int x);
   int reshape(int x, std::vector<int64_t> shape);
   int softmax_ce(int logits, int labels);

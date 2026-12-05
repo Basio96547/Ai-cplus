@@ -12,6 +12,10 @@ const char* op_name(Op op) {
     case Op::MatMul: return "MatMul";          case Op::AddBias: return "AddBias";
     case Op::Relu: return "Relu";              case Op::Tanh: return "Tanh";
     case Op::Conv2d: return "Conv2d";          case Op::MaxPool2: return "MaxPool2";
+    // ---- conv ----
+    case Op::Conv2dEx: return "Conv2dEx";      case Op::ConvTranspose2d: return "ConvTranspose2d";
+    case Op::Conv2dExGradX: return "Conv2dExGradX"; case Op::Conv2dExGradW: return "Conv2dExGradW";
+    case Op::Conv2dExGradB: return "Conv2dExGradB";
     case Op::Reshape: return "Reshape";
     case Op::Mul: return "Mul";                case Op::Scale: return "Scale";
     case Op::Silu: return "Silu";              case Op::RmsNorm: return "RmsNorm";

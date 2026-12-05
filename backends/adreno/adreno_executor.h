@@ -76,6 +76,7 @@ class AdrenoExecutor {
   std::vector<cl::cl_mem> buf_;          // per node; sub-buffers or external buffers
   std::vector<char> external_;           // 1 = Input/Param (own buffer), 0 = sub-buffer of the arena
   cl::cl_mem scratch_a_ = nullptr, scratch_b_ = nullptr, scratch_r_ = nullptr;
+  std::vector<cl::cl_mem> node_scratch_;  // per node: planned scratch region inside the arena (nullptr = none), see MemoryPlan::scratch_offset
   enum class Opt { None, SGD, AdamW } opt_ = Opt::None;
   GpuSGD sgd_; GpuAdamW adamw_;
   std::vector<cl::cl_mem> hw_, hwt_;     // fp16 copies of frozen weights: as stored / transposed ([in][out])

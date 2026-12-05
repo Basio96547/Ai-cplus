@@ -1,12 +1,16 @@
 #pragma once
-// Llama-style decoder (RMSNorm, RoPE, grouped-query attention, SwiGLU, tied embeddings) built as an
+// Llama-style decoder (RMSNorm, RoPE, grouped-query attention, SwiGLU, tied or separate output head) built as an
 // ordinary Graph, with optional LoRA adapters on the linear layers. Parameter names follow the
-// Hugging Face Llama/SmolLM2 checkpoints so weights can be loaded by name.
+// Hugging Face Llama / SmolLM2 / Qwen2 / Qwen3 checkpoints so weights can be loaded by name.
+// Covered variants (all verified against the real transformers classes, tests/test_decoder_parity.cpp):
+//   Llama / SmolLM2 (GQA)      Qwen2 (q/k/v bias)      Qwen3 (per-head q_norm / k_norm, explicit head_dim)
+//   Llama-3.x rope_scaling "llama3" and "linear"       attention_bias / mlp_bias       untied lm_head
 #include <map>
 #include <string>
 #include <vector>
 
 #include "core/graph.h"
+#include "core/rope.h"
 
 namespace aic::nn {
 
@@ -14,6 +18,13 @@ struct LlamaConfig {
   int vocab = 32, hidden = 16, layers = 2, heads = 4, kv_heads = 2, inter = 32;
   int batch = 2, seq = 8;               // the graph is static: batch*seq rows per step
   float rms_eps = 1e-5f, rope_theta = 10000.0f;
+  RopeScaling rope;                     // HF rope_scaling (linear / llama3); default: plain RoPE
+  std::string model_type;               // informational (config.json "model_type"); the flags below drive the graph
+  int head_dim_override = 0;            // explicit config.json head_dim (q projection width = heads * head_dim may differ from hidden); 0: hidden / heads
+  bool qk_norm = false;                 // Qwen3: RMSNorm over head_dim on every q and k head, before RoPE (`self_attn.q_norm` / `k_norm`)
+  bool o_bias = false;                  // HF attention_bias also biases o_proj (qkv_bias alone is the Qwen2 layout)
+  bool mlp_bias = false;                // HF mlp_bias: biases on gate / up / down
+  bool tie_embeddings = true;           // false: separate `lm_head.weight` [vocab, hidden] (trainable only in full fine-tuning)
   // LoRA: rank 0 disables it. When enabled the base weights are frozen and only adapters train.
   int lora_rank = 0;
   bool qkv_bias = false;    // Qwen2-style bias on the q/k/v projections (frozen)
@@ -32,7 +43,7 @@ struct LlamaConfig {
   // (selection matrix input `pool` [batch, batch*seq]: one-hot at the last token, or 1/len over the tokens) and apply a
   // trainable linear head `score.weight` [num_classes, hidden]. Labels are [batch] class ids.
   int num_classes = 0;
-  int head_dim() const { return hidden / heads; }
+  int head_dim() const { return head_dim_override > 0 ? head_dim_override : hidden / heads; }
 };
 
 struct LlamaModel {

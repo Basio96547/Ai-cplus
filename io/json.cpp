@@ -31,7 +31,13 @@ struct Parser {
   }
   unsigned hex4() {
     if (i + 4 > t.size()) fail("bad \\u escape");
-    unsigned v = std::stoul(t.substr(i, 4), nullptr, 16);
+    unsigned v = 0;
+    for (int k = 0; k < 4; ++k) {  // exactly four hex digits (std::stoul would also take spaces and signs, and throws invalid_argument)
+      const char h = t[i + static_cast<size_t>(k)];
+      const int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+      if (d < 0) fail("bad \\u escape");
+      v = v * 16 + static_cast<unsigned>(d);
+    }
     i += 4;
     return v;
   }
@@ -52,6 +58,7 @@ struct Parser {
           if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < t.size() && t[i] == '\\' && t[i + 1] == 'u') {  // surrogate pair
             i += 2;
             const unsigned lo = hex4();
+            if (lo < 0xDC00 || lo >= 0xE000) fail("bad surrogate pair");
             cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
           }
           utf8(out, cp);
@@ -64,7 +71,17 @@ struct Parser {
     ++i;
     return out;
   }
+  // value() recurses once per nesting level: an untrusted file of 100000 '[' must be an error, not a stack overflow
+  // (real configs, safetensors headers and tokenizer files nest fewer than 20 levels deep)
+  static constexpr int kMaxDepth = 200;
+  int depth = 0;
+  struct DepthGuard {
+    Parser& p;
+    explicit DepthGuard(Parser& parser) : p(parser) { if (++p.depth > kMaxDepth) p.fail("nested too deeply"); }
+    ~DepthGuard() { --p.depth; }
+  };
   Json value() {
+    DepthGuard guard(*this);
     ws();
     if (i >= t.size()) fail("unexpected end");
     Json j;

@@ -143,10 +143,12 @@ int Graph::rmsnorm(int x, int w, float eps) {
   require(sx.size() == 2 && node(w).shape.size() == 1 && node(w).shape[0] == sx[1], "rmsnorm: shape mismatch");
   return add_node(Op::RmsNorm, {x, w}, sx, {}, eps);
 }
-int Graph::rope(int x, int T, int nh, int D, float theta, bool inverse) {
+int Graph::rope(int x, int T, int nh, int D, float theta, bool inverse, const RopeScaling& scaling) {
   const auto& sx = node(x).shape;
   require(sx.size() == 2 && sx[1] == static_cast<int64_t>(nh) * D && T > 0 && sx[0] % T == 0 && D % 2 == 0, "rope: shape mismatch");
-  return add_node(Op::Rope, {x}, sx, {T, nh, D, inverse ? 1 : 0}, theta);
+  int a[8] = {T, nh, D, inverse ? 1 : 0};
+  rope_scaling_pack(scaling, a + 4);
+  return add_node(Op::Rope, {x}, sx, {a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]}, theta);
 }
 int Graph::attention(int q, int k, int v, int T, int H, int KV, int D) {
   const auto& sq = node(q).shape;
@@ -180,10 +182,12 @@ int Graph::attn_bidir(int q, int k, int v, int lens, int T, int H, int D) {
   require_rt(sl == want, "attn_bidir: lens must be " + shape_str(want) + " (one count per sequence), got " + shape_str(sl));
   return add_node(Op::AttnBidir, {q, k, v, lens}, sq, {T, H, D});
 }
-int Graph::rope_pos(int x, int pos, int nh, int D, float theta) {
+int Graph::rope_pos(int x, int pos, int nh, int D, float theta, const RopeScaling& scaling) {
   const auto& sx = node(x).shape;
   require(sx.size() == 2 && sx[1] == static_cast<int64_t>(nh) * D && D % 2 == 0 && node(pos).shape == std::vector<int64_t>{1}, "rope_pos: shape mismatch");
-  return add_node(Op::RopePos, {x, pos}, sx, {nh, D}, theta);
+  int a[8] = {nh, D};
+  rope_scaling_pack(scaling, a + 4);
+  return add_node(Op::RopePos, {x, pos}, sx, {a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]}, theta);
 }
 int Graph::kv_write(int kc, int vc, int k, int v, int pos) {
   const auto& sc = node(kc).shape;

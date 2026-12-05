@@ -275,14 +275,17 @@ void attn_bidir(const float* q, const float* k, const float* v, const float* len
   }
 }
 
-// Rotate-half RoPE (Llama/HF layout): pairs (i, i + D/2), angle = pos * theta^(-2i/D); row position = row % T.
-void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse) {
+// Rotate-half RoPE (Llama/HF layout): pairs (i, i + D/2), angle = pos * inv_freq(i) (core/rope.h, with optional HF rope_scaling);
+// row position = row % T.
+void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse, const RopeScaling& sc) {
   const int half = D / 2;
+  std::vector<float> invf(static_cast<size_t>(half));
+  for (int i = 0; i < half; ++i) invf[static_cast<size_t>(i)] = rope_inv_freq(i, D, theta, sc);
   for (int64_t r = 0; r < R; ++r) {
     const int pos = static_cast<int>(r % T);
     for (int h = 0; h < nh; ++h)
       for (int i = 0; i < half; ++i) {
-        const float ang = static_cast<float>(pos) * std::pow(theta, -2.0f * static_cast<float>(i) / static_cast<float>(D));
+        const float ang = static_cast<float>(pos) * invf[static_cast<size_t>(i)];
         const float c = std::cos(ang), s = inverse ? -std::sin(ang) : std::sin(ang);
         const float* p = x + r * nh * D + h * D; float* o = y + r * nh * D + h * D;
         const float x1 = p[i], x2 = p[i + half];
@@ -293,12 +296,14 @@ void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta
 }
 
 static inline float att_score(const float* q, const float* k, int D, float sc);
-void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta) {
+void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta, const RopeScaling& sc) {
   const int half = D / 2, p0 = static_cast<int>(pos[0]);
+  std::vector<float> invf(static_cast<size_t>(half));
+  for (int i = 0; i < half; ++i) invf[static_cast<size_t>(i)] = rope_inv_freq(i, D, theta, sc);
   for (int64_t r = 0; r < R; ++r)
     for (int h = 0; h < nh; ++h)
       for (int i = 0; i < half; ++i) {
-        const float ang = static_cast<float>(p0 + r) * std::pow(theta, -2.0f * static_cast<float>(i) / static_cast<float>(D));
+        const float ang = static_cast<float>(p0 + r) * invf[static_cast<size_t>(i)];
         const float c = std::cos(ang), s = std::sin(ang);
         const float* p = x + r * nh * D + h * D; float* o = y + r * nh * D + h * D;
         const float x1 = p[i], x2 = p[i + half];

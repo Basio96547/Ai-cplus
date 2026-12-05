@@ -85,8 +85,8 @@ GradResult build_backward(Graph& g, int loss) {
         if (needs[n.in[0]]) accumulate(n.in[0], g.add_node(Op::RmsNormGradX, {n.in[0], n.in[1], dy}, n.shape, {}, n.fattr));
         if (needs[n.in[1]]) accumulate(n.in[1], g.add_node(Op::RmsNormGradW, {n.in[0], dy}, g.node(n.in[1]).shape, {}, n.fattr));
         break;
-      case Op::Rope:  // the rotation's inverse is the transpose: same op with the angle negated
-        accumulate(n.in[0], g.add_node(Op::Rope, {dy}, n.shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3] ? 0 : 1}, n.fattr));
+      case Op::Rope:  // the rotation's inverse is the transpose: same op (same theta and frequency scaling, attr[4..7]) with the angle negated
+        accumulate(n.in[0], g.add_node(Op::Rope, {dy}, n.shape, {n.attr[0], n.attr[1], n.attr[2], n.attr[3] ? 0 : 1, n.attr[4], n.attr[5], n.attr[6], n.attr[7]}, n.fattr));
         break;
       case Op::Attention: {
         const int q = n.in[0], k = n.in[1], v = n.in[2];

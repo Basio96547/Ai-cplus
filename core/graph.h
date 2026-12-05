@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "core/rope.h"
+
 namespace aic {
 
 enum class Op : uint8_t {
@@ -24,10 +26,10 @@ enum class Op : uint8_t {
   Scale,        // x * fattr
   Silu,         // x * sigmoid(x)
   RmsNorm,      // x[R,H], w[H]; fattr = eps
-  Rope,         // x[R, nh*D]; attrs: T, nh, D, inverse; fattr = theta (rotate-half layout)
+  Rope,         // x[R, nh*D]; attrs: T, nh, D, inverse, [4..7] = RopeScaling (core/rope.h); fattr = theta (rotate-half layout)
   Attention,    // causal GQA self-attention: q[R,H*D], k[R,KV*D], v[R,KV*D]; attrs: T, H, KV, D
   // inference-only ops for KV-cache decoding (no backward): the caches are Inputs that persist across runs
-  RopePos,      // x[R, nh*D], pos[1]; row r sits at position pos[0] + r; attrs: nh, D; fattr = theta
+  RopePos,      // x[R, nh*D], pos[1]; row r sits at position pos[0] + r; attrs: nh, D, [4..7] = RopeScaling; fattr = theta
   KVWrite,      // (kcache[Tmax,KV*D], vcache, k[1,KV*D], v, pos[1]) -> [1] dummy; writes row pos[0] of both caches
   AttnDecode,   // (q[1,H*D], kcache, vcache, pos[1], dep) -> [1,H*D]; attends to cache rows 0..pos[0]; attrs: Tmax, H, KV, D
   Embedding,    // table[V,H], ids[R] (float class ids) -> [R,H]; table must be frozen
@@ -89,7 +91,7 @@ class Graph {
   int scale(int x, float s);
   int silu(int x);
   int rmsnorm(int x, int w, float eps);
-  int rope(int x, int T, int nh, int D, float theta, bool inverse = false);
+  int rope(int x, int T, int nh, int D, float theta, bool inverse = false, const RopeScaling& scaling = {});
   int attention(int q, int k, int v, int T, int H, int KV, int D);
   int embedding(int table, int ids);
   // Encoder (BERT / XLM-R) ops, forward only. These throw std::runtime_error on bad shapes.
@@ -97,7 +99,7 @@ class Graph {
   int gelu(int x);
   // q, k, v: [B*T, H*D]; lens: [B] float counts of valid tokens per sequence (clamped to 0..T when run).
   int attn_bidir(int q, int k, int v, int lens, int T, int H, int D);
-  int rope_pos(int x, int pos, int nh, int D, float theta);
+  int rope_pos(int x, int pos, int nh, int D, float theta, const RopeScaling& scaling = {});
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
   // --- raw append, used by autodiff for backward-only ops

@@ -10,7 +10,8 @@
 
 namespace aic::cl {
 
-extern const char* const kKernelSource;  // kernels_src.cpp
+extern const char* const kKernelSource;        // kernels_src.cpp
+extern const char* const kKernelSourceVision;  // kernels_vision_src.cpp
 
 namespace {
 void check(cl_int e, const char* what) {
@@ -100,9 +101,11 @@ Device::Device() {
   }
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
-  const char* src = kKernelSource;
-  size_t len = std::strlen(src);
-  prog_ = a.CreateProgram(ctx_, 1, &src, &len, &err);
+  // One program from several source strings (clCreateProgramWithSource concatenates them): the core kernels plus
+  // one string per op family, each family file owns its kernels.
+  const char* srcs[] = {kKernelSource, kKernelSourceVision};
+  size_t lens[] = {std::strlen(srcs[0]), std::strlen(srcs[1])};
+  prog_ = a.CreateProgram(ctx_, 2, srcs, lens, &err);
   check(err, "clCreateProgramWithSource");
   if (a.Build(prog_, 1, &dev_, "", nullptr, nullptr) != 0) {
     std::string log(16384, '\0');

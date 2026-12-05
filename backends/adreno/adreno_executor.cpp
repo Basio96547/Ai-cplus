@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "backends/adreno/vision_launch.h"
+
 namespace aic {
 
 using cl::cl_mem;
@@ -99,6 +101,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     }
     if (n.op == Op::SoftmaxCE) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
     if (n.op == Op::RmsNormGradW) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
+    sr = std::max(sr, vision_scratch_floats(g, n));  // vision ops keep per-channel / per-group statistics between their kernels
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
   }
   // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
@@ -347,6 +350,15 @@ void AdrenoExecutor::run() {
         dev_.launch("conv2d_gb", {(int)s[0], (int)s[1], (int)(s[2] * s[3]), in(0), out}, {up(static_cast<size_t>(s[1]), 64)}, {64}); break;
       }
       case Op::MaxPool2: { const auto& s = shp(0); ew("maxpool2", {(int)(s[0] * s[1]), (int)s[2], (int)s[3], in(0), out}); break; }
+      // ---- vision ----
+      case Op::MaxPool2d: case Op::AvgPool2d: case Op::AdaptiveAvgPool2d: case Op::BatchNormInfer: case Op::BatchNormTrain:
+      case Op::BatchNormStats: case Op::GroupNorm: case Op::UpsampleNearest2d: case Op::UpsampleBilinear2d:
+      case Op::PixelShuffle: case Op::PixelUnshuffle: case Op::Pad2d: case Op::MaxPool2dGrad: case Op::AvgPool2dGrad:
+      case Op::AdaptiveAvgPool2dGrad: case Op::ChannelSum: case Op::BatchNormInferGradX: case Op::BatchNormInferGradGamma:
+      case Op::BatchNormTrainGradX: case Op::BatchNormTrainGradGamma: case Op::GroupNormGradX: case Op::GroupNormGradGamma:
+      case Op::UpsampleNearest2dGrad: case Op::UpsampleBilinear2dGrad: case Op::Pad2dGrad:
+        launch_vision(dev_, g, n, id, buf_, scratch_r_);
+        break;
       case Op::MaxPool2Grad: {
         const auto& s = shp(0);
         dev_.launch("maxpool2_grad", {(int)(s[0] * s[1]), (int)s[2], (int)s[3], in(0), in(1), out}, {up(static_cast<size_t>(numel_of(s)), 64)}, {64}); break;

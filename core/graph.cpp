@@ -12,6 +12,21 @@ const char* op_name(Op op) {
     case Op::MatMul: return "MatMul";          case Op::AddBias: return "AddBias";
     case Op::Relu: return "Relu";              case Op::Tanh: return "Tanh";
     case Op::Conv2d: return "Conv2d";          case Op::MaxPool2: return "MaxPool2";
+    // ---- vision ----
+    case Op::MaxPool2d: return "MaxPool2d";    case Op::AvgPool2d: return "AvgPool2d";
+    case Op::AdaptiveAvgPool2d: return "AdaptiveAvgPool2d";
+    case Op::BatchNormInfer: return "BatchNormInfer";  case Op::BatchNormTrain: return "BatchNormTrain";
+    case Op::BatchNormStats: return "BatchNormStats";  case Op::GroupNorm: return "GroupNorm";
+    case Op::UpsampleNearest2d: return "UpsampleNearest2d";  case Op::UpsampleBilinear2d: return "UpsampleBilinear2d";
+    case Op::PixelShuffle: return "PixelShuffle";      case Op::PixelUnshuffle: return "PixelUnshuffle";
+    case Op::Pad2d: return "Pad2d";                    case Op::MaxPool2dGrad: return "MaxPool2dGrad";
+    case Op::AvgPool2dGrad: return "AvgPool2dGrad";    case Op::AdaptiveAvgPool2dGrad: return "AdaptiveAvgPool2dGrad";
+    case Op::ChannelSum: return "ChannelSum";
+    case Op::BatchNormInferGradX: return "BatchNormInferGradX";  case Op::BatchNormInferGradGamma: return "BatchNormInferGradGamma";
+    case Op::BatchNormTrainGradX: return "BatchNormTrainGradX";  case Op::BatchNormTrainGradGamma: return "BatchNormTrainGradGamma";
+    case Op::GroupNormGradX: return "GroupNormGradX";            case Op::GroupNormGradGamma: return "GroupNormGradGamma";
+    case Op::UpsampleNearest2dGrad: return "UpsampleNearest2dGrad";  case Op::UpsampleBilinear2dGrad: return "UpsampleBilinear2dGrad";
+    case Op::Pad2dGrad: return "Pad2dGrad";
     case Op::Reshape: return "Reshape";
     case Op::Mul: return "Mul";                case Op::Scale: return "Scale";
     case Op::Silu: return "Silu";              case Op::RmsNorm: return "RmsNorm";

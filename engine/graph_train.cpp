@@ -226,12 +226,33 @@ struct Planned {
   GraphMemory mem;
 };
 
+// The planner arena and every Input / Param are single device buffers: refuse, with the sizes, a graph whose buffer the device cannot
+// allocate (the OpenCL executor's own message talks about batch * seq, which means nothing here).
+void check_device_limits(const GraphBackend& be, const Program& p) {
+  const int64_t lim = be.max_alloc_bytes();
+  if (lim <= 0) return;
+  const double limit_mb = static_cast<double>(lim) / kMB;
+  const double arena_mb = static_cast<double>(p.plan.arena_floats) * 4.0 / kMB;
+  if (arena_mb > limit_mb)
+    fail(fmt("graph too large for the device: the activation arena needs %.1f MB in one buffer, but %s allocates at most %.1f MB per buffer. Use a smaller graph, reduce hidden / heads / layers, or run on the CPU (--cpu 1)",
+             arena_mb, be.name().c_str(), limit_mb));
+  for (size_t i = 0; i < p.graph.size(); ++i) {
+    const Node& n = p.graph.node(static_cast<int>(i));
+    if (n.op != Op::Input && n.op != Op::Param) continue;
+    const double mb = static_cast<double>(numel_of(n.shape)) * 4.0 / kMB;
+    if (mb > limit_mb)
+      fail(fmt("graph too large for the device: '%s' needs %.1f MB in one buffer, but %s allocates at most %.1f MB per buffer. Use a smaller graph or run on the CPU (--cpu 1)", n.name.c_str(), mb, be.name().c_str(), limit_mb));
+  }
+}
+
 Planned plan_program(GraphBackend& be, const gnn::GnnConfig& cfg, bool training, double host_bytes) {
   Planned p;
   const bool dropout = training && (cfg.dropout > 0.0f || cfg.attn_dropout > 0.0f);
   p.model = gnn::build_model(cfg, dropout);
   p.prog = compile(p.model.g, p.model.loss, {p.model.out}, be.align_floats(), training);
+  check_device_limits(be, p.prog);
   p.mem = estimate_memory(p.prog, training, host_bytes, be.host_kernels(), p.model.out);
+  p.mem.io_mb += be.device_scratch_bytes(p.prog) / kMB;  // persistent executor buffers: they live as long as the program
   return p;
 }
 
@@ -700,20 +721,28 @@ GraphTrainResult run_link(GraphBackend& be, const GraphTrainSpec& spec, const Em
 }  // namespace
 
 GraphTrainResult train_graph_model(Session* session, const GraphTrainSpec& spec, const EventSink& sink, Control& control) {
+  // validated before the device is touched: a bad option must not cost an OpenCL context
+  validate_spec(spec);
+  gnn::parse_task(spec.task);
+  std::unique_ptr<GraphBackend> be = make_backend(session);
+  return train_graph_model_on(*be, spec, sink, control);
+}
+
+GraphTrainResult train_graph_model_on(GraphBackend& be, const GraphTrainSpec& spec, const EventSink& sink, Control& control) {
   const Emit em{sink};
   em.stage("prepare");
   validate_spec(spec);
   if (!spec.dry_run) prepare_out_dir(spec.out_dir);
   const gnn::Task task = gnn::parse_task(spec.task);
-  std::unique_ptr<GraphBackend> be = make_backend(session);
   const auto t0 = Clock::now();
   GraphTrainResult r;
   switch (task) {
-    case gnn::Task::Node: r = run_node(*be, spec, em, control); break;
-    case gnn::Task::Graph: r = run_graph(*be, spec, em, control); break;
-    case gnn::Task::Link: r = run_link(*be, spec, em, control); break;
+    case gnn::Task::Node: r = run_node(be, spec, em, control); break;
+    case gnn::Task::Graph: r = run_graph(be, spec, em, control); break;
+    case gnn::Task::Link: r = run_link(be, spec, em, control); break;
   }
-  r.task = spec.task; r.model = spec.model; r.backend = be->name();
+  r.task = spec.task; r.model = spec.model; r.backend = be.name();
+  if (r.cancelled) em.log("cancelled: nothing saved");
   r.seconds = ms_since(t0) / 1000.0;
   r.peak_mb = peak_rss();
   if (r.dry_run) {
@@ -770,11 +799,17 @@ std::vector<float> softmax_row(const float* row, int64_t C) {
 }  // namespace
 
 GraphPredictResult predict_graph_model(Session* session, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
+  need(!spec.model_dir.empty() && !spec.data.empty(), "predict needs a model directory and a data file");
+  std::unique_ptr<GraphBackend> be = make_backend(session);
+  return predict_graph_model_on(*be, spec, sink, control);
+}
+
+GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
   (void)control;
   const Emit em{sink};
   need(!spec.model_dir.empty() && !spec.data.empty(), "predict needs a model directory and a data file");
   gnn::GnnConfig cfg = gnn::load_gnn_config(spec.model_dir);
-  std::unique_ptr<GraphBackend> be = make_backend(session);
+  GraphBackend* be = &be_ref;
   GraphPredictResult res;
   res.task = gnn::task_name(cfg.task);
   res.model = gnn::kind_name(cfg.kind);

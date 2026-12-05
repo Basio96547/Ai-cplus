@@ -384,6 +384,39 @@ static void test_batching() {
   check(half.labels.numel() == 4 && half.labels[2] == -1.0f && half.labels[3] == -1.0f, "assemble_batch: a short batch pads the label vector with -1");
   check(throws_with([&] { assemble_batch(s, {0, 1, 2, 3, 4}, cfg, pg); }, "capacity") && throws_with([&] { assemble_batch(s, {0, 99}, cfg, pg); }, "outside the set") && throws_with([&] { assemble_batch(s, {-1}, cfg, pg); }, "outside the set"), "assemble_batch: too many graphs / a bad graph id are errors");
   check(throws_with([&] { plan_batches(s, Kind::Gcn, 0); }, "batch size") && throws_with([&] { plan_batches(GraphSet{}, Kind::Gcn, 4); }, "empty"), "plan_batches: batch size 0 / an empty set are errors");
+
+  // The node-largest graphs and the edge-largest graphs of a set need not be the same: a big graph without edges next to small dense
+  // ones. Every possible batch (one, two or three graphs, every combination) must fit the capacity the plan reports; the self loops
+  // of GCN / GAT are added for ALL node_cap rows, padding rows included, so the plan owes node_cap entries for them.
+  GraphSet odd;
+  odd.features = 1; odd.classes = 2;
+  auto add_graph = [&](int64_t n, const std::vector<std::pair<int, int>>& edges) {
+    SmallGraph g;
+    g.n = n; g.x.assign(static_cast<size_t>(n), 1.0f); g.label = static_cast<int32_t>(odd.graphs.size() % 2); g.split = Split::Train;
+    for (const auto& e : edges) { g.src.push_back(e.first); g.dst.push_back(e.second); }
+    odd.graphs.push_back(std::move(g));
+  };
+  add_graph(10, {});
+  add_graph(2, {{0, 1}, {0, 1}, {0, 1}, {1, 0}, {1, 0}, {1, 0}});
+  add_graph(3, {{0, 1}, {1, 2}});
+  add_graph(1, {});
+  odd.validate();
+  for (Kind kind : {Kind::Gcn, Kind::Sage, Kind::Gat}) {
+    int tried = 0, failed = 0;
+    for (int64_t batch = 1; batch <= 3; ++batch) {
+      const BatchPlan plan = plan_batches(odd, kind, batch);
+      GnnConfig c;
+      c.kind = kind; c.task = Task::Graph;
+      for (int mask = 1; mask < 16; ++mask) {
+        std::vector<int32_t> ids;
+        for (int k = 0; k < 4; ++k) if (mask >> k & 1) ids.push_back(k);
+        if (static_cast<int64_t>(ids.size()) > batch) continue;
+        ++tried;
+        try { (void)assemble_batch(odd, ids, c, plan); } catch (const std::runtime_error&) { ++failed; }
+      }
+    }
+    check(failed == 0 && tried == 4 + 10 + 14, std::string("plan_batches (") + kind_name(kind) + "): every combination of up to 3 graphs of a set whose biggest graph has no edges fits the planned capacity (" + std::to_string(tried) + " batches)");
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

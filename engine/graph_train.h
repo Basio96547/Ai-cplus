@@ -55,6 +55,12 @@ class GraphBackend {
   virtual int64_t align_floats() const = 0;  // planner alignment the device needs
   // true when the kernels run on the host (CPU executor): the index kernels then allocate double-precision accumulators per call
   virtual bool host_kernels() const { return false; }
+  // Largest single buffer the device can allocate (CL_DEVICE_MAX_MEM_ALLOC_SIZE); 0 = no such limit (CPU). The planner arena is one
+  // buffer and so is every Input / Param, so a graph can fail on a phone long before the memory budget does.
+  virtual int64_t max_alloc_bytes() const { return 0; }
+  // Buffers the executor allocates on top of the planner arena and the Input / Param buffers (the OpenCL executor keeps transposed
+  // copies of the largest matmul operands and a cache of transposed activations); 0 for the CPU executor.
+  virtual double device_scratch_bytes(const Program&) const { return 0; }
   virtual std::unique_ptr<GraphExec> make(Program p) = 0;
 };
 std::unique_ptr<GraphBackend> make_cpu_backend();
@@ -141,6 +147,8 @@ struct GraphTrainResult {
 
 // Blocks until done, cancelled or failed (throws std::runtime_error with a readable message). `session` null = CPU executor.
 GraphTrainResult train_graph_model(Session* session, const GraphTrainSpec& spec, const EventSink& sink, Control& control);
+// The same on a backend the caller made (tests plug in a backend with a small max_alloc_bytes()).
+GraphTrainResult train_graph_model_on(GraphBackend& backend, const GraphTrainSpec& spec, const EventSink& sink, Control& control);
 
 // ---- prediction -------------------------------------------------------------------------------------------------------
 struct GraphPredictSpec {
@@ -166,5 +174,6 @@ struct GraphPredictResult {
   double ms = 0;
 };
 GraphPredictResult predict_graph_model(Session* session, const GraphPredictSpec& spec, const EventSink& sink, Control& control);
+GraphPredictResult predict_graph_model_on(GraphBackend& backend, const GraphPredictSpec& spec, const EventSink& sink, Control& control);
 
 }  // namespace aic::engine

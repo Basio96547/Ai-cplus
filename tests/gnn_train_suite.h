@@ -37,6 +37,19 @@
 #include "nn/graph_data.h"
 #include "tests/gradcheck.h"
 
+// Under AddressSanitizer the resident set is inflated by the shadow memory, redzones and the quarantine, so the checks that compare
+// the measured VmHWM with the planned footprint are only meaningful in a normal build (the sanitizer run is about memory errors).
+#if defined(__SANITIZE_ADDRESS__)
+#define AIC_ASAN_BUILD 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AIC_ASAN_BUILD 1
+#endif
+#endif
+#ifndef AIC_ASAN_BUILD
+#define AIC_ASAN_BUILD 0
+#endif
+
 namespace aic::test::gt {
 
 namespace fs = std::filesystem;
@@ -148,6 +161,22 @@ inline nn::GraphData planted(int64_t classes, int64_t per_class, int64_t feature
 inline bool file_exists(const std::string& p) { return fs::exists(p); }
 
 inline const char* const kModels[3] = {"gcn", "sage", "gat"};
+
+// A device that cannot allocate a buffer above `limit` bytes (what CL_DEVICE_MAX_MEM_ALLOC_SIZE does on a phone), computing on the
+// CPU executor: the planner has to refuse the graph before anything is allocated.
+class LimitedBackend final : public engine::GraphBackend {
+ public:
+  explicit LimitedBackend(int64_t limit) : inner_(engine::make_cpu_backend()), limit_(limit) {}
+  std::string name() const override { return "limited-device"; }
+  int64_t align_floats() const override { return inner_->align_floats(); }
+  bool host_kernels() const override { return inner_->host_kernels(); }
+  int64_t max_alloc_bytes() const override { return limit_; }
+  std::unique_ptr<engine::GraphExec> make(Program p) override { return inner_->make(std::move(p)); }
+
+ private:
+  std::unique_ptr<engine::GraphBackend> inner_;
+  int64_t limit_;
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // node classification
@@ -624,6 +653,19 @@ inline void memory_tests(const Suite& s) {
     check(s, refused && ok.epochs_done == 2 && (total <= 2.5 || (m.find("memory budget") != std::string::npos && m.find("--memory-mb") != std::string::npos)),
           std::string("memory budget (") + t.task + "): " + std::to_string(under.memory_mb) + " MB refused (\"" + m.substr(0, 90) + "...\"), " + std::to_string(over.memory_mb) + " MB trains");
   }
+  // the device's single-buffer limit (the OpenCL max allocation) is a second way to run out: refused with the sizes, before allocating
+  {
+    GraphTrainSpec sp = spec_for("node", "gcn", node_path);
+    sp.epochs = 2; sp.hidden = 16;
+    std::string m;
+    LimitedBackend tiny(4096), roomy(int64_t{1} << 30);
+    engine::Control c1, c2;
+    const engine::EventSink quiet = [](const engine::Event&) {};
+    const bool refused = throws_with([&] { engine::train_graph_model_on(tiny, sp, quiet, c1); }, "too large for the device", &m);
+    const GraphTrainResult ok = engine::train_graph_model_on(roomy, sp, quiet, c2);
+    check(s, refused && m.find("limited-device") != std::string::npos && m.find("--cpu 1") != std::string::npos && ok.epochs_done == 2 && ok.backend == "limited-device",
+          "a device whose largest buffer is 4 KB refuses the graph with the buffer sizes (\"" + m.substr(0, 110) + "...\"); a 1 GB limit trains");
+  }
   // the standalone estimator (used for the 1 GB table below) agrees with the plan that a real run makes
   {
     GraphTrainSpec sp = spec_for("node", "gcn", node_path);
@@ -705,8 +747,38 @@ inline void stress_tests(const Suite& s) {
     const GraphTrainResult r = train(s, sp);
     const double secs = now_s() - t0;
     note(s, std::string("stress node ") + kModels[m] + ": " + std::to_string(r.nodes) + " nodes / " + std::to_string(r.edges) + " edges, " + fnum(r.ms_per_epoch, "%.1f") + " ms/epoch, " + fnum(secs, "%.1f") + " s in all, VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, planned " + fnum(r.memory.total_mb(), "%.0f") + " MB, val acc " + fnum(r.val_acc) + " (chance 0.125)");
-    check(s, r.epochs_done == 8 && std::isfinite(r.train_loss) && r.train_loss < std::log(8.0) && r.val_acc > 0.2 && r.peak_mb < 1024 && r.peak_mb <= r.memory.total_mb() * 1.3 + s.slack_mb && secs < 300,
+    check(s, r.epochs_done == 8 && std::isfinite(r.train_loss) && r.train_loss < std::log(8.0) && r.val_acc > 0.2 && (AIC_ASAN_BUILD || r.peak_mb < 1024) && (AIC_ASAN_BUILD || r.peak_mb <= r.memory.total_mb() * 1.3 + s.slack_mb) && secs < 300,
           std::string("stress, node classification, ") + kModels[m] + ", 100k edges: loss " + fnum(r.train_loss) + " < ln 8, val acc " + fnum(r.val_acc) + ", VmHWM " + fnum(r.peak_mb, "%.0f") + " MB <= 1.3 x planned (" + fnum(r.memory.total_mb(), "%.0f") + ") + " + fnum(s.slack_mb, "%.0f"));
+  }
+  // a hub: one node with ~50k neighbours (degree 50000 against a mean of 2): the segment softmax / max / sum of that one segment must
+  // stay exact and quick (a star: the label of a leaf is its own feature sign, the hub's neighbourhood carries no information)
+  {
+    const int64_t leaves = static_cast<int64_t>(50000 * s.stress_scale);
+    nn::GraphData star;
+    star.num_nodes = leaves + 1; star.num_features = 4; star.num_classes = 2;
+    gnn::Rng rng(21);
+    star.x.resize(static_cast<size_t>(star.num_nodes * 4));
+    star.y.resize(static_cast<size_t>(star.num_nodes));
+    star.train.assign(static_cast<size_t>(star.num_nodes), 0); star.val = star.train; star.test = star.train;
+    for (int64_t i = 0; i < star.num_nodes; ++i) {
+      const int label = static_cast<int>(rng.below(2));
+      star.y[static_cast<size_t>(i)] = label;
+      for (int f = 0; f < 4; ++f) star.x[static_cast<size_t>(i * 4 + f)] = (label ? 1.0f : -1.0f) * (f == 0 ? 1.0f : 0.2f) + static_cast<float>(rng.uniform() - 0.5);
+      (i % 5 == 0 ? star.train : i % 5 == 1 ? star.val : star.test)[static_cast<size_t>(i)] = 1;
+    }
+    for (int64_t i = 1; i < star.num_nodes; ++i) { star.src.push_back(0); star.dst.push_back(static_cast<int32_t>(i)); star.src.push_back(static_cast<int32_t>(i)); star.dst.push_back(0); }
+    const std::string star_path = write_graph(s, "stress_star.txt", star);
+    for (int m = 0; m < 3; ++m) {
+      GraphTrainSpec sp = spec_for("node", kModels[m], star_path);
+      sp.epochs = 6; sp.patience = 0; sp.lr = 0.05; sp.heads = 2; sp.hidden = 8; sp.log_every = 3;
+      if (m == 1) sp.sage_aggr = "max";
+      const double t0 = now_s();
+      const GraphTrainResult r = train(s, sp);
+      const double secs = now_s() - t0;
+      note(s, std::string("stress star (hub of degree ") + std::to_string(leaves) + ") " + kModels[m] + (m == 1 ? " (max aggregation)" : "") + ": " + fnum(r.ms_per_epoch, "%.1f") + " ms/epoch, " + fnum(secs, "%.1f") + " s in all, val acc " + fnum(r.val_acc));
+      check(s, r.epochs_done == 6 && std::isfinite(r.train_loss) && r.val_acc > 0.9 && secs < 120,
+            std::string("stress, hub of degree ") + std::to_string(leaves) + ", " + kModels[m] + ": finite loss " + fnum(r.train_loss) + ", val acc " + fnum(r.val_acc) + " (leaf labels are readable from the leaf's own features), " + fnum(secs, "%.1f") + " s");
+    }
   }
   // graph classification: 4000 small graphs, ~120k directed edges in all
   {
@@ -718,7 +790,7 @@ inline void stress_tests(const Suite& s) {
     sp.epochs = 4; sp.patience = 0; sp.batch_graphs = 64; sp.lr = 0.01; sp.log_every = 2;
     const GraphTrainResult r = train(s, sp);
     note(s, "stress graph classification gcn: " + std::to_string(r.graphs) + " graphs, " + std::to_string(r.nodes) + " nodes, " + std::to_string(r.edges) + " edges, " + fnum(r.ms_per_epoch, "%.0f") + " ms/epoch, VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, val acc " + fnum(r.val_acc));
-    check(s, r.epochs_done == 4 && std::isfinite(r.train_loss) && r.val_acc > 0.6 && r.peak_mb < 1024 && r.edges > 80000 * s.stress_scale, "stress, graph classification, gcn: " + std::to_string(r.graphs) + " graphs / " + std::to_string(r.edges) + " edges, val acc " + fnum(r.val_acc) + ", VmHWM " + fnum(r.peak_mb, "%.0f") + " MB");
+    check(s, r.epochs_done == 4 && std::isfinite(r.train_loss) && r.val_acc > 0.6 && (AIC_ASAN_BUILD || r.peak_mb < 1024) && r.edges > 80000 * s.stress_scale, "stress, graph classification, gcn: " + std::to_string(r.graphs) + " graphs / " + std::to_string(r.edges) + " edges, val acc " + fnum(r.val_acc) + ", VmHWM " + fnum(r.peak_mb, "%.0f") + " MB");
   }
   // link prediction: 100k directed edges (50k undirected), with negatives sampled anew every epoch
   {
@@ -729,7 +801,7 @@ inline void stress_tests(const Suite& s) {
     sp.epochs = 6; sp.patience = 0; sp.lr = 0.01; sp.log_every = 3; sp.row_normalize = true;
     const GraphTrainResult r = train(s, sp);
     note(s, "stress link prediction gcn: " + std::to_string(r.nodes) + " nodes, " + std::to_string(r.edges) + " edges, " + fnum(r.ms_per_epoch, "%.0f") + " ms/epoch, VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, test AUC " + fnum(r.test_auc));
-    check(s, r.epochs_done == 6 && std::isfinite(r.train_loss) && r.test_auc > 0.6 && r.peak_mb < 1024, "stress, link prediction, gcn, " + std::to_string(r.edges) + " edges: test AUC " + fnum(r.test_auc) + ", VmHWM " + fnum(r.peak_mb, "%.0f") + " MB");
+    check(s, r.epochs_done == 6 && std::isfinite(r.train_loss) && r.test_auc > 0.6 && (AIC_ASAN_BUILD || r.peak_mb < 1024), "stress, link prediction, gcn, " + std::to_string(r.edges) + " edges: test AUC " + fnum(r.test_auc) + ", VmHWM " + fnum(r.peak_mb, "%.0f") + " MB");
   }
 }
 
@@ -740,6 +812,10 @@ inline void stress_tests(const Suite& s) {
 inline void boundary_test(const Suite& s) {
   if (s.session) {
     note(s, "boundary run (largest graph under 1 GB): CPU suite only");
+    return;
+  }
+  if (AIC_ASAN_BUILD) {
+    note(s, "boundary run (largest graph under 1 GB): skipped in the AddressSanitizer build (its shadow memory distorts VmHWM)");
     return;
   }
   int fd[2];
@@ -826,7 +902,7 @@ inline void real_size_test(const Suite& s) {
     const GraphTrainResult r = train(s, sp);
     const double secs = now_s() - t0;
     note(s, std::string("real-size ") + kModels[m] + ": test accuracy " + fnum(r.test_acc) + " (val " + fnum(r.val_acc) + "), best epoch " + std::to_string(r.best_epoch) + " of " + std::to_string(r.epochs_done) + ", " + fnum(r.ms_per_epoch, "%.1f") + " ms/epoch, " + fnum(secs, "%.1f") + " s, VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, planned " + fnum(r.memory.total_mb(), "%.0f") + " MB, " + std::to_string(r.params) + " parameters");
-    check(s, r.test_acc > 0.6 && r.peak_mb < 1024 && secs < 600, std::string("real-size run (Cora-sized), ") + kModels[m] + ": test accuracy " + fnum(r.test_acc) + " > 0.6 (chance 0.143), VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, " + fnum(r.ms_per_epoch, "%.1f") + " ms/epoch");
+    check(s, r.test_acc > 0.6 && (AIC_ASAN_BUILD || r.peak_mb < 1024) && secs < 600, std::string("real-size run (Cora-sized), ") + kModels[m] + ": test accuracy " + fnum(r.test_acc) + " > 0.6 (chance 0.143), VmHWM " + fnum(r.peak_mb, "%.0f") + " MB, " + fnum(r.ms_per_epoch, "%.1f") + " ms/epoch");
   }
 }
 

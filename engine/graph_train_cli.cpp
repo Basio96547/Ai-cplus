@@ -22,7 +22,7 @@ namespace aic::engine {
 
 namespace {
 
-Control g_control;  // Ctrl-C stops training cleanly after the current epoch (the best weights so far are kept and saved)
+Control g_control;  // Ctrl-C stops training cleanly after the current epoch; like every cancelled run of the engine it saves nothing (exit code 130)
 void on_sigint(int) { g_control.cancel(); std::signal(SIGINT, SIG_DFL); }
 
 [[noreturn]] void fail(const std::string& m) { throw std::runtime_error(m); }

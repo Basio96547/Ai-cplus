@@ -247,6 +247,35 @@ static void test_init_and_persistence() {
     bool trunc_rejected = false;
     try { load_gnn_config(dir); } catch (const std::runtime_error&) { trunc_rejected = true; }
     check(rejected > 0 && trunc_rejected && accepted + rejected == total, "load_gnn_config: " + std::to_string(total) + " byte-mutated and a truncated config -> " + std::to_string(rejected) + " clean errors, no crash");
+    // the weights file: random byte mutations (header length, JSON header, offsets, payload) and truncations; only
+    // std::runtime_error is allowed out, and a file that still loads must give tensors of finite sizes
+    {
+      std::string blob;
+      { std::ifstream f(dir + "/gnn_model.safetensors", std::ios::binary); blob.assign(std::istreambuf_iterator<char>(f), {}); }
+      Rng rng(99);
+      int loaded = 0, refused = 0, other = 0;
+      for (int it = 0; it < 4000; ++it) {
+        std::string mut = blob;
+        const int rounds = 1 + static_cast<int>(rng.below(3));
+        for (int r = 0; r < rounds; ++r) {
+          const size_t where = it % 3 == 0 ? rng.below(std::min<size_t>(mut.size(), 400)) : rng.below(mut.size());  // a third aimed at the header
+          switch (rng.below(4)) {
+            case 0: mut[where] = static_cast<char>(rng.below(256)); break;
+            case 1: mut[where] = static_cast<char>(mut[where] ^ (1 << rng.below(8))); break;
+            case 2: mut.resize(where); break;
+            default: mut[where] = "0123456789"[rng.below(10)]; break;
+          }
+          if (mut.empty()) break;
+        }
+        { std::ofstream f(dir + "/gnn_model.safetensors", std::ios::binary); f.write(mut.data(), static_cast<std::streamsize>(mut.size())); }
+        try {
+          const auto w = load_gnn_weights(dir);
+          for (const auto& kv : w) if (kv.second.numel() > (size_t{1} << 28)) ++other;
+          ++loaded;
+        } catch (const std::runtime_error&) { ++refused; } catch (...) { ++other; }
+      }
+      check(other == 0 && refused > 1000 && loaded > 0, "load_gnn_weights: 4000 mutated / truncated safetensors files -> " + std::to_string(refused) + " clean errors, " + std::to_string(loaded) + " still readable, " + std::to_string(other) + " other failures");
+    }
     fs::remove_all(dir);
   }
 }

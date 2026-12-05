@@ -415,11 +415,15 @@ BatchPlan plan_batches(const GraphSet& s, Kind kind, int64_t batch_graphs) {
   std::vector<int64_t> nodes, edges;
   for (const SmallGraph& g : s.graphs) {
     nodes.push_back(g.n);
-    edges.push_back(kind == Kind::Sage ? static_cast<int64_t>(g.src.size()) : static_cast<int64_t>(g.src.size()) + g.n);
+    edges.push_back(static_cast<int64_t>(g.src.size()));
   }
   std::sort(nodes.rbegin(), nodes.rend());
   std::sort(edges.rbegin(), edges.rend());
   for (int64_t i = 0; i < p.graphs; ++i) { p.node_cap += nodes[static_cast<size_t>(i)]; p.edge_cap += edges[static_cast<size_t>(i)]; }
+  // GCN / GAT add one self loop to EVERY row of the batch (padding rows included, see assemble_batch), so they need node_cap more
+  // entries than the data edges. The node-largest and the edge-largest graphs of a set can differ (a big graph without edges next
+  // to small dense ones), hence the two sums are taken separately.
+  if (kind != Kind::Sage) p.edge_cap += p.node_cap;
   p.edge_cap = std::max<int64_t>(p.edge_cap, 1);
   need(p.node_cap <= kMaxNodes && p.edge_cap <= kMaxNodes, "a batch of " + std::to_string(p.graphs) + " graphs would exceed 2^24 nodes or edges: use a smaller batch");
   return p;

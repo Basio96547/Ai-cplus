@@ -323,6 +323,11 @@ std::string whisper_language_code(const std::string& name) {
   for (const auto& [alias, code] : kLanguageAliases) if (k == alias) return code;
   return "";
 }
+std::vector<std::string> whisper_language_codes() {
+  std::vector<std::string> r;
+  for (const auto& [code, full] : kLanguages) { (void)full; r.push_back(code); }
+  return r;
+}
 std::string whisper_language_list() {
   std::string r;
   for (const auto& [code, full] : kLanguages) r += (r.empty() ? "" : ", ") + std::string(code) + " (" + full + ")";

@@ -170,6 +170,15 @@ std::string WhisperTokenizer::strip_timestamps(const std::string& s) {
   return out;
 }
 
+std::string WhisperTokenizer::byte_level_vocab_json() {
+  std::string v = "{";
+  for (int b = 0; b < 256; ++b) {
+    const std::string& c = bytemap().to_char[b];
+    v += (b ? ", \"" : "\"") + (c == "\"" ? std::string("\\\"") : c == "\\" ? std::string("\\\\") : c) + "\": " + std::to_string(b);
+  }
+  return v + "}";
+}
+
 // ---- pre-tokenizer: the GPT-2 regex ---------------------------------------------------------------------------------------------------
 
 std::vector<std::pair<size_t, size_t>> WhisperTokenizer::pretokenize(const std::string& s) {

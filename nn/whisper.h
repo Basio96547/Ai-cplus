@@ -107,6 +107,7 @@ WhisperTokens parse_whisper_tokens(const std::string& generation_config_json, co
 // both give "ar"; "" for an unknown one. whisper_language_list() is the "ar (arabic), ..." text of an error message.
 std::string whisper_language_code(const std::string& name_or_code);
 std::string whisper_language_list();
+std::vector<std::string> whisper_language_codes();  // all 100 codes in token order ("en", "zh", "de", ... "yue")
 
 // Decoder prompt: <|startoftranscript|> <|lang|> <|task|> <|notimestamps|>; an English-only checkpoint has no language or task
 // token: <|startoftranscript|> <|notimestamps|>. `language` is a code or a name; throws for a language the checkpoint does not

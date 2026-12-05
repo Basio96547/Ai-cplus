@@ -269,8 +269,25 @@ static void test_hostile_text(const WhisperTokenizer& tok) {
   check(emptyok, "empty text, empty ids, ids outside the vocabulary");
 }
 
+// The merge-free byte vocabulary used by the self-contained test model (engine/whisper.cpp make_tiny_whisper_model): id = byte value.
+static void test_byte_vocab() {
+  const WhisperTokenizer tok = WhisperTokenizer::from_files(WhisperTokenizer::byte_level_vocab_json(), "#version: 0.2\n", "{\"<|endoftext|>\": 256}");
+  check(tok.vocab_size() == 257 && tok.is_special(256) && tok.merge_count() == 0, "byte vocabulary: 256 bytes + <|endoftext|>, no merges");
+  std::string every;
+  for (int b = 0; b < 256; ++b) every += static_cast<char>(b);
+  const std::vector<int> ids = tok.encode(std::string("hi \"q\" \\ \xd8\xa7\xd9\x84"));
+  bool same = true;
+  for (size_t i = 0; i < ids.size(); ++i) same = same && ids[i] == static_cast<int>(static_cast<unsigned char>(std::string("hi \"q\" \\ \xd8\xa7\xd9\x84")[i]));
+  check(same && ids.size() == std::string("hi \"q\" \\ \xd8\xa7\xd9\x84").size(), "byte vocabulary: every UTF-8 byte of a text is one token with id = byte");
+  std::vector<int> all(256);
+  for (int b = 0; b < 256; ++b) all[static_cast<size_t>(b)] = b;
+  check(tok.decode_bytes(all, false) == every, "byte vocabulary: ids 0..255 decode to the bytes 0..255");
+  check(tok.decode(ids, true) == "hi \"q\" \\ \xd8\xa7\xd9\x84", "byte vocabulary: decode(encode(text)) == text");
+}
+
 int main() {
   try {
+    test_byte_vocab();
     const std::string dir = find_dir();
     const io::Json cases = io::parse_json(io::read_file(dir + "/cases.json"));
     const WhisperTokenizer from_files = WhisperTokenizer::from_dir(dir + "/files");

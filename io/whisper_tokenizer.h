@@ -54,6 +54,9 @@ class WhisperTokenizer {
   // Pieces of the GPT-2 pre-tokenizer (byte ranges of valid UTF-8 text); exposed for tests.
   static std::vector<std::pair<size_t, size_t>> pretokenize(const std::string& valid_utf8);
   static std::string utf8_lossy(const std::string& bytes);        // invalid sequences -> U+FFFD (maximal subparts)
+  // vocab.json text of a merge-free byte-level vocabulary: the 256 byte symbols with id = byte value. Used to build self-contained
+  // test models (a real Whisper vocabulary has 50257 such tokens; the added tokens follow them).
+  static std::string byte_level_vocab_json();
   static std::string strip_timestamps(const std::string& text);   // removes every "<|d+.d+|>" (d: Unicode decimal digit)
 
  private:

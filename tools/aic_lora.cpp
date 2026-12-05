@@ -16,6 +16,7 @@
 //   aic_lora thermal                                                       (list readable temperature sensors)
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
+//   aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32   (PNG / BMP / PNM photo -> float32 tensor)
 //
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
 #include <chrono>
@@ -35,6 +36,7 @@
 
 #include "backends/adreno/adreno_executor.h"
 #include "engine/engine.h"
+#include "io/image.h"
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
@@ -210,6 +212,31 @@ int cmd_tokenize(const Args& a) {
   return 0;
 }
 
+// Photo -> the float32 tensor a vision model takes (raw little-endian CHW floats, no header); prints the shape.
+// Decoding JPEG is not part of this build: PNG, BMP and PNM files only.
+int cmd_imgprep(const Args& a) {
+  if (!a.has("image") || !a.has("out")) throw std::runtime_error("imgprep needs --image FILE and --out FILE.f32");
+  io::Preset preset;
+  if (!io::parse_preset(a.str("preset", "imagenet"), &preset)) throw std::runtime_error("--preset must be imagenet, clip, half or raw01");
+  const std::string bytes = io::read_file(a.str("image"));
+  const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
+  io::Image img;
+  switch (io::detect_format(p, bytes.size())) {
+    case io::Format::Png: img = io::decode_png(p, bytes.size()); break;
+    case io::Format::Bmp: img = io::decode_bmp(p, bytes.size()); break;
+    case io::Format::Pnm: img = io::decode_pnm(p, bytes.size()); break;
+    case io::Format::Jpeg: throw std::runtime_error("JPEG decoding is not available here; convert the photo to PNG first");
+    default: throw std::runtime_error("unrecognised image format (need PNG, BMP or PNM)");
+  }
+  const Tensor t = io::preprocess(img, preset, static_cast<int>(a.num("size", 224)));
+  std::ofstream f(a.str("out"), std::ios::binary);
+  f.write(reinterpret_cast<const char*>(t.data()), static_cast<std::streamsize>(t.numel() * sizeof(float)));
+  if (!f) throw std::runtime_error("cannot write " + a.str("out"));
+  std::printf("%dx%d px, %d channel(s) -> shape [%lld, %lld, %lld] float32 (CHW), %zu bytes -> %s\n", img.width, img.height, img.channels,
+              static_cast<long long>(t.dim(0)), static_cast<long long>(t.dim(1)), static_cast<long long>(t.dim(2)), t.numel() * sizeof(float), a.str("out").c_str());
+  return 0;
+}
+
 int cmd_power() {
   const PowerState p = read_power_state();
   if (!p.known) { std::printf("battery state is not readable here (the OS hides /sys/class/power_supply from this process)\n"); return 0; }
@@ -241,7 +268,8 @@ void usage() {
                "  aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A] [--lr X] [--batch B] [--seq S] [--accum N] [--clip G]\n"
                "  aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]\n"
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
-               "  aic_lora make-tiny --out DIR\n");
+               "  aic_lora make-tiny --out DIR\n"
+               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
 }
 
 }  // namespace
@@ -253,6 +281,7 @@ int main(int argc, char** argv) {
     if (a.mode == "thermal") return cmd_thermal();
     if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
+    if (a.mode == "imgprep") return cmd_imgprep(a);
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict") { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
     if (a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !a.has("text") && !(a.mode == "train" && (a.has("data") || a.has("sft")))) throw std::runtime_error("--text FILE is required");

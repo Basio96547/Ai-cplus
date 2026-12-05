@@ -1,3 +1,4 @@
+// aic:gpu
 // Engine tests: events, pause / cancel, gating, classification, streaming, and the C API (JSON in / out).
 // Needs an OpenCL device (any runtime, incl. PoCL); exits 2 without one.
 #include <algorithm>

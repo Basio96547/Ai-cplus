@@ -1,3 +1,4 @@
+// aic:cpu-only (no OpenCL: linked into the CPU test suite)
 #include "engine/memory.h"
 
 #include <algorithm>

@@ -1,3 +1,4 @@
+// aic:gpu
 // Phase 3 tests: transformer ops and LoRA, on the CPU executor and (when OpenCL exists) the GPU.
 #include <algorithm>
 #include <cmath>

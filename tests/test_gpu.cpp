@@ -1,3 +1,4 @@
+// aic:gpu
 // Phase 2 tests: the OpenCL (Adreno) backend must agree with the CPU reference executor on loss and
 // every parameter gradient, and must train. Runs on any OpenCL device (PoCL on a PC, Adreno on the phone).
 #include <algorithm>

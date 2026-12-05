@@ -1,3 +1,4 @@
+// aic:cpu-only (no OpenCL: linked into the CPU test suite)
 #include "engine/semantic_memory.h"
 
 #include <algorithm>

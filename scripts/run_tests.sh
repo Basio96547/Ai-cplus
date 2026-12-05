@@ -1,26 +1,22 @@
 #!/bin/sh
-# Builds and runs all tests with a plain C++20 compiler. No CMake needed.
-# Works on Linux, macOS and Termux (Android):  sh scripts/run_tests.sh
+# Builds and runs all CPU tests (every tests/test_*.cpp without the "aic:gpu" marker) with a plain C++20
+# compiler. No CMake needed. Works on Linux, macOS and Termux (Android):  sh scripts/run_tests.sh
+# Optional: name tests to run only those:  sh scripts/run_tests.sh test_io test_ops
 set -e
 cd "$(dirname "$0")/.."
 CXX="${CXX:-$(command -v clang++ || command -v g++ || command -v c++)}"
 [ -n "$CXX" ] || { echo "No C++ compiler found. In Termux run: pkg install clang"; exit 1; }
 OUT="${TMPDIR:-/tmp}/aicplus-build"
 mkdir -p "$OUT"
-LIB="core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
-compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp \
-nn/llama.cpp nn/lora_io.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp runtime/thermal.cpp"
+. scripts/sources.sh
 echo "compiler: $CXX"
-for t in test_ops test_graph test_io test_thermal; do
+aic_compile $CORE_SRC $ENGINE_CPU_SRC
+LIBOBJS="$OBJS"
+TESTS="${*:-$CPU_TESTS}"
+for t in $TESTS; do
   echo "== building $t"
-  $CXX -std=c++20 -O2 -I. $LIB tests/$t.cpp -o "$OUT/$t"
-  echo "== running $t"
-  "$OUT/$t"
-done
-# semantic memory and the safetensors row reader (no GPU, no model)
-for t in test_memory test_semantic_memory test_embed; do
-  echo "== building $t"
-  $CXX -std=c++20 -O2 -I. core/tensor.cpp io/json.cpp io/safetensors.cpp engine/memory.cpp engine/semantic_memory.cpp tests/$t.cpp -o "$OUT/$t"
+  aic_compile tests/$t.cpp
+  $CXX $OBJS $LIBOBJS -o "$OUT/$t" -pthread
   echo "== running $t"
   "$OUT/$t"
 done

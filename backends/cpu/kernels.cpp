@@ -209,6 +209,72 @@ void rmsnorm_gw(const float* x, const float* dy, float* dw, int64_t R, int64_t H
   }
 }
 
+// ---- encoder ops (BERT / XLM-R) -------------------------------------------------------------------
+// Row statistics in double: BERT's eps is 1e-12, so a nearly constant row has var ~ eps and float accumulation (or the
+// E[x^2]-E[x]^2 shortcut) would leave only rounding noise. Mean first, then the centred sum of squares; population variance.
+void layernorm(const float* x, const float* gamma, const float* beta, float* y, int64_t R, int64_t H, float eps) {
+  for (int64_t r = 0; r < R; ++r) {
+    const float* xr = x + r * H;
+    double sum = 0.0;
+    for (int64_t j = 0; j < H; ++j) sum += xr[j];
+    const double mean = sum / static_cast<double>(H);
+    double ss = 0.0;
+    for (int64_t j = 0; j < H; ++j) { const double d = xr[j] - mean; ss += d * d; }
+    const double rs = 1.0 / std::sqrt(ss / static_cast<double>(H) + static_cast<double>(eps));
+    for (int64_t j = 0; j < H; ++j) y[r * H + j] = static_cast<float>((xr[j] - mean) * rs * gamma[j] + beta[j]);
+  }
+}
+
+// 0.5*x*(1+erf(x/sqrt 2)), written as 0.5*x*erfc(-x/sqrt 2): the same number, but the negative tail keeps its relative
+// precision instead of cancelling in 1+erf (in double, 1+erf is already exactly 0 below x = -8.4). erfc underflows for x < ~-38.
+void gelu(const float* x, float* y, int64_t n) {
+  constexpr double kInvSqrt2 = 0.70710678118654752440;
+  for (int64_t i = 0; i < n; ++i) {
+    const double v = x[i], e = std::erfc(-v * kInvSqrt2);
+    y[i] = static_cast<float>(e == 0.0 ? 0.0 : 0.5 * v * e);  // e == 0 also keeps x = -inf at its limit 0 instead of NaN
+  }
+}
+
+// Number of valid keys of a sequence: the float count rounded, clamped to 0..T (NaN counts as 0). The OpenCL kernel
+// uses the same rule so padded batches behave identically on both backends.
+static inline int valid_keys(float len, int T) {
+  if (!(len > 0.0f)) return 0;
+  return len >= static_cast<float>(T) ? T : static_cast<int>(len + 0.5f);
+}
+// Self-attention without a causal mask. Row r = b*T + t; head h uses columns h*D..h*D+D-1 of q/k/v. Keys s >= lens[b]
+// are padding and get no weight; a padded query row still attends to the valid keys (so it stays finite), and a
+// sequence with no valid key yields zeros. Score/softmax/value sums in double.
+void attn_bidir(const float* q, const float* k, const float* v, const float* lens, float* o, const BidirDims& a) {
+  const int64_t stride = static_cast<int64_t>(a.H) * a.D;
+  const double sc = 1.0 / std::sqrt(static_cast<double>(a.D));
+  std::vector<double> p(static_cast<size_t>(a.T)), acc(static_cast<size_t>(a.D));
+  for (int64_t r = 0; r < a.R; ++r) {
+    const int64_t b = r / a.T;
+    const int nv = valid_keys(lens[b], a.T);
+    for (int h = 0; h < a.H; ++h) {
+      const float* qq = q + r * stride + h * a.D;
+      float* out = o + r * stride + h * a.D;
+      if (nv == 0) { for (int d = 0; d < a.D; ++d) out[d] = 0.0f; continue; }
+      double mx = -INFINITY;
+      for (int s = 0; s < nv; ++s) {
+        const float* kk = k + (b * a.T + s) * stride + h * a.D;
+        double dot = 0.0;
+        for (int d = 0; d < a.D; ++d) dot += static_cast<double>(qq[d]) * kk[d];
+        p[static_cast<size_t>(s)] = dot * sc;
+        mx = std::max(mx, p[static_cast<size_t>(s)]);
+      }
+      double z = 0.0;
+      for (int s = 0; s < nv; ++s) { p[static_cast<size_t>(s)] = std::exp(p[static_cast<size_t>(s)] - mx); z += p[static_cast<size_t>(s)]; }
+      std::fill(acc.begin(), acc.end(), 0.0);
+      for (int s = 0; s < nv; ++s) {
+        const float* vv = v + (b * a.T + s) * stride + h * a.D;
+        for (int d = 0; d < a.D; ++d) acc[static_cast<size_t>(d)] += p[static_cast<size_t>(s)] * vv[d];
+      }
+      for (int d = 0; d < a.D; ++d) out[d] = static_cast<float>(acc[static_cast<size_t>(d)] / z);
+    }
+  }
+}
+
 // Rotate-half RoPE (Llama/HF layout): pairs (i, i + D/2), angle = pos * theta^(-2i/D); row position = row % T.
 void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse) {
   const int half = D / 2;

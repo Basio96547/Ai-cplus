@@ -60,6 +60,9 @@ size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cas
 
 AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
   const Graph& g = prog_.graph;
+  for (const Node& n : g.nodes())  // the attention kernel keeps one query head and all scores of a row in local memory
+    if (n.op == Op::AttnBidir && (n.attr[2] > 128 || n.attr[0] > 1024))
+      throw std::runtime_error("gpu attn_bidir: needs head_dim D <= 128 and T <= 1024, got D=" + std::to_string(n.attr[2]) + ", T=" + std::to_string(n.attr[0]));
   if (sizeof(float) * prog_.plan.arena_floats > dev_.max_alloc_bytes())
     throw std::runtime_error("activation arena of " + std::to_string(sizeof(float) * prog_.plan.arena_floats >> 20) + " MiB exceeds the device's max single allocation of " + std::to_string(dev_.max_alloc_bytes() >> 20) + " MiB: reduce batch*seq");
   arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
@@ -387,6 +390,10 @@ void AdrenoExecutor::run() {
         dev_.launch("attn_dec", {H, KV, D, in(0), in(1), in(2), in(3), out}, {static_cast<size_t>(H) * 64}, {64}); break;
       }
       case Op::Embedding: ew("embedding", {(int)n.shape[0], (int)n.shape[1], in(0), in(1), out}); break;
+      case Op::LayerNorm: dev_.launch("layernorm", {(int)n.shape[0], (int)n.shape[1], n.fattr, in(0), in(1), in(2), out}, {static_cast<size_t>(n.shape[0]) * 256}, {256}); break;  // 256 = LNW
+      case Op::Gelu: ew("gelu", {cnt, in(0), out}); break;
+      case Op::AttnBidir:  // one 64-lane group per (row, head); T and D limits were checked in the constructor
+        dev_.launch("attn_bidir", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], in(0), in(1), in(2), in(3), out}, {static_cast<size_t>(n.shape[0]) * n.attr[1] * 64}, {64}); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         const int R = (int)shp(0)[0], T = n.attr[0], H = n.attr[1], KV = n.attr[2], D = n.attr[3];
         if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");

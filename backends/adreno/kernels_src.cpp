@@ -545,6 +545,81 @@ __kernel void attn_gv(const int R, const int T, const int H, const int KV, const
   if (l + WG < D) dv[ob + l + WG] = a1;
 }
 
+// ---- encoder ops (BERT / XLM-R), forward only ------------------------------------------------------
+// LayerNorm: one LNW-lane work-group per row (any H: lanes stride over the row, partial sums meet in local memory).
+// Mean first, then the centred sums. The second pass also sums the residual d = x - mean: its total / H is how far the
+// float mean is from the true one (rounding in the long first sum), and removing it keeps nearly constant rows
+// (BERT's eps is 1e-12) from turning that rounding into an offset amplified by 1/sqrt(eps). Not the E[x^2]-E[x]^2 shortcut:
+// sum(d^2)/H - c^2 only subtracts a term that is tiny next to the variance.
+#define LNW 256
+inline float2 ln_sum2(__local float2* red, float2 v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = LNW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float2 r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+__kernel void layernorm(const int R, const int H, const float eps, __global const float* x, __global const float* gamma,
+                        __global const float* beta, __global float* y) {
+  const int r = get_group_id(0); if (r >= R) return;
+  const int l = get_local_id(0);
+  __local float2 red[LNW];
+  __global const float* xr = x + (size_t)r * H;
+  float s = 0.0f; for (int j = l; j < H; j += LNW) s += xr[j];
+  const float mean = ln_sum2(red, (float2)(s, 0.0f)).x / (float)H;
+  float sd = 0.0f, sq = 0.0f;
+  for (int j = l; j < H; j += LNW) { const float d = xr[j] - mean; sd += d; sq += d * d; }
+  const float2 t = ln_sum2(red, (float2)(sd, sq));
+  const float c = t.x / (float)H;
+  const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps);
+  for (int j = l; j < H; j += LNW) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j];
+}
+// Exact GELU, 0.5*x*(1+erf(x/sqrt 2)) written as 0.5*x*erfc(-x/sqrt 2): same value, but the negative tail keeps its
+// relative precision instead of cancelling in 1+erf. The fp32 argument -x/sqrt 2 carries a 6e-8 relative error that erfc
+// amplifies by 2*z^2 (1e-5 at x = -14); that only matters where gelu(x) < 1e-35. e == 0 (x below ~-14 in fp32) also
+// keeps x = -inf at its limit 0.
+__kernel void gelu(const int n, __global const float* x, __global float* y) {
+  const int i = get_global_id(0); if (i >= n) return;
+  const float v = x[i], e = erfc(-v * 0.70710678118654752f);
+  y[i] = e == 0.0f ? 0.0f : 0.5f * v * e;
+}
+// Bidirectional self-attention with a key padding mask, one WG-lane group per (query row, head). Row r = b*T + t; keys
+// s >= lens[b] are masked. Padded query rows attend to the valid keys too (finite output); lens[b] == 0 gives zeros.
+// Same rounding/clamping of the float count as the CPU kernel. Local memory: D <= MAXD and T <= MAXT scores (< 5 KB).
+__kernel void attn_bidir(const int R, const int T, const int H, const int D, __global const float* q, __global const float* k,
+                         __global const float* v, __global const float* lens, __global float* o) {
+  const int id = get_group_id(0); if (id >= R * H) return;
+  const int l = get_local_id(0);
+  const int r = id / H, h = id % H, b = r / T;
+  const float lf = lens[b];
+  const int nv = lf > 0.0f ? (int)fmin(lf + 0.5f, (float)T) : 0;
+  const size_t ob = (size_t)r * H * D + (size_t)h * D;
+  __local float qs[MAXD]; __local float p[MAXT]; __local float red[WG];
+  const float sc = rsqrt((float)D);
+  for (int d = l; d < D; d += WG) qs[d] = q[ob + d];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float mx = -INFINITY;
+  for (int s = l; s < nv; s += WG) {
+    __global const float* kk = k + (size_t)(b * T + s) * H * D + (size_t)h * D;
+    float a = 0.0f; for (int d = 0; d < D; ++d) a += qs[d] * kk[d];
+    a *= sc; p[s] = a; mx = fmax(mx, a);
+  }
+  mx = wg_max(red, mx);
+  float se = 0.0f;
+  for (int s = l; s < nv; s += WG) { const float e = exp(p[s] - mx); p[s] = e; se += e; }
+  se = wg_sum(red, se);
+  float a0 = 0.0f, a1 = 0.0f;
+  for (int s = 0; s < nv; ++s) {
+    __global const float* vv = v + (size_t)(b * T + s) * H * D + (size_t)h * D;
+    const float ps = p[s];
+    if (l < D) a0 += ps * vv[l];
+    if (l + WG < D) a1 += ps * vv[l + WG];
+  }
+  // nv == 0: no key was visited, so a0 = a1 = 0 and se = 0; the output is zeros, not 0/0. No early return above: every lane
+  // must reach every barrier (a return that depends on lens[] ahead of them is what OpenCL runtimes cannot always compile)
+  if (l < D) o[ob + l] = nv > 0 ? a0 / se : 0.0f;
+  if (l + WG < D) o[ob + l + WG] = nv > 0 ? a1 / se : 0.0f;
+}
+
 // ---- optimizers (same math as train/optimizer.cpp) ----------------------------------------------
 __kernel void sgd_update(const int n, __global float* w, __global const float* g, __global float* v,
                          const float lr, const float mom, const float wd) {

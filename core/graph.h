@@ -31,6 +31,10 @@ enum class Op : uint8_t {
   KVWrite,      // (kcache[Tmax,KV*D], vcache, k[1,KV*D], v, pos[1]) -> [1] dummy; writes row pos[0] of both caches
   AttnDecode,   // (q[1,H*D], kcache, vcache, pos[1], dep) -> [1,H*D]; attends to cache rows 0..pos[0]; attrs: Tmax, H, KV, D
   Embedding,    // table[V,H], ids[R] (float class ids) -> [R,H]; table must be frozen
+  // inference-only encoder ops for BERT / XLM-R (no backward: autodiff throws if it reaches them)
+  LayerNorm,    // x[R,H], gamma[H], beta[H]; (x-mean)/sqrt(var+eps)*gamma+beta over the last dim, population variance; fattr = eps
+  Gelu,         // exact erf form: 0.5*x*(1+erf(x/sqrt(2)))
+  AttnBidir,    // (q,k,v[R,H*D], lens[B]) -> [R,H*D]; bidirectional attention, keys j >= lens[b] masked; attrs: T, H, D
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar
   // backward-only ops
@@ -88,6 +92,11 @@ class Graph {
   int rope(int x, int T, int nh, int D, float theta, bool inverse = false);
   int attention(int q, int k, int v, int T, int H, int KV, int D);
   int embedding(int table, int ids);
+  // Encoder (BERT / XLM-R) ops, forward only. These throw std::runtime_error on bad shapes.
+  int layer_norm(int x, int gamma, int beta, float eps);
+  int gelu(int x);
+  // q, k, v: [B*T, H*D]; lens: [B] float counts of valid tokens per sequence (clamped to 0..T when run).
+  int attn_bidir(int q, int k, int v, int lens, int T, int H, int D);
   int rope_pos(int x, int pos, int nh, int D, float theta);
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);

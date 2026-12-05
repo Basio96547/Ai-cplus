@@ -29,12 +29,29 @@ const char* op_name(Op op) {
     case Op::MseGrad: return "MseGrad";
     case Op::RopePos: return "RopePos";        case Op::KVWrite: return "KVWrite";
     case Op::AttnDecode: return "AttnDecode";
+    case Op::LayerNorm: return "LayerNorm";    case Op::Gelu: return "Gelu";
+    case Op::AttnBidir: return "AttnBidir";
   }
   return "?";
 }
 
 static void require(bool ok, const char* msg) {
   if (!ok) throw std::invalid_argument(msg);
+}
+
+static std::string shape_str(const std::vector<int64_t>& s) {
+  std::string r = "[";
+  for (size_t i = 0; i < s.size(); ++i) r += (i ? "," : "") + std::to_string(s[i]);
+  return r + "]";
+}
+// The encoder-op builders report with the offending shapes in the message (std::runtime_error).
+static void require_rt(bool ok, const std::string& msg) {
+  if (!ok) throw std::runtime_error(msg);
+}
+// Looks an argument up, naming the op and the argument if the id is not a node of this graph.
+static const Node& arg_node(const Graph& g, int id, const char* op, const char* arg) {
+  require_rt(id >= 0 && static_cast<size_t>(id) < g.size(), std::string(op) + ": " + arg + " is not a node of this graph (id " + std::to_string(id) + ")");
+  return g.node(id);
 }
 
 int Graph::add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0, int a1) {
@@ -137,6 +154,31 @@ int Graph::attention(int q, int k, int v, int T, int H, int KV, int D) {
   const std::vector<int64_t> skv{sq[0], static_cast<int64_t>(KV) * D};
   require(node(k).shape == skv && node(v).shape == skv, "attention: k/v shape mismatch");
   return add_node(Op::Attention, {q, k, v}, sq, {T, H, KV, D});
+}
+int Graph::layer_norm(int x, int gamma, int beta, float eps) {
+  const auto& sx = arg_node(*this, x, "layer_norm", "x").shape;
+  const auto& sg = arg_node(*this, gamma, "layer_norm", "gamma").shape;
+  const auto& sb = arg_node(*this, beta, "layer_norm", "beta").shape;
+  require_rt(sx.size() == 2 && sx[1] > 0, "layer_norm: x must be [R,H] with H > 0, got " + shape_str(sx));
+  const std::vector<int64_t> sh{sx[1]};
+  require_rt(sg == sh, "layer_norm: gamma must be " + shape_str(sh) + " (x is " + shape_str(sx) + "), got " + shape_str(sg));
+  require_rt(sb == sh, "layer_norm: beta must be " + shape_str(sh) + " (x is " + shape_str(sx) + "), got " + shape_str(sb));
+  require_rt(eps >= 0.0f && eps <= 1e30f, "layer_norm: eps must be finite and >= 0");  // also rejects NaN
+  return add_node(Op::LayerNorm, {x, gamma, beta}, sx, {}, eps);
+}
+int Graph::gelu(int x) { return add_node(Op::Gelu, {x}, arg_node(*this, x, "gelu", "x").shape); }
+int Graph::attn_bidir(int q, int k, int v, int lens, int T, int H, int D) {
+  require_rt(T > 0 && H > 0 && D > 0, "attn_bidir: T, H and D must be positive");
+  const auto& sq = arg_node(*this, q, "attn_bidir", "q").shape;
+  const auto& sk = arg_node(*this, k, "attn_bidir", "k").shape;
+  const auto& sv = arg_node(*this, v, "attn_bidir", "v").shape;
+  const auto& sl = arg_node(*this, lens, "attn_bidir", "lens").shape;
+  require_rt(sq.size() == 2 && sq[1] == static_cast<int64_t>(H) * D, "attn_bidir: q must be [B*T, H*D] = [?," + std::to_string(static_cast<int64_t>(H) * D) + "], got " + shape_str(sq));
+  require_rt(sq[0] > 0 && sq[0] % T == 0, "attn_bidir: q has " + std::to_string(sq[0]) + " rows, not a positive multiple of T=" + std::to_string(T));
+  require_rt(sk == sq && sv == sq, "attn_bidir: k and v must have q's shape " + shape_str(sq) + ", got " + shape_str(sk) + " and " + shape_str(sv));
+  const std::vector<int64_t> want{sq[0] / T};
+  require_rt(sl == want, "attn_bidir: lens must be " + shape_str(want) + " (one count per sequence), got " + shape_str(sl));
+  return add_node(Op::AttnBidir, {q, k, v, lens}, sq, {T, H, D});
 }
 int Graph::rope_pos(int x, int pos, int nh, int D, float theta) {
   const auto& sx = node(x).shape;

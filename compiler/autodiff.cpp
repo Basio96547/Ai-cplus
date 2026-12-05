@@ -1,6 +1,7 @@
 #include "compiler/autodiff.h"
 
 #include <stdexcept>
+#include <string>
 
 namespace aic {
 
@@ -103,6 +104,9 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::Embedding:
         if (needs[n.in[0]]) throw std::invalid_argument("autodiff: embedding backward is not implemented; freeze the table");
         break;
+      case Op::LayerNorm: case Op::Gelu: case Op::AttnBidir:  // encoder ops are forward-only: a silent wrong gradient is worse than a stop
+        throw std::runtime_error(std::string("autodiff: ") + op_name(n.op) + " has no backward rule (inference-only op); "
+                                 "keep everything upstream of it frozen or run the graph with compile(..., with_backward=false)");
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");
     }

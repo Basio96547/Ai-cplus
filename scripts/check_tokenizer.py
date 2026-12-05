@@ -2,6 +2,7 @@
 """Compares aic_lora's byte-level BPE tokenizer with Hugging Face `tokenizers` on tricky text.
 
 Usage: python3 scripts/check_tokenizer.py [MODEL_DIR | --qwen]
+(No Python `tokenizers`, e.g. on Termux? `sh scripts/check_tokenizer.sh MODEL_DIR` does the same check with Node.)
   --qwen: synthetic reference with the Qwen2 pre-tokenizer regex (no NFC normaliser) and added special tokens.
   With a model directory (config + tokenizer.json + vocab.json + merges.txt, e.g. SmolLM2) the real tokenizer is checked.
   Without one, a byte-level BPE with the same pre-tokenizer (individual digits + GPT-2 regex) is trained on a small
@@ -9,7 +10,11 @@ Usage: python3 scripts/check_tokenizer.py [MODEL_DIR | --qwen]
 """
 import json, os, random, subprocess, sys, tempfile, unicodedata
 
-from tokenizers import Tokenizer, Regex, models, pre_tokenizers, decoders, trainers
+try:
+    from tokenizers import Tokenizer, Regex, models, pre_tokenizers, decoders, trainers
+except ImportError:
+    sys.exit("The Python package `tokenizers` is missing (it needs a Rust toolchain on Termux).\n"
+             "Use the Node version instead:  pkg install nodejs && sh scripts/check_tokenizer.sh MODEL_DIR")
 
 def _find_aic():
     # scripts/aic.sh builds into $TMPDIR/aicplus-build (Termux: run `sh scripts/aic.sh power` once to build it)

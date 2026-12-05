@@ -160,7 +160,9 @@ struct AudioTrainResult {
   bool cancelled = false;
   int epochs_done = 0, steps_done = 0;
   double train_loss = kNaN, val_loss = kNaN, val_accuracy = kNaN, val_map = kNaN, val_eer = kNaN, trials_eer = kNaN;
-  double seconds = 0, ms_per_step = kNaN, peak_mb = kNaN;
+  double seconds = 0, peak_mb = kNaN;
+  double ms_per_step = kNaN;          // mean wall time of a training step: batch preparation (decoding, features, augmentation) + compute
+  double compute_ms_per_step = kNaN;  // the forward / backward / optimiser part of it (device time when the backend is a GPU)
   int64_t parameters = 0;
   size_t train_examples = 0, val_examples = 0;
   std::string out_dir, backend;

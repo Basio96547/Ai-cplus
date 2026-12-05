@@ -144,7 +144,7 @@ void print_result(const AudioTrainResult& r, bool multilabel) {
   if (multilabel) std::printf("val_map=%.4f ", r.val_map); else std::printf("val_accuracy=%.4f ", r.val_accuracy);
   if (std::isfinite(r.val_eer)) std::printf("val_pair_eer=%.4f ", r.val_eer);
   if (std::isfinite(r.trials_eer)) std::printf("trials_eer=%.4f ", r.trials_eer);
-  std::printf("ms_per_step=%.1f peak_mb=%.0f seconds=%.1f\n", r.ms_per_step, r.peak_mb, r.seconds);
+  std::printf("ms_per_step=%.1f compute_ms_per_step=%.1f peak_mb=%.0f seconds=%.1f\n", r.ms_per_step, r.compute_ms_per_step, r.peak_mb, r.seconds);
 }
 
 int cmd_make_synthetic(const Opts& o) {

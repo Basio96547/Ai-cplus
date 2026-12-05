@@ -473,7 +473,7 @@ AudioTrainResult train_audio_classifier(const AudioBackend& be, const AudioTrain
   const size_t K = static_cast<size_t>(ms.classes);
   y = loss_kind == nn::AudioLoss::SoftmaxCE ? Tensor({B}) : Tensor({B, static_cast<int64_t>(K)});
   int step = 0;
-  double run_loss = 0, run_gn = 0, run_step_ms = 0, run_total_ms = 0;
+  double run_loss = 0, run_gn = 0, run_step_ms = 0, run_total_ms = 0, all_step_ms = 0, all_compute_ms = 0;
   int run_n = 0;
   const SpecAugment aug = sp.aug;
   bool cancelled = false;
@@ -566,7 +566,9 @@ AudioTrainResult train_audio_classifier(const AudioBackend& be, const AudioTrain
         nn::update_bn_stats(net, w, st.data(), sp.bn_momentum);
       }
       run_loss += loss; if (std::isfinite(gn)) run_gn += gn;
-      run_step_ms += compute_ms; run_total_ms += 1000 * secs_since(t_step); ++run_n;
+      const double total_ms = 1000 * secs_since(t_step);
+      run_step_ms += compute_ms; run_total_ms += total_ms; ++run_n;
+      all_step_ms += total_ms; all_compute_ms += compute_ms;
       if ((step + 1) % log_every == 0 || step + 1 == total) {
         Event e;
         e.kind = Event::Kind::Progress;
@@ -599,7 +601,8 @@ AudioTrainResult train_audio_classifier(const AudioBackend& be, const AudioTrain
   R.peak_mb = peak_mb();
   if (cancelled) { em.log("cancelled: nothing saved"); return R; }
   if (evaluated_last) { R.val_loss = last_eval.loss; R.val_accuracy = last_eval.accuracy; R.val_map = last_eval.map; R.val_eer = last_eval.eer; }
-  R.ms_per_step = step > 0 ? 1000 * R.seconds / step : kNaN;
+  R.ms_per_step = step > 0 ? all_step_ms / step : kNaN;  // training steps only: held-out evaluation, saving and start-up are not in it
+  R.compute_ms_per_step = step > 0 ? all_compute_ms / step : kNaN;
 
   // ---- save
   em.stage("save");
@@ -679,6 +682,59 @@ struct AudioModel::Impl {
     pipe->store(pipe->features(wave), row.data());
     return row;
   }
+
+  // The windows embed() averages: a recording longer than the clip length gives up to max_windows evenly spaced windows (one
+  // window = the centre); a shorter one gives its (padded) single clip. Only these samples are kept, so a long file costs
+  // max_windows clips of memory whatever its length.
+  std::vector<std::vector<float>> windows_of(const std::vector<float>& w, int max_windows) const {
+    const size_t n = pipe->fs().samples;
+    const int windows = w.size() > n ? static_cast<int>(std::min<size_t>(static_cast<size_t>(std::max(1, max_windows)), (w.size() + n - 1) / n)) : 1;
+    std::vector<std::vector<float>> out;
+    for (int k = 0; k < windows; ++k) {
+      if (w.size() > n) {
+        const size_t start = windows == 1 ? (w.size() - n) / 2 : static_cast<size_t>(static_cast<double>(w.size() - n) * k / (windows - 1));
+        out.emplace_back(w.begin() + static_cast<std::ptrdiff_t>(start), w.begin() + static_cast<std::ptrdiff_t>(start + n));
+      } else {
+        out.push_back(pipe->fit(w, nullptr));
+      }
+    }
+    return out;
+  }
+
+  // Embeddings of files given as their windows: each window is normalised (when asked), the file's windows averaged, and the mean
+  // normalised again. A file without windows (it could not be read) gives an empty vector.
+  std::vector<std::vector<float>> embed_windows(const std::vector<std::vector<std::vector<float>>>& segs, bool normalize) {
+    struct Win { size_t file; const std::vector<float>* seg; };
+    std::vector<Win> all;
+    for (size_t f = 0; f < segs.size(); ++f) for (const auto& s : segs[f]) all.push_back({f, &s});
+    std::vector<std::vector<double>> acc(segs.size());
+    std::vector<int> count(segs.size(), 0);
+    for (size_t b0 = 0; b0 < all.size(); b0 += static_cast<size_t>(B)) {
+      const size_t nb = std::min<size_t>(static_cast<size_t>(B), all.size() - b0);
+      std::vector<std::vector<float>> rows(nb);
+      parallel_for(nb, pipe->threads(), [&](size_t i) { rows[i] = features_row(*all[b0 + i].seg); });
+      Tensor lg, em;
+      run_rows(rows, lg, em);
+      const size_t dim = em.numel() / static_cast<size_t>(B);
+      for (size_t b = 0; b < nb; ++b) {
+        std::vector<double> v(em.data() + b * dim, em.data() + (b + 1) * dim);
+        if (normalize) { double s = 0; for (double e : v) s += e * e; s = std::sqrt(s); if (s > 0) for (double& e : v) e /= s; }
+        auto& a = acc[all[b0 + b].file];
+        if (a.empty()) a.assign(dim, 0.0);
+        for (size_t i = 0; i < dim; ++i) a[i] += v[i];
+        ++count[all[b0 + b].file];
+      }
+    }
+    std::vector<std::vector<float>> out(segs.size());
+    for (size_t f = 0; f < segs.size(); ++f) {
+      std::vector<double>& a = acc[f];
+      if (a.empty()) continue;
+      for (double& e : a) e /= count[f];
+      if (normalize) { double s = 0; for (double e : a) s += e * e; s = std::sqrt(s); if (s > 0) for (double& e : a) e /= s; }
+      out[f].assign(a.begin(), a.end());
+    }
+    return out;
+  }
 };
 
 AudioModel::AudioModel(const std::string& dir, const AudioBackend& be, int batch) : p_(std::make_unique<Impl>()) {
@@ -718,78 +774,37 @@ std::vector<AudioPrediction> AudioModel::predict(const std::vector<std::string>&
 
 std::vector<std::vector<float>> AudioModel::embed_waveforms(const std::vector<std::vector<float>>& waves, bool normalize, int max_windows) {
   Impl& m = *p_;
-  const size_t n = m.pipe->fs().samples;
-  struct Win { size_t file; std::vector<float> row; };
-  std::vector<Win> pending;
-  std::vector<std::vector<double>> acc(waves.size());
-  std::vector<int> count(waves.size(), 0);
-  size_t dim = 0;
-  auto flush = [&]() {
-    if (pending.empty()) return;
-    std::vector<std::vector<float>> rows;
-    for (const Win& w : pending) rows.push_back(w.row);
-    Tensor lg, em;
-    m.run_rows(rows, lg, em);
-    dim = em.numel() / static_cast<size_t>(m.B);
-    for (size_t b = 0; b < pending.size(); ++b) {
-      std::vector<double> v(em.data() + b * dim, em.data() + (b + 1) * dim);
-      if (normalize) { double s = 0; for (double e : v) s += e * e; s = std::sqrt(s); if (s > 0) for (double& e : v) e /= s; }
-      auto& a = acc[pending[b].file];
-      if (a.empty()) a.assign(dim, 0.0);
-      for (size_t i = 0; i < dim; ++i) a[i] += v[i];
-      ++count[pending[b].file];
-    }
-    pending.clear();
-  };
-  for (size_t f = 0; f < waves.size(); ++f) {
-    const std::vector<float>& w = waves[f];
-    const int windows = w.size() > n ? static_cast<int>(std::min<size_t>(static_cast<size_t>(std::max(1, max_windows)), (w.size() + n - 1) / n)) : 1;
-    for (int k = 0; k < windows; ++k) {
-      std::vector<float> seg;
-      if (w.size() > n) {
-        const size_t start = windows == 1 ? (w.size() - n) / 2 : static_cast<size_t>(static_cast<double>(w.size() - n) * k / (windows - 1));
-        seg.assign(w.begin() + static_cast<std::ptrdiff_t>(start), w.begin() + static_cast<std::ptrdiff_t>(start + n));
-      } else seg = m.pipe->fit(w, nullptr);
-      pending.push_back({f, m.features_row(seg)});
-      if (static_cast<int>(pending.size()) == m.B) flush();
-    }
-  }
-  flush();
-  std::vector<std::vector<float>> out(waves.size());
-  for (size_t f = 0; f < waves.size(); ++f) {
-    std::vector<double>& a = acc[f];
-    if (a.empty()) continue;
-    for (double& e : a) e /= count[f];
-    if (normalize) { double s = 0; for (double e : a) s += e * e; s = std::sqrt(s); if (s > 0) for (double& e : a) e /= s; }
-    out[f].assign(a.begin(), a.end());
-  }
-  return out;
+  std::vector<std::vector<std::vector<float>>> segs(waves.size());
+  for (size_t f = 0; f < waves.size(); ++f) segs[f] = m.windows_of(waves[f], max_windows);
+  return m.embed_windows(segs, normalize);
 }
 
 std::vector<std::vector<float>> AudioModel::embed(const std::vector<std::string>& wavs, bool normalize, int max_windows, std::vector<std::string>* errors) {
   Impl& m = *p_;
   const int sr = m.pipe->fs().sample_rate;
   constexpr size_t kMaxSeconds = 600;  // longer recordings are cut after ten minutes
-  std::vector<std::vector<float>> waves(wavs.size());
-  std::vector<std::string> err(wavs.size());
-  parallel_for(wavs.size(), m.pipe->threads(), [&](size_t i) {
-    try {
-      Decoded d = decode_file(wavs[i]);
-      if (d.mono.size() > kMaxSeconds * static_cast<size_t>(std::max(1, d.sr))) d.mono.resize(kMaxSeconds * static_cast<size_t>(d.sr));
-      waves[i] = d.sr == sr ? std::move(d.mono) : io::resample(d.mono, d.sr, sr);
-    } catch (const std::exception& e) { err[i] = e.what(); }
-  });
-  for (size_t i = 0; i < wavs.size(); ++i) {
-    if (err[i].empty()) continue;
-    if (!errors) fail(err[i]);
-    errors->push_back(err[i]);
-  }
-  std::vector<std::vector<float>> ok_waves;
-  std::vector<size_t> where;
-  for (size_t i = 0; i < wavs.size(); ++i) if (err[i].empty()) { ok_waves.push_back(std::move(waves[i])); where.push_back(i); }
-  const auto emb = embed_waveforms(ok_waves, normalize, max_windows);
+  constexpr size_t kChunk = 64;        // files decoded at a time: a trial list of 100k files must not sit in memory as waveforms
   std::vector<std::vector<float>> out(wavs.size());
-  for (size_t k = 0; k < where.size(); ++k) out[where[k]] = emb[k];
+  for (size_t c0 = 0; c0 < wavs.size(); c0 += kChunk) {
+    const size_t nc = std::min(kChunk, wavs.size() - c0);
+    std::vector<std::vector<std::vector<float>>> segs(nc);
+    std::vector<std::string> err(nc);
+    parallel_for(nc, m.pipe->threads(), [&](size_t i) {
+      try {
+        Decoded d = decode_file(wavs[c0 + i]);
+        if (d.mono.size() > kMaxSeconds * static_cast<size_t>(std::max(1, d.sr))) d.mono.resize(kMaxSeconds * static_cast<size_t>(d.sr));
+        const std::vector<float> wave = d.sr == sr ? std::move(d.mono) : io::resample(d.mono, d.sr, sr);
+        segs[i] = m.windows_of(wave, max_windows);
+      } catch (const std::exception& e) { err[i] = e.what(); }
+    });
+    for (size_t i = 0; i < nc; ++i) {
+      if (err[i].empty()) continue;
+      if (!errors) fail(err[i]);
+      errors->push_back(err[i]);
+    }
+    std::vector<std::vector<float>> emb = m.embed_windows(segs, normalize);
+    for (size_t i = 0; i < nc; ++i) out[c0 + i] = std::move(emb[i]);
+  }
   return out;
 }
 

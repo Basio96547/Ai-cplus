@@ -749,6 +749,55 @@ static void test_train_errors() {
   check(r.r.steps_done == 6 && std::isfinite(r.r.train_loss), "freeze-bn: batch 1 trains with the stored running statistics");
 }
 
+// ---- 6b. size limits of a model description ---------------------------------------------------------------------------------------
+
+static void test_limits() {
+  // a hostile / mistyped description must end in a message before any weight is allocated (the checks only look at node shapes)
+  auto big = [](const char* arch, auto&& f) { AudioModelSpec s; s.arch = arch; s.classes = 10; f(s); return error_of([&] { build_audio_net(s, 4, false, nn::AudioLoss::None); }); };
+  check(contains(big("cnn6", [](AudioModelSpec& s) { s.width = 4096; }), "too large"), "model size: CNN6 with width 4096 (53 GB of weights) is refused with a message");
+  check(contains(big("ecapa", [](AudioModelSpec& s) { s.width = 4096; }), "too large"), "model size: ECAPA with C = 4096 is refused with a message");
+  check(contains(big("matchboxnet", [](AudioModelSpec& s) { s.width = 4096; s.blocks = 16; s.repeat = 8; }), "too large"), "model size: MatchboxNet 16x8x4096 is refused with a message");
+  check(contains(big("ecapa", [](AudioModelSpec& s) { s.classes = 100000; s.width = 16; s.embedding = 4096; }), "too large"), "model size: a 100000-class head on a 4096-dimensional embedding is refused with a message");
+  check(contains(error_of([&] { AudioModelSpec s; s.arch = "matchboxnet"; s.seconds = 120; s.classes = 5; build_audio_net(s, 1024, false, nn::AudioLoss::None); }), "too large"),
+        "model size: a 120 s clip at batch 1024 (40 G activation values) is refused with a message");
+  // beyond that the graph builder's own 32-bit index check answers first; either way it is a runtime_error with a message
+  check(contains(error_of([&] { AudioModelSpec s; s.arch = "matchboxnet"; s.seconds = 120; s.classes = 5; build_audio_net(s, 4096, false, nn::AudioLoss::None); }), "2^31"),
+        "model size: a 120 s clip at batch 4096 is stopped by the 32-bit index check with a message");
+  check(error_of([&] { AudioModelSpec s; s.arch = "ecapa"; s.width = 1024; s.classes = 1000; build_audio_net(s, 8, true, nn::AudioLoss::SoftmaxCE); }).empty(), "model size: the published ECAPA-TDNN C = 1024 (20.8M parameters) is accepted");
+  // an impossible geometry is a runtime_error too (the nn builders throw invalid_argument; error_of reports any other type as a bug)
+  check(contains(error_of([&] { AudioModelSpec s; s.arch = "cnn6"; s.classes = 3; s.seconds = 0.07; build_audio_net(s, 2, false, nn::AudioLoss::None); }), "larger than the padded input"),
+        "model size: a clip too short for four 2x2 poolings gives a runtime_error naming the pooling and its input shape");
+  // the same through a model folder: audio_model.json claims a huge network
+  const fs::path d = tmp("hostile_model");
+  fs::create_directories(d);
+  write_text((d / "audio_model.json").string(), "{\"format\":\"aic-audio-1\",\"arch\":\"cnn6\",\"width\":4096,\"classes\":3}\n");
+  write_text((d / "model.safetensors").string(), "not a checkpoint");
+  check(contains(error_of([&] { AudioModel m(d.string(), cpu_audio_backend(), 2); }), "too large"), "model size: a model folder whose JSON claims CNN6 with width 4096 is refused before its weights are read");
+
+  // embed() decodes in chunks of 64 files: the results do not depend on where a chunk ends, and the order is kept
+  const SynthResult s = synth("limits_spk", "speakers", 3, 4, 1, 1.0, 16000);
+  AudioModelSpec es;
+  es.arch = "ecapa"; es.width = 16; es.embedding = 8; es.seconds = 1.0;
+  AudioModel m(es, "", cpu_audio_backend(), 8);
+  const std::string dir = s.train_tsv.substr(0, s.train_tsv.rfind('/'));
+  std::vector<std::string> files;
+  for (int i = 0; i < 150; ++i) files.push_back(dir + "/wav/train/" + fmt("%06d.wav", i % 12));
+  const auto all = m.embed(files, true, 2);
+  bool same = all.size() == 150;
+  for (size_t i = 0; same && i < files.size(); ++i) {
+    const auto one = m.embed({files[i]}, true, 2);
+    same = one[0].size() == all[i].size();
+    for (size_t k = 0; same && k < one[0].size(); ++k) same = std::fabs(one[0][k] - all[i][k]) < 1e-5f;
+  }
+  check(same, "embed: 150 files (three chunks of up to 64) give the same embeddings as one file at a time, in order");
+  // a file that fails in the middle of a later chunk is reported in lenient mode and the others still come back
+  std::vector<std::string> bad = files;
+  bad[100] = (g_tmp / "absent.wav").string();
+  std::vector<std::string> errs;
+  const auto le = m.embed(bad, true, 2, &errs);
+  check(le.size() == 150 && le[100].empty() && !le[99].empty() && !le[101].empty() && errs.size() == 1 && contains(errs[0], "absent.wav"), "embed (lenient): a missing file in the second chunk gives an empty slot and one message");
+}
+
 // ---- 7. command line -----------------------------------------------------------------------------------------------------------
 
 static void test_cli() {
@@ -802,6 +851,7 @@ int main() {
     test_train_speakers();
     test_odd_inputs();
     test_train_errors();
+    test_limits();
     test_cli();
   } catch (const std::exception& e) {
     std::printf("FAIL exception: %s\n", e.what());

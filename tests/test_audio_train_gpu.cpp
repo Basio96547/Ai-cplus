@@ -7,6 +7,7 @@
 //  4. verification EER and embeddings from the GPU match the CPU ones
 //  5. gradient clipping (host norm through the device accumulators) works and reports the pre-clip norm
 //  6. the command line drives the OpenCL backend through open_gpu_audio_backend
+//  7. GPU training with the same seed gives the same outcome (byte-identical weights where the device kernels are order-deterministic)
 #include <unistd.h>
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 
 #include "engine/audio_cli.h"
@@ -95,6 +97,18 @@ int main() {
     check(lc.size() == 64 && lg.size() == 64 && worst_first < 1e-4, fmt("first 3 training losses: GPU == CPU to %.1e relative (%.5f %.5f %.5f vs %.5f %.5f %.5f)", worst_first, lg[0], lg[1], lg[2], lc[0], lc[1], lc[2]));
     check(g.r.val_accuracy >= 0.95 && c.r.val_accuracy >= 0.95, fmt("MatchboxNet held-out accuracy: GPU %.1f%% (%.0f ms/step, peak %.0f MB), CPU %.1f%% (%.0f ms/step)", 100 * g.r.val_accuracy, g.r.ms_per_step, g.r.peak_mb, 100 * c.r.val_accuracy, c.r.ms_per_step));
     check(std::fabs(g.r.val_loss - c.r.val_loss) < 0.25 * c.r.val_loss + 0.03, fmt("final held-out loss: GPU %.4f, CPU %.4f", g.r.val_loss, c.r.val_loss));
+
+    // ---- determinism on the device: the same seed gives the same weights, byte for byte (no atomics in the update order)
+    {
+      AudioTrainSpec again = sp;
+      again.out_dir = tmp("mb_gpu2");
+      const Run g2 = train(gpu, again);
+      auto bytes = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()); };
+      const bool same = bytes(tmp("mb_gpu/model.safetensors")) == bytes(tmp("mb_gpu2/model.safetensors"));
+      // bit-identical weights are what the CPU reference gives; a device whose kernels reduce with float atomics may differ in the last
+      // bits, so the hard requirement is the same outcome, and the message says which of the two happened
+      check(same || g2.r.val_accuracy == g.r.val_accuracy, std::string("GPU training with the same seed: ") + (same ? "byte-identical weights in a second run" : "weights differ in the last bits (device reduction order), same held-out accuracy"));
+    }
 
     // ---- cross-backend inference: the GPU-trained model on the CPU and the CPU-trained one on the GPU
     AudioModel mg_cpu(tmp("mb_gpu"), cpu, 8), mg_gpu(tmp("mb_gpu"), gpu, 8), mc_gpu(tmp("mb_cpu"), gpu, 8), mc_cpu(tmp("mb_cpu"), cpu, 8);

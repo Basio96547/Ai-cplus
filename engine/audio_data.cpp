@@ -154,7 +154,9 @@ nn::AudioLoss audio_loss_kind(const AudioModelSpec& m, bool mixup) {
   return mixup ? nn::AudioLoss::SoftCE : nn::AudioLoss::SoftmaxCE;
 }
 
-nn::AudioNet build_audio_net(const AudioModelSpec& m, int batch, bool train, nn::AudioLoss loss) {
+namespace {
+
+nn::AudioNet build_audio_net_unchecked(const AudioModelSpec& m, int batch, bool train, nn::AudioLoss loss) {
   const AudioFeatureSpec fs = audio_feature_spec(m);
   if (m.arch == "matchboxnet") {
     if (m.classes < 1) fail("matchboxnet needs classes >= 1");
@@ -174,6 +176,31 @@ nn::AudioNet build_audio_net(const AudioModelSpec& m, int batch, bool train, nn:
                                          : nn::MelCnnConfig::mobilenet_v1(m.classes, fs.frames, fs.rows, batch, m.mobile_width);
   c.loss = loss;
   return nn::build_melcnn(c, train);
+}
+
+}  // namespace
+
+nn::AudioNet build_audio_net(const AudioModelSpec& m, int batch, bool train, nn::AudioLoss loss) {
+  nn::AudioNet n;
+  try {
+    n = build_audio_net_unchecked(m, batch, train, loss);
+  } catch (const std::invalid_argument& e) {  // the nn builders reject impossible shapes with invalid_argument; callers get one exception type
+    fail(e.what());
+  }
+  // A model description comes from a file (audio_model.json) or from typed options: a width of 40960 or a 120 s clip at batch 4096
+  // must end in a message, not in tens of gigabytes of weights and activations. The limits are far above the published networks
+  // (ECAPA-TDNN C=1024: 20.8M parameters; CNN6 on 10 s at batch 4: 0.4G forward values).
+  constexpr double kMaxParams = 1.5e8, kMaxValues = 2.5e9;
+  double params = 0, values = 0;
+  for (const Node& nd : n.g.nodes()) {
+    const double count = static_cast<double>(numel_of(nd.shape));
+    (nd.op == Op::Param ? params : values) += count;
+  }
+  if (params > kMaxParams || values > kMaxValues)
+    fail("the model is too large: " + std::to_string(static_cast<long long>(params / 1e6)) + "M parameters and " + std::to_string(static_cast<long long>(values / 1e6)) +
+         "M activation values (limits " + std::to_string(static_cast<long long>(kMaxParams / 1e6)) + "M and " + std::to_string(static_cast<long long>(kMaxValues / 1e6)) +
+         "M): lower the width, the clip length or the batch size");
+  return n;
 }
 
 std::vector<std::string> audio_head_prefixes(const AudioModelSpec& m) {

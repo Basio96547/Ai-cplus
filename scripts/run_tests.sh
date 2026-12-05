@@ -17,4 +17,11 @@ for t in test_ops test_graph test_io test_thermal; do
   echo "== running $t"
   "$OUT/$t"
 done
+# semantic memory and the safetensors row reader (no GPU, no model)
+for t in test_memory test_semantic_memory test_embed; do
+  echo "== building $t"
+  $CXX -std=c++20 -O2 -I. core/tensor.cpp io/json.cpp io/safetensors.cpp engine/memory.cpp engine/semantic_memory.cpp tests/$t.cpp -o "$OUT/$t"
+  echo "== running $t"
+  "$OUT/$t"
+done
 echo; echo "ALL TESTS PASSED"

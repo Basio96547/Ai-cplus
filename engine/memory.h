@@ -30,6 +30,9 @@ class MemoryIndex {
   void set_tag(std::string tag) { tag_ = std::move(tag); }
   size_t size() const { return ids_.size(); }
   bool contains(const std::string& id) const { return find(id) != kNone; }
+  // Items in insertion order (for re-embedding or export); i < size().
+  const std::string& id_at(size_t i) const { return ids_.at(i); }
+  const std::string& text_at(size_t i) const { return texts_.at(i); }
 
   // Adds an item, or replaces the text and vector of the item with the same id (its position is kept).
   // Throws std::invalid_argument for a wrong dimension, a non-finite value or an all-zero vector.

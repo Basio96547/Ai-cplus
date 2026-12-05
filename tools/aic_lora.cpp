@@ -25,6 +25,7 @@
 //   aic_lora memory-search --model DIR --memory FILE --query TEXT [--k 5] [--min-score S] [--query-prefix P]
 //   aic_lora embed-eval   --model DIR --data FILE.tsv [--prefix P] [--max-len N] [--knn K]   (lines: label<TAB>text: leave-one-out nearest-neighbour
 //                         accuracy of the embeddings, texts/s and peak memory)
+//   aic_lora train-sr | train-denoise | train-seg | apply-sr | apply-denoise | apply-seg   (FSRCNN / ESPCN / DnCNN / U-Net: see engine/imgnet_cli.h)
 //   e5 folders (name contains "e5") get "query: " / "passage: " automatically; --prefix / --query-prefix / --passage-prefix override.
 //
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
@@ -47,6 +48,7 @@
 #include "backends/adreno/adreno_executor.h"
 #include "engine/embed.h"
 #include "engine/engine.h"
+#include "engine/imgnet_cli.h"
 #include "engine/semantic_memory.h"
 #include "io/audio.h"
 #include "io/image.h"
@@ -487,6 +489,7 @@ void usage() {
                "  aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]\n"
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
+               "  aic_lora train-sr|train-denoise|train-seg|apply-sr|apply-denoise|apply-seg ...   (image networks, see engine/imgnet_cli.h)\n"
                "  aic_lora make-tiny --out DIR\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
 }
@@ -494,6 +497,7 @@ void usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 2 && is_imgnet_command(argv[1])) return imgnet_cli(argc, argv);
   try {
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);

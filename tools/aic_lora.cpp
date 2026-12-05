@@ -17,6 +17,7 @@
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
 //   aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32   (PNG / BMP / PNM photo -> float32 tensor)
+//   aic_lora imgcls-train / imgcls-predict   MobileNetV3 image classifier: fine-tune on your photos, classify (options in engine/imgcls_cli.h)
 //
 // Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
 //   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
@@ -47,6 +48,7 @@
 #include "backends/adreno/adreno_executor.h"
 #include "engine/embed.h"
 #include "engine/engine.h"
+#include "engine/imgcls_cli.h"
 #include "engine/semantic_memory.h"
 #include "io/audio.h"
 #include "io/image.h"
@@ -488,13 +490,15 @@ void usage() {
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n"
-               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
+               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
+               "  aic_lora imgcls-train --model DIR --data TSV|FOLDER [--out DIR] [--mode head|full]  |  imgcls-predict --model DIR --image FILE ...  (see engine/imgcls_cli.h)\n");
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
+    if (argc >= 2 && std::string(argv[1]).rfind("imgcls-", 0) == 0) return engine::imgcls_cli(argc, argv);  // imgcls-train / imgcls-predict (engine/imgcls_cli.h)
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

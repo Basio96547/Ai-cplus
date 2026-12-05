@@ -23,10 +23,10 @@
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
 | تصنيف نص (مشاعر/نية/سبام) | Qwen3-0.6B + رأس تصنيف | A | ✅ `train --data` + `predict` |
-| | MiniLM (L6/L12)، e5-small | B | 🟡 الشيفرة جاهزة (`aic_lora embed-eval`)؛ لم يُجرَّب بأوزان حقيقية بعد |
+| | MiniLM (L6/L12)، e5-small | B | ✅ e5-small بأوزانه الحقيقية على الهاتف (`embed-eval`، Adreno): أقرب جار 92.6% عربي مواضيع (299 مثالاً، 4 أصناف) و90.8% عربي مشاعر (271، 3 أصناف) و97.0% إنجليزي مواضيع؛ 112–133 نصاً/ث، ذروة الذاكرة ≈405 MB. MiniLM لم يُجرَّب بعد |
 | استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🔧 |
 | إجابة أسئلة | Qwen3 توليدي؛ MiniLM/MARBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
-| بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | 🟡 `aic_embedder_*` و`aic_memory_*` في الواجهة C + أوامر `embed` / `memory-add` / `memory-search`؛ ينقص اختبار بأوزان e5 الحقيقية على الهاتف |
+| بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | 🟡 `aic_embedder_*` و`aic_memory_*` في الواجهة C + أوامر `embed` / `memory-add` / `memory-search`؛ التضمين نفسه تحقّق بأوزان e5 الحقيقية على الهاتف (انظر أعلاه)؛ ينقص تشغيل `memory-add` / `memory-search` عليها |
 | نماذج لغوية ومحادثة | Qwen3-0.6B (نموذج اللغة الوحيد في الخطة) | A | 🟡 البنية مطابقة لـ transformers بأوزان عشوائية (q_norm/k_norm وhead_dim صريح، على CPU وGPU، مع LoRA)؛ لم يُجرَّب بأوزان Qwen3 الحقيقية |
 | تلخيص / ترجمة / إعادة صياغة | Qwen3 (SFT)؛ Flan-T5-small، Marian | A ✅ / D 🔧 | 🟡 |
 | تصحيح إملائي ونحوي | Qwen3 (SFT)، Flan-T5-small | A / D | 🟡 |
@@ -131,7 +131,7 @@ Qwen3-0.6B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة سياسة)
 | النموذج | الحجم | معمارية | هل يعمل المحرك؟ | ما ينقص |
 |---|---|---|---|---|
 | Qwen3-0.6B | ~0.75B، 28 طبقة، hidden 1024، 16/8، head_dim 128 صريح | Qwen3 (q_norm/k_norm) | 🟡 الشيفرة جاهزة ومُتحقَّق منها | RMSNorm على q وk، `head_dim` صريح؛ مطابقة لـ transformers بأوزان عشوائية (أقصى فرق في اللوجتس 1.6e-5 على CPU). ينقص: تجربة بالأوزان الحقيقية على الهاتف |
-| multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
+| multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | ✅ | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
 | MARBERT | base: 12 طبقة، hidden 768، ~163M؛ vocab 100k | كتلة B | 🟡 المُرمِّز (WordPiece) مطابق للمكتبة الأصلية؛ `nn/bert` يقرأ نموذجه، ولم يُجرَّب بأوزان حقيقية | عربية للفصحى واللهجات معاً |
 | Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🔧 | مرمِّز–مفكك وانتباه متقاطع |
 

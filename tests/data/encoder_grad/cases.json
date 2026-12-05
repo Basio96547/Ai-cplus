@@ -1,0 +1,1082 @@
+{
+ "schema": "aic-encoder-grad/1",
+ "dtype": "f32",
+ "cases": [
+  {
+   "kind": "layernorm",
+   "name": "ln_plain_eps1e-12",
+   "R": 6,
+   "H": 32,
+   "eps": 1e-12,
+   "t": {
+    "x": {
+     "offset": 0,
+     "shape": [
+      6,
+      32
+     ]
+    },
+    "gamma": {
+     "offset": 192,
+     "shape": [
+      32
+     ]
+    },
+    "beta": {
+     "offset": 224,
+     "shape": [
+      32
+     ]
+    },
+    "dy": {
+     "offset": 256,
+     "shape": [
+      6,
+      32
+     ]
+    },
+    "y": {
+     "offset": 448,
+     "shape": [
+      6,
+      32
+     ]
+    },
+    "dx": {
+     "offset": 640,
+     "shape": [
+      6,
+      32
+     ]
+    },
+    "dgamma": {
+     "offset": 832,
+     "shape": [
+      32
+     ]
+    },
+    "dbeta": {
+     "offset": 864,
+     "shape": [
+      32
+     ]
+    }
+   }
+  },
+  {
+   "kind": "layernorm",
+   "name": "ln_plain_eps1e-5",
+   "R": 5,
+   "H": 48,
+   "eps": 1e-05,
+   "t": {
+    "x": {
+     "offset": 896,
+     "shape": [
+      5,
+      48
+     ]
+    },
+    "gamma": {
+     "offset": 1136,
+     "shape": [
+      48
+     ]
+    },
+    "beta": {
+     "offset": 1184,
+     "shape": [
+      48
+     ]
+    },
+    "dy": {
+     "offset": 1232,
+     "shape": [
+      5,
+      48
+     ]
+    },
+    "y": {
+     "offset": 1472,
+     "shape": [
+      5,
+      48
+     ]
+    },
+    "dx": {
+     "offset": 1712,
+     "shape": [
+      5,
+      48
+     ]
+    },
+    "dgamma": {
+     "offset": 1952,
+     "shape": [
+      48
+     ]
+    },
+    "dbeta": {
+     "offset": 2000,
+     "shape": [
+      48
+     ]
+    }
+   }
+  },
+  {
+   "kind": "layernorm",
+   "name": "ln_mixed_eps1e-12",
+   "R": 12,
+   "H": 64,
+   "eps": 1e-12,
+   "t": {
+    "x": {
+     "offset": 2048,
+     "shape": [
+      12,
+      64
+     ]
+    },
+    "gamma": {
+     "offset": 2816,
+     "shape": [
+      64
+     ]
+    },
+    "beta": {
+     "offset": 2880,
+     "shape": [
+      64
+     ]
+    },
+    "dy": {
+     "offset": 2944,
+     "shape": [
+      12,
+      64
+     ]
+    },
+    "y": {
+     "offset": 3712,
+     "shape": [
+      12,
+      64
+     ]
+    },
+    "dx": {
+     "offset": 4480,
+     "shape": [
+      12,
+      64
+     ]
+    },
+    "dgamma": {
+     "offset": 5248,
+     "shape": [
+      64
+     ]
+    },
+    "dbeta": {
+     "offset": 5312,
+     "shape": [
+      64
+     ]
+    }
+   }
+  },
+  {
+   "kind": "layernorm",
+   "name": "ln_scaled_384",
+   "R": 9,
+   "H": 384,
+   "eps": 1e-12,
+   "t": {
+    "x": {
+     "offset": 5376,
+     "shape": [
+      9,
+      384
+     ]
+    },
+    "gamma": {
+     "offset": 8832,
+     "shape": [
+      384
+     ]
+    },
+    "beta": {
+     "offset": 9216,
+     "shape": [
+      384
+     ]
+    },
+    "dy": {
+     "offset": 9600,
+     "shape": [
+      9,
+      384
+     ]
+    },
+    "y": {
+     "offset": 13056,
+     "shape": [
+      9,
+      384
+     ]
+    },
+    "dx": {
+     "offset": 16512,
+     "shape": [
+      9,
+      384
+     ]
+    },
+    "dgamma": {
+     "offset": 19968,
+     "shape": [
+      384
+     ]
+    },
+    "dbeta": {
+     "offset": 20352,
+     "shape": [
+      384
+     ]
+    }
+   }
+  },
+  {
+   "kind": "layernorm",
+   "name": "ln_h1",
+   "R": 4,
+   "H": 1,
+   "eps": 1e-12,
+   "t": {
+    "x": {
+     "offset": 20736,
+     "shape": [
+      4,
+      1
+     ]
+    },
+    "gamma": {
+     "offset": 20740,
+     "shape": [
+      1
+     ]
+    },
+    "beta": {
+     "offset": 20741,
+     "shape": [
+      1
+     ]
+    },
+    "dy": {
+     "offset": 20742,
+     "shape": [
+      4,
+      1
+     ]
+    },
+    "y": {
+     "offset": 20746,
+     "shape": [
+      4,
+      1
+     ]
+    },
+    "dx": {
+     "offset": 20750,
+     "shape": [
+      4,
+      1
+     ]
+    },
+    "dgamma": {
+     "offset": 20754,
+     "shape": [
+      1
+     ]
+    },
+    "dbeta": {
+     "offset": 20755,
+     "shape": [
+      1
+     ]
+    }
+   }
+  },
+  {
+   "kind": "layernorm",
+   "name": "ln_h3_eps1e-2",
+   "R": 7,
+   "H": 3,
+   "eps": 0.01,
+   "t": {
+    "x": {
+     "offset": 20756,
+     "shape": [
+      7,
+      3
+     ]
+    },
+    "gamma": {
+     "offset": 20777,
+     "shape": [
+      3
+     ]
+    },
+    "beta": {
+     "offset": 20780,
+     "shape": [
+      3
+     ]
+    },
+    "dy": {
+     "offset": 20783,
+     "shape": [
+      7,
+      3
+     ]
+    },
+    "y": {
+     "offset": 20804,
+     "shape": [
+      7,
+      3
+     ]
+    },
+    "dx": {
+     "offset": 20825,
+     "shape": [
+      7,
+      3
+     ]
+    },
+    "dgamma": {
+     "offset": 20846,
+     "shape": [
+      3
+     ]
+    },
+    "dbeta": {
+     "offset": 20849,
+     "shape": [
+      3
+     ]
+    }
+   }
+  },
+  {
+   "kind": "gelu",
+   "name": "gelu_range",
+   "n": 191,
+   "t": {
+    "x": {
+     "offset": 20852,
+     "shape": [
+      191
+     ]
+    },
+    "dy": {
+     "offset": 21043,
+     "shape": [
+      191
+     ]
+    },
+    "y": {
+     "offset": 21234,
+     "shape": [
+      191
+     ]
+    },
+    "dx": {
+     "offset": 21425,
+     "shape": [
+      191
+     ]
+    }
+   }
+  },
+  {
+   "kind": "gelu",
+   "name": "gelu_random_scaled",
+   "n": 300,
+   "t": {
+    "x": {
+     "offset": 21616,
+     "shape": [
+      300
+     ]
+    },
+    "dy": {
+     "offset": 21916,
+     "shape": [
+      300
+     ]
+    },
+    "y": {
+     "offset": 22216,
+     "shape": [
+      300
+     ]
+    },
+    "dx": {
+     "offset": 22516,
+     "shape": [
+      300
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_full",
+   "B": 2,
+   "T": 8,
+   "H": 2,
+   "D": 8,
+   "t": {
+    "lens": {
+     "offset": 22816,
+     "shape": [
+      2
+     ]
+    },
+    "q": {
+     "offset": 22818,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "k": {
+     "offset": 23074,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "v": {
+     "offset": 23330,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "dO": {
+     "offset": 23586,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "o": {
+     "offset": 23842,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "dq": {
+     "offset": 24098,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "dk": {
+     "offset": 24354,
+     "shape": [
+      16,
+      16
+     ]
+    },
+    "dv": {
+     "offset": 24610,
+     "shape": [
+      16,
+      16
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_padded",
+   "B": 3,
+   "T": 9,
+   "H": 3,
+   "D": 8,
+   "t": {
+    "lens": {
+     "offset": 24866,
+     "shape": [
+      3
+     ]
+    },
+    "q": {
+     "offset": 24869,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "k": {
+     "offset": 25517,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "v": {
+     "offset": 26165,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dO": {
+     "offset": 26813,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "o": {
+     "offset": 27461,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dq": {
+     "offset": 28109,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dk": {
+     "offset": 28757,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dv": {
+     "offset": 29405,
+     "shape": [
+      27,
+      24
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_padded_zero_pad_grad",
+   "B": 3,
+   "T": 9,
+   "H": 3,
+   "D": 8,
+   "t": {
+    "lens": {
+     "offset": 30053,
+     "shape": [
+      3
+     ]
+    },
+    "q": {
+     "offset": 30056,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "k": {
+     "offset": 30704,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "v": {
+     "offset": 31352,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dO": {
+     "offset": 32000,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "o": {
+     "offset": 32648,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dq": {
+     "offset": 33296,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dk": {
+     "offset": 33944,
+     "shape": [
+      27,
+      24
+     ]
+    },
+    "dv": {
+     "offset": 34592,
+     "shape": [
+      27,
+      24
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_t1",
+   "B": 3,
+   "T": 1,
+   "H": 4,
+   "D": 16,
+   "t": {
+    "lens": {
+     "offset": 35240,
+     "shape": [
+      3
+     ]
+    },
+    "q": {
+     "offset": 35243,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "k": {
+     "offset": 35435,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "v": {
+     "offset": 35627,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "dO": {
+     "offset": 35819,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "o": {
+     "offset": 36011,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "dq": {
+     "offset": 36203,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "dk": {
+     "offset": 36395,
+     "shape": [
+      3,
+      64
+     ]
+    },
+    "dv": {
+     "offset": 36587,
+     "shape": [
+      3,
+      64
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_len0_mixed",
+   "B": 3,
+   "T": 7,
+   "H": 2,
+   "D": 16,
+   "t": {
+    "lens": {
+     "offset": 36779,
+     "shape": [
+      3
+     ]
+    },
+    "q": {
+     "offset": 36782,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "k": {
+     "offset": 37454,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "v": {
+     "offset": 38126,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "dO": {
+     "offset": 38798,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "o": {
+     "offset": 39470,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "dq": {
+     "offset": 40142,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "dk": {
+     "offset": 40814,
+     "shape": [
+      21,
+      32
+     ]
+    },
+    "dv": {
+     "offset": 41486,
+     "shape": [
+      21,
+      32
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_d32_t70",
+   "B": 2,
+   "T": 70,
+   "H": 2,
+   "D": 32,
+   "t": {
+    "lens": {
+     "offset": 42158,
+     "shape": [
+      2
+     ]
+    },
+    "q": {
+     "offset": 42160,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "k": {
+     "offset": 51120,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "v": {
+     "offset": 60080,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "dO": {
+     "offset": 69040,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "o": {
+     "offset": 78000,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "dq": {
+     "offset": 86960,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "dk": {
+     "offset": 95920,
+     "shape": [
+      140,
+      64
+     ]
+    },
+    "dv": {
+     "offset": 104880,
+     "shape": [
+      140,
+      64
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_d128_h1",
+   "B": 2,
+   "T": 20,
+   "H": 1,
+   "D": 128,
+   "t": {
+    "lens": {
+     "offset": 113840,
+     "shape": [
+      2
+     ]
+    },
+    "q": {
+     "offset": 113842,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "k": {
+     "offset": 118962,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "v": {
+     "offset": 124082,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "dO": {
+     "offset": 129202,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "o": {
+     "offset": 134322,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "dq": {
+     "offset": 139442,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "dk": {
+     "offset": 144562,
+     "shape": [
+      40,
+      128
+     ]
+    },
+    "dv": {
+     "offset": 149682,
+     "shape": [
+      40,
+      128
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_large_logits",
+   "B": 2,
+   "T": 10,
+   "H": 2,
+   "D": 8,
+   "t": {
+    "lens": {
+     "offset": 154802,
+     "shape": [
+      2
+     ]
+    },
+    "q": {
+     "offset": 154804,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "k": {
+     "offset": 155124,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "v": {
+     "offset": 155444,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dO": {
+     "offset": 155764,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "o": {
+     "offset": 156084,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dq": {
+     "offset": 156404,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dk": {
+     "offset": 156724,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dv": {
+     "offset": 157044,
+     "shape": [
+      20,
+      16
+     ]
+    }
+   }
+  },
+  {
+   "kind": "attn",
+   "name": "attn_huge_logits",
+   "B": 2,
+   "T": 10,
+   "H": 2,
+   "D": 8,
+   "t": {
+    "lens": {
+     "offset": 157364,
+     "shape": [
+      2
+     ]
+    },
+    "q": {
+     "offset": 157366,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "k": {
+     "offset": 157686,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "v": {
+     "offset": 158006,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dO": {
+     "offset": 158326,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "o": {
+     "offset": 158646,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dq": {
+     "offset": 158966,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dk": {
+     "offset": 159286,
+     "shape": [
+      20,
+      16
+     ]
+    },
+    "dv": {
+     "offset": 159606,
+     "shape": [
+      20,
+      16
+     ]
+    }
+   }
+  }
+ ]
+}

@@ -68,7 +68,7 @@ enum class Op : uint8_t {
   KVWrite,      // (kcache[Tmax,KV*D], vcache, k[1,KV*D], v, pos[1]) -> [1] dummy; writes row pos[0] of both caches
   AttnDecode,   // (q[1,H*D], kcache, vcache, pos[1], dep) -> [1,H*D]; attends to cache rows 0..pos[0]; attrs: Tmax, H, KV, D
   Embedding,    // table[V,H], ids[R] (float class ids) -> [R,H]; table must be frozen
-  // inference-only encoder ops for BERT / XLM-R (no backward: autodiff throws if it reaches them)
+  // encoder ops for BERT / XLM-R; their backward rules are in compiler/autodiff_encoder.cpp (grad ops at the end of this enum)
   LayerNorm,    // x[R,H], gamma[H], beta[H]; (x-mean)/sqrt(var+eps)*gamma+beta over the last dim, population variance; fattr = eps
   Gelu,         // exact erf form: 0.5*x*(1+erf(x/sqrt(2)))
   AttnBidir,    // (q,k,v[R,H*D], lens[B]) -> [R,H*D]; bidirectional attention, keys j >= lens[b] masked; attrs: T, H, D
@@ -129,6 +129,14 @@ enum class Op : uint8_t {
   AttnGradQ,    // (q, k, v, lse, dO, rowdot)
   AttnGradK,    // (q, k, v, lse, dO, rowdot)
   AttnGradV,    // (q, k, lse, dO)
+  // ---- encoder backward ---- (kernels: backends/cpu/kernels_encoder.*, backends/adreno/kernels_encoder_src.cpp; rules: compiler/autodiff_encoder.cpp)
+  LayerNormGradX,     // (x, gamma, dy) -> dx; fattr = eps
+  LayerNormGradGamma, // (x, dy) -> [H] = sum over rows of dy * xhat; fattr = eps (dbeta is SumRows(dy))
+  GeluGrad,           // (x, dy) -> dy * gelu'(x), exact erf derivative
+  AttnBidirLse,       // (q, k, lens) -> [R*H] log-sum-exp of each query row's masked scores; attrs: T, H, D
+  AttnBidirGradQ,     // (q, k, v, lens, lse, dO, rowdot) -> dq; attrs: T, H, D (rowdot = AttnRowDot(dO, O) with attrs T, H, H, D)
+  AttnBidirGradK,     // (q, k, v, lens, lse, dO, rowdot) -> dk (exactly 0 on padded key rows)
+  AttnBidirGradV,     // (q, k, lens, lse, dO) -> dv (exactly 0 on padded key rows)
 };
 
 const char* op_name(Op op);
@@ -272,7 +280,7 @@ class Graph {
   int rope(int x, int T, int nh, int D, float theta, bool inverse = false, const RopeScaling& scaling = {});
   int attention(int q, int k, int v, int T, int H, int KV, int D);
   int embedding(int table, int ids);
-  // Encoder (BERT / XLM-R) ops, forward only. These throw std::runtime_error on bad shapes.
+  // Encoder (BERT / XLM-R) ops (with backward, see compiler/autodiff_encoder.cpp). These throw std::runtime_error on bad shapes.
   int layer_norm(int x, int gamma, int beta, float eps);
   int gelu(int x);
   // q, k, v: [B*T, H*D]; lens: [B] float counts of valid tokens per sequence (clamped to 0..T when run).

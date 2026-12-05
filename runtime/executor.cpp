@@ -10,6 +10,7 @@
 #include "core/index_ops.h"
 #include "backends/cpu/kernels_vision.h"
 #include "backends/cpu/kernels_loss.h"
+#include "backends/cpu/kernels_encoder.h"
 
 namespace aic {
 
@@ -171,6 +172,20 @@ void Executor::run() {
           case Op::AttnGradQ: K::attn_gq(in(0), in(1), in(2), in(3), in(4), in(5), out, d); break;
           case Op::AttnGradK: K::attn_gk(in(0), in(1), in(2), in(3), in(4), in(5), out, d); break;
           default: K::attn_gv(in(0), in(1), in(2), in(3), out, d); break;
+        }
+        break;
+      }
+      // ---- encoder backward ----
+      case Op::LayerNormGradX: K::layernorm_gx(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.fattr); break;
+      case Op::LayerNormGradGamma: K::layernorm_gw(in(0), in(1), out, shp(0)[0], shp(0)[1], n.fattr); break;
+      case Op::GeluGrad: K::gelu_grad(in(0), in(1), out, cnt); break;
+      case Op::AttnBidirLse: case Op::AttnBidirGradQ: case Op::AttnBidirGradK: case Op::AttnBidirGradV: {
+        const K::BidirDims d{shp(0)[0], n.attr[0], n.attr[1], n.attr[2]};
+        switch (n.op) {
+          case Op::AttnBidirLse: K::attn_bidir_lse(in(0), in(1), in(2), out, d); break;
+          case Op::AttnBidirGradQ: K::attn_bidir_gq(in(0), in(1), in(2), in(3), in(4), in(5), in(6), out, d); break;
+          case Op::AttnBidirGradK: K::attn_bidir_gk(in(0), in(1), in(2), in(3), in(4), in(5), in(6), out, d); break;
+          default: K::attn_bidir_gv(in(0), in(1), in(2), in(3), in(4), out, d); break;
         }
         break;
       }

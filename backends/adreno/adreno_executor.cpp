@@ -5,6 +5,7 @@
 #include "backends/adreno/index_gpu.h"
 #include "backends/adreno/loss_ops.h"
 #include "core/graph_loss.h"
+#include "backends/adreno/encoder_gpu.h"
 
 #include <algorithm>
 #include <chrono>
@@ -115,6 +116,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     sr = std::max(sr, vision_scratch_floats(g, n));  // vision ops keep per-channel / per-group statistics between their kernels
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
     if (is_loss_family(n.op)) sr = std::max(sr, loss_scratch_floats(g, n));  // ---- loss ----
+    sr = std::max(sr, encoder_scratch_floats(g, n));  // encoder backward: LayerNorm row statistics
   }
   // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
   // [in][out] copy made once at upload time, so those products run on the coalesced 8x4 kernel.
@@ -463,6 +465,10 @@ void AdrenoExecutor::run() {
         }
         break;
       }
+      // ---- encoder backward ----
+      case Op::LayerNormGradX: case Op::LayerNormGradGamma: case Op::GeluGrad: case Op::AttnBidirLse: case Op::AttnBidirGradQ:
+      case Op::AttnBidirGradK: case Op::AttnBidirGradV:
+        launch_encoder_node(dev_, g, n, id, buf_, scratch_r_); break;
       default: throw std::logic_error("gpu: unhandled op");
     }
     maybe_yield();

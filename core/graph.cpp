@@ -72,6 +72,11 @@ const char* op_name(Op op) {
     case Op::AttnDecode: return "AttnDecode";
     case Op::LayerNorm: return "LayerNorm";    case Op::Gelu: return "Gelu";
     case Op::AttnBidir: return "AttnBidir";
+    // ---- encoder backward ----
+    case Op::LayerNormGradX: return "LayerNormGradX";    case Op::LayerNormGradGamma: return "LayerNormGradGamma";
+    case Op::GeluGrad: return "GeluGrad";                case Op::AttnBidirLse: return "AttnBidirLse";
+    case Op::AttnBidirGradQ: return "AttnBidirGradQ";    case Op::AttnBidirGradK: return "AttnBidirGradK";
+    case Op::AttnBidirGradV: return "AttnBidirGradV";
   }
   return "?";
 }

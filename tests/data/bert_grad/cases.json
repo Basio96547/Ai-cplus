@@ -1,0 +1,982 @@
+{
+ "schema": "aic-bert-grad/1",
+ "model_dir": "tests/data/bert_tiny",
+ "ids": [
+  58,
+  39,
+  23,
+  25,
+  7,
+  38,
+  29,
+  61,
+  21,
+  13,
+  20,
+  22,
+  22,
+  36,
+  27,
+  34,
+  32,
+  47,
+  4,
+  0,
+  0,
+  0,
+  0,
+  0,
+  28,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  60,
+  4,
+  39,
+  11,
+  40,
+  48,
+  33,
+  43,
+  34,
+  0,
+  0,
+  0
+ ],
+ "lens": [
+  12,
+  7,
+  1,
+  9
+ ],
+ "seq": 12,
+ "cases": [
+  {
+   "kind": "cls",
+   "name": "cls_mean_ls0.0",
+   "t": {
+    "loss": {
+     "offset": 0,
+     "shape": [
+      1
+     ]
+    },
+    "head_w": {
+     "offset": 1,
+     "shape": [
+      3,
+      32
+     ]
+    },
+    "head_b": {
+     "offset": 97,
+     "shape": [
+      3
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 100,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 1124,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 1188,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 1220,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 1252,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 2276,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 2308,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 3332,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 3364,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 5412,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 5476,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 6500,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 8548,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 8580,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 8612,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "pool": "mean",
+   "labels": [
+    0,
+    2,
+    1,
+    2
+   ],
+   "smoothing": 0.0,
+   "classes": 3
+  },
+  {
+   "kind": "cls",
+   "name": "cls_mean_ls0.1",
+   "t": {
+    "loss": {
+     "offset": 8644,
+     "shape": [
+      1
+     ]
+    },
+    "head_w": {
+     "offset": 8645,
+     "shape": [
+      3,
+      32
+     ]
+    },
+    "head_b": {
+     "offset": 8741,
+     "shape": [
+      3
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 8744,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 9768,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 9832,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 9864,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 9896,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 10920,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 10952,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 11976,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 12008,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 14056,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 14120,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 15144,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 17192,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 17224,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 17256,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "pool": "mean",
+   "labels": [
+    0,
+    2,
+    1,
+    2
+   ],
+   "smoothing": 0.1,
+   "classes": 3
+  },
+  {
+   "kind": "cls",
+   "name": "cls_cls_ls0.0",
+   "t": {
+    "loss": {
+     "offset": 17288,
+     "shape": [
+      1
+     ]
+    },
+    "head_w": {
+     "offset": 17289,
+     "shape": [
+      3,
+      32
+     ]
+    },
+    "head_b": {
+     "offset": 17385,
+     "shape": [
+      3
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 17388,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 18412,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 18476,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 18508,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 18540,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 19564,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 19596,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 20620,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 20652,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 22700,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 22764,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 23788,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 25836,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 25868,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 25900,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "pool": "cls",
+   "labels": [
+    0,
+    2,
+    1,
+    2
+   ],
+   "smoothing": 0.0,
+   "classes": 3
+  },
+  {
+   "kind": "cls",
+   "name": "cls_cls_ls0.1",
+   "t": {
+    "loss": {
+     "offset": 25932,
+     "shape": [
+      1
+     ]
+    },
+    "head_w": {
+     "offset": 25933,
+     "shape": [
+      3,
+      32
+     ]
+    },
+    "head_b": {
+     "offset": 26029,
+     "shape": [
+      3
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 26032,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 27056,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 27120,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 27152,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 27184,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 28208,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 28240,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 29264,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 29296,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 31344,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 31408,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 32432,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 34480,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 34512,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 34544,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "pool": "cls",
+   "labels": [
+    0,
+    2,
+    1,
+    2
+   ],
+   "smoothing": 0.1,
+   "classes": 3
+  },
+  {
+   "kind": "ner",
+   "name": "ner",
+   "t": {
+    "loss": {
+     "offset": 34576,
+     "shape": [
+      1
+     ]
+    },
+    "head_w": {
+     "offset": 34577,
+     "shape": [
+      4,
+      32
+     ]
+    },
+    "head_b": {
+     "offset": 34705,
+     "shape": [
+      4
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 34709,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 35733,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 35797,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 35829,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 35861,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 36885,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 36917,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 37941,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 37973,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 40021,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 40085,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 41109,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 43157,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 43189,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 43221,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "labels": [
+    -1,
+    2,
+    1,
+    -1,
+    0,
+    0,
+    -1,
+    0,
+    1,
+    -1,
+    3,
+    -1,
+    -1,
+    2,
+    -1,
+    1,
+    1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    1,
+    -1,
+    0,
+    1,
+    -1,
+    1,
+    -1,
+    -1,
+    -1,
+    -1
+   ],
+   "classes": 4
+  },
+  {
+   "kind": "embed",
+   "name": "embed_plain",
+   "t": {
+    "loss": {
+     "offset": 43253,
+     "shape": [
+      1
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 43254,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 44278,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 44342,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 44374,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 44406,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 45430,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 45462,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 46486,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 46518,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 48566,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 48630,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 49654,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 51702,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 51734,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 51766,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "temperature": 0.05,
+   "hard": false
+  },
+  {
+   "kind": "embed",
+   "name": "embed_hard",
+   "t": {
+    "loss": {
+     "offset": 51798,
+     "shape": [
+      1
+     ]
+    },
+    "grad.embeddings.position_embeddings.weight": {
+     "offset": 51799,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.embeddings.token_type_embeddings.weight": {
+     "offset": 52823,
+     "shape": [
+      2,
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.weight": {
+     "offset": 52887,
+     "shape": [
+      32
+     ]
+    },
+    "grad.embeddings.LayerNorm.bias": {
+     "offset": 52919,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.query.weight": {
+     "offset": 52951,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.key.bias": {
+     "offset": 53975,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.self.value.weight": {
+     "offset": 54007,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.attention.output.LayerNorm.weight": {
+     "offset": 55031,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.weight": {
+     "offset": 55063,
+     "shape": [
+      64,
+      32
+     ]
+    },
+    "grad.encoder.layer.0.intermediate.dense.bias": {
+     "offset": 57111,
+     "shape": [
+      64
+     ]
+    },
+    "grad.encoder.layer.1.attention.output.dense.weight": {
+     "offset": 57175,
+     "shape": [
+      32,
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.weight": {
+     "offset": 58199,
+     "shape": [
+      32,
+      64
+     ]
+    },
+    "grad.encoder.layer.1.output.dense.bias": {
+     "offset": 60247,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.weight": {
+     "offset": 60279,
+     "shape": [
+      32
+     ]
+    },
+    "grad.encoder.layer.1.output.LayerNorm.bias": {
+     "offset": 60311,
+     "shape": [
+      32
+     ]
+    }
+   },
+   "temperature": 0.05,
+   "hard": true
+  }
+ ]
+}

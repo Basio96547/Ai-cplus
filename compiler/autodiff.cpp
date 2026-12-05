@@ -11,6 +11,7 @@
 #include "compiler/autodiff_index.h"
 
 #include "compiler/autodiff_vision.h"
+#include "compiler/autodiff_encoder.h"
 
 namespace aic {
 
@@ -126,9 +127,7 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::Embedding:
         if (needs[n.in[0]]) throw std::invalid_argument("autodiff: embedding backward is not implemented; freeze the table");
         break;
-      case Op::LayerNorm: case Op::Gelu: case Op::AttnBidir:  // encoder ops are forward-only: a silent wrong gradient is worse than a stop
-        throw std::runtime_error(std::string("autodiff: ") + op_name(n.op) + " has no backward rule (inference-only op); "
-                                 "keep everything upstream of it frozen or run the graph with compile(..., with_backward=false)");
+      case Op::LayerNorm: case Op::Gelu: case Op::AttnBidir: encoder_backward(g, i, dy, needs, accumulate); break;  // compiler/autodiff_encoder.cpp
       // ---- index ----
       case Op::GatherRows: case Op::ScatterAdd: case Op::SegmentSoftmax: case Op::SegmentMax: case Op::MaskedFill: case Op::Where:
         for (auto& [target, contribution] : index_backward(g, n, i, dy, needs)) accumulate(target, contribution);

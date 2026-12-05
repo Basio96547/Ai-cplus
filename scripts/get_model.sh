@@ -4,20 +4,54 @@
 #   sh scripts/get_model.sh HuggingFaceTB/SmolLM2-360M
 #   sh scripts/get_model.sh Qwen/Qwen2.5-0.5B        (Arabic-capable; needs tokenizer.json, ~1 GB download)
 #   sh scripts/get_model.sh intfloat/multilingual-e5-small   (sentence embeddings; SentencePiece models have no vocab.json / merges.txt)
+# Safe to run again after an interrupted download: a file counts as "have" only when its size equals the size the server
+# reports; a shorter (truncated) file is resumed from where it stopped. A download goes to NAME.part until it is complete.
+# HF_ENDPOINT (default https://huggingface.co) can point at a mirror.
 set -e
 cd "$(dirname "$0")/.."
 REPO="${1:-HuggingFaceTB/SmolLM2-135M}"
+BASE="${HF_ENDPOINT:-https://huggingface.co}"
 DIR="models/$(basename "$REPO")"
 mkdir -p "$DIR"
-for f in config.json tokenizer.json model.safetensors; do
-  if [ -s "$DIR/$f" ]; then echo "have $f"; continue; fi
-  echo "downloading $f ..."
-  curl -fL --retry 3 -C - -o "$DIR/$f" "https://huggingface.co/$REPO/resolve/main/$f"
-done
+
+# size of the file on the server: the Content-Length of the LAST response of the redirect chain, and only when that
+# response is a 200; empty when it cannot be told (offline, 404, odd server), in which case an existing file is trusted
+remote_size() {
+  curl -sIL --retry 3 "$1" 2>/dev/null | tr -d '\r' | awk '
+    /^HTTP\// { status = $2; n = "" }
+    tolower($1) == "content-length:" { n = $2 }
+    END { if (status == 200 && n ~ /^[0-9]+$/ && n > 0) print n }'
+}
+local_size() { if [ -f "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
+
+# fetch NAME required|optional. Downloads go to NAME.part and are renamed only when complete, so an interrupted download
+# can never look like a finished file; a short NAME left by an older version of this script is continued, not trusted.
+fetch() {
+  name="$1"; kind="$2"
+  out="$DIR/$name"; part="$out.part"; url="$BASE/$REPO/resolve/main/$name"
+  want="$(remote_size "$url")"
+  have="$(local_size "$out")"
+  if [ "$have" -gt 0 ] && { [ -z "$want" ] || [ "$have" = "$want" ]; }; then echo "have $name"; return 0; fi
+  if [ "$have" -gt 0 ] && [ "$have" -lt "$want" ] && [ ! -e "$part" ]; then mv "$out" "$part"; fi
+  have_part="$(local_size "$part")"
+  if [ -n "$want" ] && [ "$have_part" -gt "$want" ]; then rm -f "$part"; have_part=0; fi
+  if [ -z "$want" ] || [ "$have_part" != "$want" ]; then
+    if [ "$have_part" -gt 0 ]; then echo "resuming $name at $have_part of ${want:-?} bytes ..."; else echo "downloading $name ${want:+($want bytes)} ..."; fi
+    if [ "$kind" = optional ]; then
+      curl -fL --retry 3 -C - -o "$part" "$url" || { rm -f "$part"; echo "no $name in this repo (fine for non-BPE models)"; return 0; }
+    else
+      curl -fL --retry 3 -C - -o "$part" "$url"
+    fi
+    have_part="$(local_size "$part")"
+  fi
+  if [ -n "$want" ] && [ "$have_part" != "$want" ]; then
+    echo "error: $name is incomplete ($have_part of $want bytes): run this script again to resume" >&2
+    exit 1
+  fi
+  mv "$part" "$out"
+}
+
+for f in config.json tokenizer.json model.safetensors; do fetch "$f" required; done
 # BPE models (SmolLM2, Qwen) also need these two; Unigram / WordPiece models do not have them
-for f in vocab.json merges.txt; do
-  if [ -s "$DIR/$f" ]; then echo "have $f"; continue; fi
-  echo "downloading $f (optional) ..."
-  curl -fL --retry 3 -C - -o "$DIR/$f" "https://huggingface.co/$REPO/resolve/main/$f" || { rm -f "$DIR/$f"; echo "no $f in this repo (fine for non-BPE models)"; }
-done
+for f in vocab.json merges.txt; do fetch "$f" optional; done
 echo "model ready: $DIR"

@@ -6,6 +6,8 @@
 #include "backends/cpu/kernels_tensor.h"
 #include "core/tensor_ops.h"
 #include "backends/cpu/kernels_conv.h"
+#include "backends/cpu/kernels_index.h"
+#include "core/index_ops.h"
 
 namespace aic {
 
@@ -47,6 +49,7 @@ Tensor& Executor::param(int node) {
 void Executor::set_input(int node, const Tensor& t) {
   if (prog_.graph.node(node).op != Op::Input) throw std::invalid_argument("executor: not an input");
   if (t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("executor: input shape mismatch");
+  validate_index_input(prog_.graph, node, t);  // ids / masks of the index ops: reject bad values here, not inside a kernel
   ext_[static_cast<size_t>(node)] = t;
 }
 
@@ -123,6 +126,16 @@ void Executor::run() {
       case Op::LayerNorm: K::layernorm(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.fattr); break;
       case Op::Gelu: K::gelu(in(0), out, cnt); break;
       case Op::AttnBidir: K::attn_bidir(in(0), in(1), in(2), in(3), out, K::BidirDims{n.shape[0], n.attr[0], n.attr[1], n.attr[2]}); break;
+      // ---- index ----
+      case Op::GatherRows: K::gather_rows(in(0), in(1), out, shp(0)[0], n.shape[0], n.shape[1]); break;
+      case Op::ScatterAdd: K::scatter_add(in(0), in(1), out, shp(0)[0], n.shape[0], n.shape[1]); break;
+      case Op::SegmentSoftmax: K::segment_softmax(in(0), in(1), out, n.shape[0], n.shape[1], n.attr[0]); break;
+      case Op::SegmentSoftmaxGrad: K::segment_softmax_grad(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.attr[0]); break;
+      case Op::SegmentMax: K::segment_max(in(0), in(1), out, shp(0)[0], n.shape[1], n.shape[0]); break;
+      case Op::SegmentMaxGrad: K::segment_max_grad(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.attr[0]); break;
+      case Op::MaskedFill: K::masked_fill(in(0), in(1), n.fattr, out, cnt, n.attr[0]); break;
+      case Op::Where: K::where_select(in(0), in(1), in(2), out, cnt, n.attr[0]); break;
+      case Op::MaskKeep: K::mask_keep(in(0), in(1), out, cnt, n.attr[0], n.attr[1] != 0); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         // every attention op carries (T, H, KV, D); R is the row count of q (the first input, or dO for row-dot)
         const int64_t R = shp(0)[0];

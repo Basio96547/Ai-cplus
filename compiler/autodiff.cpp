@@ -7,6 +7,8 @@
 #include "compiler/autodiff_tensor.h"
 #include "core/tensor_ops.h"
 
+#include "compiler/autodiff_index.h"
+
 namespace aic {
 
 // compiler/autodiff_conv.cpp
@@ -118,6 +120,10 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::LayerNorm: case Op::Gelu: case Op::AttnBidir:  // encoder ops are forward-only: a silent wrong gradient is worse than a stop
         throw std::runtime_error(std::string("autodiff: ") + op_name(n.op) + " has no backward rule (inference-only op); "
                                  "keep everything upstream of it frozen or run the graph with compile(..., with_backward=false)");
+      // ---- index ----
+      case Op::GatherRows: case Op::ScatterAdd: case Op::SegmentSoftmax: case Op::SegmentMax: case Op::MaskedFill: case Op::Where:
+        for (auto& [target, contribution] : index_backward(g, n, i, dy, needs)) accumulate(target, contribution);
+        break;
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");
     }

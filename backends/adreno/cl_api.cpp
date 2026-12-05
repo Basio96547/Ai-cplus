@@ -13,6 +13,7 @@ namespace aic::cl {
 extern const char* const kKernelSource;  // kernels_src.cpp
 extern const char* const kTensorKernelSource;  // ---- tensor ---- kernels_tensor_src.cpp
 const char* conv_kernel_source();        // kernels_conv_src.cpp (convolution family)
+extern const char* const kIndexKernelSource;  // kernels_index_src.cpp (gather / scatter / segment ops)
 
 namespace {
 void check(cl_int e, const char* what) {
@@ -103,7 +104,7 @@ Device::Device() {
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
   // one program from every kernel source (each family's kernels carry their own prefix, all names are unique)
-  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */};
+  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */, kIndexKernelSource /* index */};
   size_t lens[sizeof srcs / sizeof srcs[0]];
   for (size_t i = 0; i < sizeof srcs / sizeof srcs[0]; ++i) lens[i] = std::strlen(srcs[i]);
   prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(sizeof srcs / sizeof srcs[0]), srcs, lens, &err);
@@ -140,8 +141,8 @@ cl_mem Device::sub_buffer(cl_mem parent, size_t off, size_t bytes) {
 }
 
 void Device::release(cl_mem m) { if (m) Api::get().ReleaseMem(m); }
-void Device::write(cl_mem m, const void* src, size_t bytes) { check(Api::get().Write(q_, m, 1, 0, bytes, src, 0, nullptr, nullptr), "write"); }
-void Device::read(cl_mem m, void* dst, size_t bytes, size_t offset) { finish(); check(Api::get().Read(q_, m, 1, offset, bytes, dst, 0, nullptr, nullptr), "read"); }
+void Device::write(cl_mem m, const void* src, size_t bytes) { if (!bytes) return; check(Api::get().Write(q_, m, 1, 0, bytes, src, 0, nullptr, nullptr), "write"); }
+void Device::read(cl_mem m, void* dst, size_t bytes, size_t offset) { finish(); if (!bytes) return; check(Api::get().Read(q_, m, 1, offset, bytes, dst, 0, nullptr, nullptr), "read"); }
 void Device::finish() {
   const Api& a = Api::get();
   static const bool spin = std::getenv("AIC_SPIN_WAIT") != nullptr;
@@ -163,6 +164,7 @@ void Device::finish() {
 void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local,
                     std::vector<size_t> offset) {
   const Api& a = Api::get();
+  for (size_t g : global) if (g == 0) return;  // empty tensors: a zero-sized NDRange is an OpenCL error, and there is nothing to compute
   ++launches_;
   auto it = kernels_.find(name);
   if (it == kernels_.end()) {

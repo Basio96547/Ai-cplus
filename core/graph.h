@@ -44,6 +44,17 @@ enum class Op : uint8_t {
   LayerNorm,    // x[R,H], gamma[H], beta[H]; (x-mean)/sqrt(var+eps)*gamma+beta over the last dim, population variance; fattr = eps
   Gelu,         // exact erf form: 0.5*x*(1+erf(x/sqrt(2)))
   AttnBidir,    // (q,k,v[R,H*D], lens[B]) -> [R,H*D]; bidirectional attention, keys j >= lens[b] masked; attrs: T, H, D
+  // ---- index ---- gather / scatter / segment / mask ops (rules and padding convention: core/index_ops.h)
+  GatherRows,   // x[N,F], idx[E] (Input of float ids) -> [E,F]; a negative id gives a zero row
+  ScatterAdd,   // src[E,F], idx[E] -> [n_out,F], row r = sum of the src rows whose id is r; shape[0] = n_out
+  SegmentSoftmax, // scores[E,H], seg[E] -> [E,H], softmax over the entries sharing a segment id, per column; attrs: a0 = n_seg
+  SegmentMax,   // src[E,F], seg[E] -> [n_seg,F], max over each segment (empty segments give 0)
+  MaskedFill,   // x, mask (Input of 0/1) -> x with the masked positions replaced by fattr; attrs: a0 = inner (mask[i / inner])
+  Where,        // mask, a, b -> mask ? a : b; attrs: a0 = inner (mask[i / inner])
+  // index backward-only ops
+  SegmentSoftmaxGrad, // (y, dy, seg); attrs: a0 = n_seg
+  SegmentMaxGrad,     // (src, seg, dy) -> [E,F]: dy of a segment goes to its first maximal entry; attrs: a0 = n_seg
+  MaskKeep,           // (mask, dy): dy where mask != 0 (a1 = 1) or where mask == 0 (a1 = 0), else 0; attrs: a0 = inner
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar
   // backward-only ops
@@ -172,6 +183,14 @@ class Graph {
   // q, k, v: [B*T, H*D]; lens: [B] float counts of valid tokens per sequence (clamped to 0..T when run).
   int attn_bidir(int q, int k, int v, int lens, int T, int H, int D);
   int rope_pos(int x, int pos, int nh, int D, float theta, const RopeScaling& scaling = {});
+  // ---- index ---- (idx / seg / mask must be Inputs; see core/index_ops.h for the id and padding rules)
+  int gather_rows(int x, int idx);
+  int scatter_add(int src, int idx, int n_out);
+  int index_add_rows(int base, int src, int idx);  // base + scatter_add(src, idx, rows of base) (torch index_add_)
+  int segment_softmax(int scores, int seg, int n_seg);
+  int segment_max(int src, int seg, int n_seg);
+  int masked_fill(int x, int mask, float value);   // mask: x's shape, or [rows] to mask whole rows
+  int where(int mask, int a, int b);               // mask: a's shape, or [rows]
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
   // --- raw append, used by autodiff for backward-only ops

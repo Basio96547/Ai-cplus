@@ -2,6 +2,7 @@
 
 #include "backends/adreno/tensor_ops_gpu.h"
 #include "core/tensor_ops.h"
+#include "backends/adreno/index_gpu.h"
 
 #include <algorithm>
 #include <chrono>
@@ -136,6 +137,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     if (i < prog_.plan.scratch_offset.size() && prog_.plan.scratch_offset[i] >= 0)
       node_scratch_[i] = dev_.sub_buffer(arena_, sizeof(float) * static_cast<size_t>(prog_.plan.scratch_offset[i]),
                                          sizeof(float) * static_cast<size_t>(node_scratch_floats(g, static_cast<int>(i))));
+  index_ = std::make_unique<IndexGpu>(g, dev_, buf_);
 }
 
 AdrenoExecutor::~AdrenoExecutor() {
@@ -182,7 +184,9 @@ Tensor AdrenoExecutor::get_param(int node) {
 }
 void AdrenoExecutor::set_input(int node, const Tensor& t) {
   if (prog_.graph.node(node).op != Op::Input || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad input");
+  validate_index_input(prog_.graph, node, t);  // ids / masks of the index ops: reject bad values here, not inside a kernel
   dev_.write(buf_[node], t.data(), bytes(node));
+  index_->on_set_input(node, t);
 }
 Tensor AdrenoExecutor::read(int node) {
   Tensor t(prog_.graph.node(node).shape);
@@ -416,6 +420,9 @@ void AdrenoExecutor::run() {
       case Op::Gelu: ew("gelu", {cnt, in(0), out}); break;
       case Op::AttnBidir:  // one 64-lane group per (row, head); T and D limits were checked in the constructor
         dev_.launch("attn_bidir", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], in(0), in(1), in(2), in(3), out}, {static_cast<size_t>(n.shape[0]) * n.attr[1] * 64}, {64}); break;
+      // ---- index ----
+      case Op::GatherRows: case Op::ScatterAdd: case Op::SegmentSoftmax: case Op::SegmentMax: case Op::MaskedFill: case Op::Where:
+      case Op::SegmentSoftmaxGrad: case Op::SegmentMaxGrad: case Op::MaskKeep: index_->run(id, n, buf_); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         const int R = (int)shp(0)[0], T = n.attr[0], H = n.attr[1], KV = n.attr[2], D = n.attr[3];
         if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");

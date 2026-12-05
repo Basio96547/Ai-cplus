@@ -13,6 +13,8 @@
 
 namespace aic {
 
+class IndexGpu;  // index_gpu.h
+
 struct GpuSGD { float lr = 0.1f, momentum = 0.0f, weight_decay = 0.0f; };
 struct GpuAdamW { float lr = 1e-3f, beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, weight_decay = 0.01f; };
 
@@ -77,6 +79,7 @@ class AdrenoExecutor {
   std::vector<char> external_;           // 1 = Input/Param (own buffer), 0 = sub-buffer of the arena
   cl::cl_mem scratch_a_ = nullptr, scratch_b_ = nullptr, scratch_r_ = nullptr;
   std::vector<cl::cl_mem> node_scratch_;  // per node: planned scratch region inside the arena (nullptr = none), see MemoryPlan::scratch_offset
+  std::unique_ptr<IndexGpu> index_;      // gather / scatter / segment / mask ops (index_gpu.h)
   enum class Opt { None, SGD, AdamW } opt_ = Opt::None;
   GpuSGD sgd_; GpuAdamW adamw_;
   std::vector<cl::cl_mem> hw_, hwt_;     // fp16 copies of frozen weights: as stored / transposed ([in][out])

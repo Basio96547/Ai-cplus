@@ -329,6 +329,7 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
   const io::SafetensorsFile f(path);
   std::map<std::string, std::string> source;  // our name -> name in the file
   std::vector<std::string> unknown;
+  size_t n_ignored = 0, n_renamed = 0;
   for (const auto& [fname, info] : f.tensors()) {
     (void)info;
     std::string name = fname;
@@ -337,12 +338,15 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
     if (it != rename.end()) name = it->second;
     else name = canonical_name(fname, m.cfg, &pyg);
     if (ends_with(name, ".num_batches_tracked") || name == "num_batches_tracked") {
-      if (notes) notes->push_back("ignored " + fname);
+      ++n_ignored;
       continue;
     }
     if (!m.params.count(name)) { unknown.push_back(fname); continue; }
     if (!source.emplace(name, fname).second) throw std::runtime_error("pointnet: both \"" + source[name] + "\" and \"" + fname + "\" map to " + name);
-    if (notes && name != fname) notes->push_back("renamed " + fname + " -> " + name);
+    if (name != fname) {
+      ++n_renamed;
+      if (notes && n_renamed <= 3) notes->push_back("renamed " + fname + " -> " + name);
+    }
   }
   std::vector<std::string> missing;
   for (const auto& [name, id] : m.params) { (void)id; if (!source.count(name)) missing.push_back(name); }
@@ -353,7 +357,7 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
       msg += "; the file has unrecognised names, e.g.";
       for (size_t i = 0; i < unknown.size() && i < 8; ++i) msg += " " + unknown[i];
     }
-    msg += " (check the configuration: T-Nets, mlp widths, classes; `predict-points --inspect FILE` lists the file)";
+    msg += " (check the configuration: T-Nets, mlp widths, classes; `predict-points --weights FILE --inspect 1` lists the file)";
     throw std::runtime_error(msg);
   }
   PointNetWeights w;
@@ -361,7 +365,8 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
     const Node& n = m.g.node(m.params.at(name));
     const io::TensorInfo& ti = f.tensors().at(fname);
     if (!shapes_compatible(ti.shape, n.shape))
-      throw std::runtime_error("pointnet: " + fname + " has shape " + shape_str(ti.shape) + " but this configuration needs " + shape_str(n.shape) + " for " + name);
+      throw std::runtime_error("pointnet: " + fname + " has shape " + shape_str(ti.shape) + " but this configuration needs " + shape_str(n.shape) + " for " + name +
+                               " (check the size / widths / classes; `predict-points --weights FILE --inspect 1` lists the file)");
     Tensor raw = f.load(fname);
     Tensor t(n.shape);
     std::copy(raw.data(), raw.data() + raw.numel(), t.data());
@@ -369,7 +374,11 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
       if (!std::isfinite(t[i])) throw std::runtime_error("pointnet: " + fname + " contains NaN or infinity");
     w[name] = std::move(t);
   }
-  if (notes && !unknown.empty()) notes->push_back(std::to_string(unknown.size()) + " tensors of the file are not used by this configuration");
+  if (notes) {
+    if (n_renamed > 3) notes->push_back("... and " + std::to_string(n_renamed - 3) + " more tensors renamed to the torch state_dict names");
+    if (n_ignored) notes->push_back("ignored " + std::to_string(n_ignored) + " num_batches_tracked counters");
+    if (!unknown.empty()) notes->push_back(std::to_string(unknown.size()) + " tensors of the file are not used by this configuration");
+  }
   return w;
 }
 
@@ -383,6 +392,20 @@ void save_pointnet_weights(const PointNetModel& m, const PointNetWeights& w, con
   }
   for (const PointNetBn& b : m.bns) out.emplace_back(b.name + ".num_batches_tracked", Tensor(std::vector<int64_t>{}, static_cast<float>(batches_tracked)));
   io::write_safetensors(path, out);
+}
+
+int checkpoint_classes(const PointNetModel& m, const std::string& path, const std::map<std::string, std::string>& rename) {
+  const io::SafetensorsFile f(path);
+  const std::string last = m.cfg.task == PointNetTask::Seg ? "conv" + s(static_cast<int>(m.cfg.seg_head.size()) + 1) + ".weight" : "fc" + s(static_cast<int>(m.cfg.head.size()) + 1) + ".weight";
+  for (const auto& [fname, info] : f.tensors()) {
+    std::string name;
+    bool pyg = false;
+    const auto it = rename.find(fname);
+    if (it != rename.end()) name = it->second;
+    else name = canonical_name(fname, m.cfg, &pyg);
+    if (name == last && !info.shape.empty()) return static_cast<int>(info.shape[0]);
+  }
+  return -1;
 }
 
 std::string describe_pointnet_checkpoint(const PointNetModel& m, const std::string& path) {

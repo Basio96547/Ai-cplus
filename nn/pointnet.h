@@ -116,6 +116,9 @@ PointNetWeights load_pointnet_weights(const PointNetModel& m, const std::string&
                                       std::vector<std::string>* notes = nullptr);
 // Writes the state_dict (and a torch-style num_batches_tracked scalar per BatchNorm) as float32 safetensors.
 void save_pointnet_weights(const PointNetModel& m, const PointNetWeights& w, const std::string& path, long batches_tracked = 0);
+// Output size of the last layer found in a checkpoint (fc{n+1}.weight for classification, conv{n+1}.weight for segmentation, under any
+// of the recognised naming schemes), or -1 when the file has no such tensor. Lets a caller fine-tune with another number of classes.
+int checkpoint_classes(const PointNetModel& m, const std::string& path, const std::map<std::string, std::string>& rename = {});
 // Names and shapes of every tensor of a safetensors file, one line each, plus how many of our names it covers.
 std::string describe_pointnet_checkpoint(const PointNetModel& m, const std::string& path);
 

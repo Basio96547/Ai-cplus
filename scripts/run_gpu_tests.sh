@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 CXX="${CXX:-$(command -v clang++ || command -v g++)}"
 OUT="${TMPDIR:-/tmp}/aicplus-build"; mkdir -p "$OUT"
 SRC="core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp compiler/autodiff.cpp \
-compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp nn/llama.cpp nn/lora_io.cpp runtime/thermal.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp \
+compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp nn/llama.cpp nn/lora_io.cpp runtime/thermal.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp io/unigram.cpp \
 engine/runner.cpp engine/train.cpp engine/generate.cpp engine/capi.cpp \
 backends/adreno/cl_api.cpp backends/adreno/kernels_src.cpp backends/adreno/adreno_executor.cpp"
 for t in test_gpu test_llama test_engine; do

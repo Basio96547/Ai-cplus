@@ -3,6 +3,9 @@
 
 Usage: python3 scripts/check_tokenizer.py [MODEL_DIR | --qwen]
 (No Python `tokenizers`, e.g. on Termux? `sh scripts/check_tokenizer.sh MODEL_DIR` does the same check with Node.)
+  A SentencePiece-Unigram folder (XLM-R family: multilingual-e5-small, paraphrase-multilingual-MiniLM-L12-v2; only tokenizer.json
+  is read) works the same way; it is also compared with <s> ids </s> truncated to 16 (aic_lora tokenize --for-model 16), and the
+  hard strings of tests/data/unigram_tiny/golden.json are added. `python3 scripts/diff_unigram.py MODEL_DIR` is the larger test.
   --qwen: synthetic reference with the Qwen2 pre-tokenizer regex (no NFC normaliser) and added special tokens.
   With a model directory (config + tokenizer.json + vocab.json + merges.txt, e.g. SmolLM2) the real tokenizer is checked.
   Without one, a byte-level BPE with the same pre-tokenizer (individual digits + GPT-2 regex) is trained on a small
@@ -77,10 +80,15 @@ def main():
             ref = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json")); d = model_dir
         else:
             ref = build_reference(tmp, qwen); d = tmp
+        ref.no_truncation()  # XLM-R's tokenizer.json asks for max_length 128; we compare the plain ids
+        unigram = type(ref.model).__name__ == "Unigram"
         tests = TESTS + random_strings(3000, seed=11)
+        if unigram:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "data", "unigram_tiny", "golden.json"), encoding="utf-8") as f:
+                tests += [c["text"] for c in json.load(f)["cases"]]
         # sanity: every string must also round-trip through HF
-        with open(os.path.join(tmp, "tests.json"), "w") as f:
-            json.dump(tests, f)
+        with open(os.path.join(tmp, "tests.json"), "w", encoding="utf-8") as f:
+            json.dump(tests, f, ensure_ascii=False)
         res = subprocess.run([AIC, "tokenize", "--model", d, "--text", os.path.join(tmp, "tests.json")], capture_output=True, text=True)
         if res.returncode != 0:
             print(res.stderr); sys.exit(2)
@@ -94,6 +102,14 @@ def main():
                 if bad <= 12:
                     print("MISMATCH", repr(t)); print("  ours  ", mine); print("  hf    ", theirs)
         print("%d/%d strings identical to Hugging Face" % (len(tests) - bad, len(tests)))
+        if unigram:  # <s> ids </s>, truncation max_length=16 like the model would be fed
+            res = subprocess.run([AIC, "tokenize", "--model", d, "--text", os.path.join(tmp, "tests.json"), "--for-model", "16"], capture_output=True, text=True)
+            if res.returncode != 0:
+                print(res.stderr); sys.exit(2)
+            ref.enable_truncation(16)
+            bad2 = sum([int(x) for x in ln.split()] != ref.encode(t).ids for ln, t in zip(res.stdout.split("\n"), tests))
+            print("%d/%d strings identical to Hugging Face with <s> </s> and max_length 16" % (len(tests) - bad2, len(tests)))
+            bad += bad2
         sys.exit(1 if bad else 0)
 
 if __name__ == "__main__":

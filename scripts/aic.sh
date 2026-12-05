@@ -12,7 +12,7 @@ if [ ! -x "$BIN" ] || [ -n "$(find . \( -name '*.cpp' -o -name '*.h' -o -name '*
   echo "building aic_lora ..."
   $CXX -std=c++20 -O2 -I. core/tensor.cpp core/graph.cpp backends/cpu/ops.cpp backends/cpu/kernels.cpp \
     compiler/autodiff.cpp compiler/memory_planner.cpp runtime/executor.cpp train/optimizer.cpp nn/llama.cpp \
-    nn/lora_io.cpp runtime/thermal.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp backends/adreno/cl_api.cpp \
+    nn/lora_io.cpp runtime/thermal.cpp io/json.cpp io/safetensors.cpp io/tokenizer.cpp io/unigram.cpp backends/adreno/cl_api.cpp \
     backends/adreno/kernels_src.cpp backends/adreno/adreno_executor.cpp engine/runner.cpp engine/train.cpp engine/generate.cpp tools/aic_lora.cpp -o "$BIN" -ldl
 fi
 for path in "/system/lib64:/vendor/lib64:/system/vendor/lib64" "/vendor/lib64:/system/vendor/lib64"; do

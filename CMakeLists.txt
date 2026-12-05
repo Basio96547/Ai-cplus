@@ -44,7 +44,8 @@ add_library(aicplus_core STATIC
   nn/lora_io.cpp
   io/json.cpp
   io/safetensors.cpp
-  io/tokenizer.cpp)
+  io/tokenizer.cpp
+  io/unigram.cpp)
 target_include_directories(aicplus_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(aicplus_core PRIVATE -Wall -Wextra -Wpedantic)
 

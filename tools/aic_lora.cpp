@@ -38,6 +38,7 @@
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
+#include "io/unigram.h"
 #include "nn/llama.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
@@ -200,7 +201,20 @@ int cmd_profile(const Args& a, Session& dev) {
 
 // Prints the token ids of every string in a JSON array file (one line per string): for checking the tokenizer
 // against the Hugging Face one (scripts/check_tokenizer.py).
+// A SentencePiece-Unigram model dir (XLM-R family, tokenizer.json only) is detected by itself; --for-model N then prints
+// <s> ids </s> cut to N ids in total (Hugging Face truncation max_length=N) instead of the bare ids.
 int cmd_tokenize(const Args& a) {
+  if (io::is_unigram_dir(a.str("model"))) {
+    const io::UnigramTokenizer tok = io::UnigramTokenizer::from_dir(a.str("model"));
+    const io::Json arr = io::parse_json(io::read_file(a.str("text")));
+    const int n = static_cast<int>(a.num("for-model", 0));
+    for (const io::Json& j : arr.a) {
+      for (int id : a.has("for-model") ? tok.encode_for_model(j.s, n) : tok.encode(j.s)) std::printf("%d ", id);
+      std::printf("\n");
+    }
+    return 0;
+  }
+  if (a.has("for-model")) throw std::runtime_error("--for-model needs a SentencePiece-Unigram model dir (tokenizer.json with model.type Unigram)");
   io::Tokenizer tok = io::Tokenizer::from_dir(a.str("model"));
   const io::Json arr = io::parse_json(io::read_file(a.str("text")));
   for (const io::Json& j : arr.a) {

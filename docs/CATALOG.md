@@ -23,26 +23,26 @@
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
 | تصنيف نص (مشاعر/نية/سبام) | SmolLM2-135M/360M + رأس تصنيف | A | ✅ `train --data` + `predict` |
-| | BERT-tiny/mini/small، DistilBERT، MiniLM | B | 🔧 |
-| استخراج كيانات (NER) | DistilBERT، MiniLM | B (+رأس لكل توكن) | 🔧 |
-| إجابة أسئلة | SmolLM2 توليدي؛ DistilBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
+| | MiniLM (L6/L12)، e5-small | B | 🔧 |
+| استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🔧 |
+| إجابة أسئلة | SmolLM2 توليدي؛ MiniLM/MARBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
 | بحث دلالي (Embeddings) | all-MiniLM-L6 (~22M) | B | 🔧 |
 | نماذج لغوية ومحادثة | SmolLM2، Qwen2.5-0.5B، Gemma-3-270M، Llama-3.2-1B | A | ✅ SmolLM2؛ البقية تحتاج انحياز QKV/اختلافات صغيرة 🟡 |
-| تلخيص / ترجمة / إعادة صياغة | SmolLM2 (SFT)؛ T5-small، Marian | A ✅ / D 🔧 | 🟡 |
-| تصحيح إملائي ونحوي | SmolLM2 (SFT)، T5-small | A / D | 🟡 |
+| تلخيص / ترجمة / إعادة صياغة | SmolLM2 (SFT)؛ Flan-T5-small، Marian | A ✅ / D 🔧 | 🟡 |
+| تصحيح إملائي ونحوي | SmolLM2 (SFT)، Flan-T5-small | A / D | 🟡 |
 
 ## 2. الصور
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| تصنيف | MobileNetV3، EfficientNet-B0، ResNet-18، ShuffleNet | C | 🔧 |
+| تصنيف | MobileNetV3، EfficientNet-B0، ShuffleNet | C | 🔧 |
 | كشف أجسام | YOLO nano (مثل YOLOv8n)، SSDLite-MobileNet | C | 🔧 |
 | تقطيع دلالي/نسخ/شامل | DeepLabV3-MobileNet، U-Net صغير، MobileSAM | C / E | 🔧 |
-| تقدير العمق | MiDaS-small | C / E | 🔧 |
+| تقدير العمق | Depth-Anything-V2-Small | C / E | 🔧 |
 | Pose / الوجه | BlazePose، BlazeFace، MobileFaceNet | C | 🔧 |
 | OCR | CRNN (PaddleOCR mobile)، TrOCR-small | C+D | 🔧 |
 | بحث بالصورة | MobileCLIP، MobileNet embeddings | C / E | 🔧 |
-| توليد من نص / صورة لصورة | SD مُقطَّر صغير (مثل BK-SDM-Tiny) | F | ⛔ |
+| توليد من نص / صورة لصورة | لا نموذج مناسب بحجم الهاتف الآن | F | ⛔ |
 | رفع دقة / إزالة ضوضاء / ترميم | ESPCN، FSRCNN، Real-ESRGAN صغير، DnCNN | C (+ PixelShuffle) | 🔧 |
 | نقل أسلوب | شبكة أسلوب سريعة (conv صغيرة) | C | 🔧 |
 
@@ -50,14 +50,14 @@
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| STT | Whisper-tiny (~39M)، wav2vec2-base | D / B+C | 🔧 |
-| TTS / استنساخ | Piper (VITS صغير) | F-like | ⛔ |
+| STT | Whisper-tiny (~39M؛ للعربية الأدق base/small) | D | 🔧 |
+| TTS / استنساخ | لا نموذج مناسب بحجم الهاتف الآن | F-like | ⛔ |
 | كلمة مفتاحية / VAD / كشف لغة | DS-CNN، Silero VAD، MatchboxNet | C (+mel على المضيف) | 🔧 |
 | متحدث / فصل متحدثين | ECAPA-TDNN | C | 🔧 |
-| كشف المشاعر | wav2vec2 + رأس | B+C | 🔧 |
+| كشف المشاعر | مرمِّز Whisper + رأس | D | 🔧 |
 | تصنيف أصوات بيئية | PANNs-MobileNet | C | 🔧 |
-| إزالة ضوضاء | RNNoise، DTLN | RNN/LSTM (غير موجود) | 🔧 |
-| فصل مصادر / توليد موسيقى | Demucs/MusicGen | كبير | ⛔ |
+| إزالة ضوضاء | DTLN | RNN/LSTM (غير موجود) | 🔧 |
+| فصل مصادر / توليد موسيقى | لا نموذج مناسب بحجم الهاتف الآن | كبير | ⛔ |
 
 ## 4. الفيديو
 تصنيف وأفعال وتتبع: MoViNets، X3D-XS، MobileNet + ByteTrack (conv ثلاثي الأبعاد أو إطارات) — الكتلة C 🔧. توليد الفيديو والإطارات البينية والتثبيت: ⛔ (ثقيل).
@@ -66,7 +66,7 @@
 CLIP/MobileCLIP (E 🔧)، VLM صغير مثل SmolVLM-256M (E+A 🔧)، صوت+نص (Whisper-tiny + A)، وكلاء الشاشة ⛔ (أكبر من الهاتف حالياً).
 
 ## 6. الكود
-SmolLM2-135M/360M (✅ نفس مسار النص)، tiny_starcoder (~160M)، Qwen2.5-Coder-0.5B (🟡 انحياز QKV مدعوم الآن ✅، يبقى مُرمِّز Qwen). إكمال/توليد/شرح/اختبارات/SQL = SFT بتعليمات مخصصة؛ **يعمل الآن** `train --sft FILE` (سطر: prompt⇥response، الخسارة على الرد فقط ✅).
+SmolLM2-135M/360M (✅ نفس مسار النص)، Qwen2.5-Coder-0.5B (🟡 انحياز QKV مدعوم الآن ✅، يبقى مُرمِّز Qwen). إكمال/توليد/شرح/اختبارات/SQL = SFT بتعليمات مخصصة؛ **يعمل الآن** `train --sft FILE` (سطر: prompt⇥response، الخسارة على الرد فقط ✅).
 
 ## 7. ثلاثي الأبعاد
 PointNet (~3.5M)، PointNet++، DGCNN: تصنيف وتقطيع السحب النقطية = MLP مشترك + max-pool (🟡 قريب؛ يحتاج عملية max عبر النقاط). NeRF/Gaussian Splatting وSLAM: ⛔ (رسوميات خاصة).
@@ -75,10 +75,10 @@ PointNet (~3.5M)، PointNet++، DGCNN: تصنيف وتقطيع السحب الن
 GCN/GraphSAGE/GAT صغيرة (آلاف المعاملات) — الكتلة G 🔧: تصنيف عُقد، توقع روابط، تصنيف رسم، مجتمعات.
 
 ## 9. البيولوجيا
-ESM-2 صغير (8M/35M) لتمثيل البروتينات، Nucleotide Transformer/DNABERT للـ DNA: كتلة B 🔧. بنية البروتين (AlphaFold) وتصميم الأدوية ⛔.
+ESM-2 صغير (8M/35M) لتمثيل البروتينات، Nucleotide Transformer/DNABERT-2 للـ DNA: كتلة B 🔧. بنية البروتين (AlphaFold) وتصميم الأدوية ⛔.
 
 ## 10. الطب
-صور طبية: ResNet/MobileNet صغير (C 🔧). إشارات حيوية (ECG/EEG/ساعات): CNN/Transformer أحادي البعد صغير (C 🔧 ← الأقرب للهاتف؛ إشارة حيوية وليست صوتاً، لكنها تُعالَج بنفس conv1d). تقارير نصية: A/B. توقع المخاطر: MLP على جداول — **يعمل الآن** (✅ طبقات MLP).
+صور طبية: MobileNetV3/EfficientNet-B0 (C 🔧). إشارات حيوية (ECG/EEG/ساعات): CNN/Transformer أحادي البعد صغير (C 🔧 ← الأقرب للهاتف؛ إشارة حيوية وليست صوتاً، لكنها تُعالَج بنفس conv1d). تقارير نصية: A/B. توقع المخاطر: MLP على جداول — **يعمل الآن** (✅ طبقات MLP).
 
 ## 11. الرياضيات والمنطق
 SmolLM2/Qwen2.5-0.5B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة سياسة)، استدلال خطوة بخطوة = تدريب على سلاسل تفكير (🟡)، Lean/فيزياء ⛔.
@@ -118,8 +118,8 @@ SmolLM2/Qwen2.5-0.5B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة �
 # ترتيب التنفيذ المقترح
 
 1. **الآن:** تصنيف النص فوق SmolLM2 ✅ (تم) ← رأس فقط `--freeze-base` ✅، قناع SFT ✅، احتمالات للتعلم النشط (تُعاد من `predict` بالفعل).
-2. **كتلة B (مُرمِّز BERT):** LayerNorm + GELU + انتباه ثنائي؛ تفتح: MiniLM/DistilBERT/BERT-tiny (تصنيف، NER، Embeddings، بحث دلالي، SimCSE، بيولوجيا).
-3. **كتلة C (conv سريع):** im2col+GEMM وDepthwise وBatchNorm؛ تفتح: MobileNet/ResNet (صور، طب، صوت spectrogram، ECG).
+2. **كتلة B (مُرمِّز BERT):** LayerNorm + GELU + انتباه ثنائي؛ تفتح: MiniLM/e5-small/MARBERT (تصنيف، NER، Embeddings، بحث دلالي، SimCSE، بيولوجيا).
+3. **كتلة C (conv سريع):** im2col+GEMM وDepthwise وBatchNorm؛ تفتح: MobileNetV3/EfficientNet (صور، طب، صوت spectrogram، ECG).
 4. **خسائر جديدة:** KL (تقطير)، DPO، InfoNCE.
 5. **كتل D/E/G** حسب الحاجة؛ F والفيديو والتوليد الثقيل بعد ذلك أو خارج الهاتف.
 
@@ -135,7 +135,6 @@ SmolLM2/Qwen2.5-0.5B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة �
 | SmolLM2-135M/360M | Llama | ✅ | — | إنجليزي فقط |
 | multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
 | MARBERT / CAMeLBERT-MSA | base: 12 طبقة، hidden 768، ~110–160M؛ vocab 100k/30k | كتلة B | 🔧 | عربية متخصصة (MARBERT للهجات والفصحى، CAMeLBERT للفصحى) |
-| BERT-tiny L2/H128 | 4.4M، إنجليزي فقط | كتلة B | 🔧 | لا يصلح للعربية؛ يصلح لاختبار الكتلة فقط |
 | Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🔧 | مرمِّز–مفكك وانتباه متقاطع |
 | Gemma-3-270M | ~268M | ⛔ حالياً | — | `gemma3_text` يُرفض برسالة واضحة (تطبيعات إضافية) |
 
@@ -153,5 +152,22 @@ SmolLM2/Qwen2.5-0.5B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة �
 | MobileNetV2 | MobileNetV3 | الحجم نفسه، دقة أعلى على ImageNet |
 | Moonshine-tiny (إنجليزي فقط، 27M) | Whisper-tiny (39M) | يشمل العربية؛ الحجمان متقاربان |
 | YAMNet | PANNs-MobileNet | الحجم نفسه تقريباً، mAP أعلى على AudioSet |
+
+### الدفعة الثانية: نماذج ضعيفة أو قديمة، أو لا يمكن تشغيلها فعلاً
+
+| حُذف | البديل | السبب |
+|---|---|---|
+| BERT-tiny / mini / small | MiniLM / e5-small | إنجليزية فقط وضعيفة؛ لم يبقَ لها استعمال بعد أن صارت الاختبارات تُبنى بنماذج عشوائية صغيرة من `transformers` |
+| DistilBERT | MiniLM-L12 | MiniLM بنصف الحجم (33M مقابل 66M) وبدقة متقاربة في المهام نفسها بحسب ما أذكر |
+| T5-small | Flan-T5-small | حجم قريب (77M مقابل 60M) وبنية T5 v1.1 (GELU مُبوَّب) ومضبوط بالتعليمات، فيعمل جيداً قبل أي ضبط إضافي؛ كتلة D تغطيه كما تغطي T5 |
+| tiny_starcoder | Qwen2.5-Coder-0.5B | قديم (2023) وبايثون فقط؛ البديل أقوى بوضوح ويدعمه المحرك مثله |
+| ResNet-18 | MobileNetV3 / EfficientNet-B0 | أقل دقة وأكبر حجماً (11.7M مقابل ~5.4M) وأثقل حساباً بنحو 8 أضعاف |
+| MiDaS-small | Depth-Anything-V2-Small | الحجم متقارب (21M مقابل 25M) والدقة أعلى بكثير؛ يحتاج كتلة ViT (E) المخطَّطة أصلاً |
+| wav2vec2-base | مرمِّز Whisper | إنجليزي فقط؛ Whisper يخدم العربية ويُستعمل أيضاً مستخرجَ خصائص، وكتلته (D) مطلوبة أصلاً |
+| RNNoise | DTLN | RNNoise يحتاج استخراج خصائص مخصصاً (نطاقات Bark وطبقة الصوت) وجودته أقل؛ DTLN يعمل على STFT مباشرة |
+| DNABERT (الأول) | DNABERT-2 | الإصدار الثاني يحلّ مكانه (BPE بدل k-mer)، وبحجم قريب |
+| BK-SDM-Tiny وPiper وDemucs وMusicGen | لا بديل | لا يعملان على الهاتف عملياً؛ أبقيتُ المهام معلَّمة ⛔ دون تسمية نموذج |
+
+ملاحظة لتخطي الالتباس: **Whisper-tiny باقٍ** لأنه أصغر نموذج يختبر كتلة المرمِّز–المفكك، لكن دقته للعربية ضعيفة بحسب ما أذكر (لم أتحقق من الأرقام)، فيُستعمل Whisper-base/small حين نصل إلى مهمة نطق حقيقية.
 
 أبقيتُ عمداً: **SSDLite** أمام YOLO nano (YOLO أدق لكن ترخيص YOLOv8 هو AGPL ويُلزم بفتح مصدر التطبيق؛ SSDLite بترخيص Apache)؛ **SmolLM2-360M** أمام Qwen2.5-0.5B (حجمان مختلفان، وQwen هو الذي يفهم العربية)؛ **Qwen3-0.6B / Gemma-3-270M** (أقوى لكن المحرك لا يدعمهما بعد: لا يتفوق عليهما بديل مدعوم)؛ **all-MiniLM-L6** (إنجليزي، لكن نصف عمق e5-small: فئة حساب مختلفة)؛ **CAMeLBERT-MSA** مع MARBERT (مجالان مختلفان: فصحى مقابل لهجات).

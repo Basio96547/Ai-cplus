@@ -10,6 +10,8 @@
 #include "core/index_ops.h"
 #include "backends/cpu/kernels_vision.h"
 #include "backends/cpu/kernels_loss.h"
+#include "backends/cpu/kernels_xattn.h"
+#include "core/xattn.h"
 
 namespace aic {
 
@@ -172,6 +174,12 @@ void Executor::run() {
           case Op::AttnGradK: K::attn_gk(in(0), in(1), in(2), in(3), in(4), in(5), out, d); break;
           default: K::attn_gv(in(0), in(1), in(2), in(3), out, d); break;
         }
+        break;
+      }
+      AIC_XATTN_OP_CASES {  // ---- xattn ----
+        const float* ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        cpu::run_xattn_node(n, ins, out);
         break;
       }
       default: throw std::logic_error("executor: unhandled op");

@@ -129,6 +129,8 @@ enum class Op : uint8_t {
   AttnGradQ,    // (q, k, v, lse, dO, rowdot)
   AttnGradK,    // (q, k, v, lse, dO, rowdot)
   AttnGradV,    // (q, k, lse, dO)
+  // ---- xattn ---- cross-attention family (q and k/v of different lengths, key padding, optional causal): core/xattn.h
+  XAttn, XAttnLse, XAttnRowDot, XAttnGradQ, XAttnGradK, XAttnGradV,
 };
 
 const char* op_name(Op op);
@@ -288,6 +290,9 @@ class Graph {
   int where(int mask, int a, int b);               // mask: a's shape, or [rows]
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
+  // ---- xattn ---- softmax(q k^T * scale) v per head with q [B*Tq, H*D], k and v [B*Tk, H*D]; lens [B] (float key counts, -1 = no
+  // padding mask); causal needs Tq == Tk; scale 0 = 1/sqrt(D). Forward + backward on the CPU and OpenCL executors (core/xattn.h).
+  int xattn(int q, int k, int v, int lens, int B, int Tq, int Tk, int H, int D, bool causal = false, float scale = 0.0f);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);

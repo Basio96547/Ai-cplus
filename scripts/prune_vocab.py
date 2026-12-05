@@ -16,18 +16,27 @@ What it does (standard library only, so it runs in Termux without any package):
     the new->old map). Text in a dropped script still works: byte-level BPE models and byte-fallback BPE models keep all
     256 single-byte tokens (such text becomes bytes, never an error); Unigram / WordPiece models emit <unk> / [UNK].
   * the character set is closed under what the tokenizer's normaliser does to a kept character (NFKC of the micro
-    sign is a Greek letter, NFC of the Ohm sign too, lower-casing, accent stripping ...): a kept character never
-    turns into a dropped one before the lookup, so the "exactly as before" guarantee has no hole.
+    sign is a Greek letter, NFC of the Ohm sign too, lower-casing, accent stripping ...), repeatedly, so also under a
+    pipeline of them (NFKC and then Lowercase: U+2107 -> U+0190 -> U+025B): a kept character never turns into a
+    dropped one before the lookup, so the "exactly as before" guarantee has no hole.
   * merges stay reachable: a merge is kept only if both parts and its result are kept, and a token that no kept merge
     can produce is dropped.
   * rewrites the token tables of model.safetensors (embedding, tied/untied output head, MLM head, bias vectors) keeping
     only the surviving rows byte for byte (bf16/f16/f32 are never converted), and remaps every id in config.json,
     generation_config.json, tokenizer.json, tokenizer_config.json, special_tokens_map.json, added_tokens.json,
     vocab.json, merges.txt, vocab.txt.
-  * writes prune_report.json (what was dropped by script, files not copied, the new->old id map).
+  * writes prune_report.json (what was dropped by script, files not copied, the new->old id map). The output has the
+    files the source has (vocab.json / merges.txt only when the source has them: a tokenizer.json-only byte-level
+    model such as Llama-3.x stays tokenizer.json-only).
+  * is careful with the destination: it must not be the source under another name (a link, a '..' path, an alias:
+    refused), and the files are assembled in a hidden folder inside the destination and moved into place only when all
+    are complete, so a full disk or a read-only card leaves the destination as it was (no truncated model.safetensors
+    beside finished tokenizer files) and a source file that a destination file links to is never written through.
   * --dry-run prints for every family: tokens kept / dropped (by script), the new table size and the estimated model
     size, and writes nothing. Nothing about the model's name is special-cased: the family is detected from
-    tokenizer.json / config.json (override with --family).
+    tokenizer.json / config.json (override with --family; an override that contradicts a mark in the file, e.g.
+    bpe-sentencepiece on a ByteLevel tokenizer, is refused; for a BPE vocabulary of neither style, or one that only
+    looks byte-level because every piece is ASCII, it is the way to decide).
 
 Families (detected automatically):
   bpe-bytelevel       GPT-2 style byte-level BPE: Qwen2.5 / Qwen3, Llama-3.x, SmolLM2, Mistral-Nemo ...
@@ -92,7 +101,7 @@ models of several GB, usually 3B+ / 4B+), pickle checkpoints (pytorch_model.bin:
 multimodal checkpoints (vision_config / nested text_config: Gemma-3 4B and larger, PaliGemma ...), tokenizers other
 than the five families above, BPE with continuing_subword_prefix / end_of_word_suffix.
 """
-import argparse, base64, binascii, json, os, re, shutil, struct, sys, unicodedata
+import argparse, base64, binascii, json, os, re, shutil, struct, sys, tempfile, unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 
@@ -155,23 +164,27 @@ class CharSet:
                     yield cp
 
     def widened(self, forms):
-        """A set that also holds what the tokenizer's normaliser turns the members into (see normalizer_forms)."""
+        """A set that also holds what the tokenizer's normaliser turns the members into (see normalizer_forms), closed
+        under repeated application: the normaliser is a pipeline (NFKC, then lower-casing ...), so the image of an
+        image has to stay in the set too (U+2107 -> NFKC U+0190 -> lower U+025B). The fixed point of the forms applied
+        in any order and any number of times contains the image of every real pipeline built from them."""
         if not forms:
             return self
-        extra = set()
-        for cp in self.codepoints():
-            ch = chr(cp)
+        extra, todo = set(), list(self.codepoints())
+        while todo:
+            ch = chr(todo.pop())
             for f in forms:
                 if f == "lower":
-                    images = [ch.lower()]
+                    image = ch.lower()
                 elif f == "strip":      # accent stripping: NFD without the combining marks (BERT uncased)
-                    images = ["".join(c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn")]
+                    image = "".join(c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn")
                 else:
-                    images = [unicodedata.normalize(f, ch)]
-                for s in images:
-                    for c in s:
-                        if ord(c) not in self:
-                            extra.add(ord(c))
+                    image = unicodedata.normalize(f, ch)
+                for c in image:
+                    o = ord(c)
+                    if o not in self and o not in extra:
+                        extra.add(o)
+                        todo.append(o)
         return CharSet(list(self.ranges) + [(c, c) for c in extra]) if extra else self
 
 
@@ -546,12 +559,25 @@ class Plan:
         self.extra = {}
 
 
+def same_folder(a, b):
+    """True when two paths name the same folder: by resolved name (symlinks, '..') and by identity on disk (the same
+    inode: aliases of one folder, e.g. a bind mount or a case-insensitive card that spells it two ways)."""
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:     # one of them does not exist (yet): it cannot be the other one
+        return False
+
+
 def load_ctx(a):
     c = Ctx()
     c.args = a
+    c.notes = []        # what detect_family has to say, joined to the plan's notes
     c.src, c.dst = os.path.abspath(a.src), os.path.abspath(a.dst)
-    if c.src == c.dst:
-        die("the destination must be a different folder")
+    if same_folder(c.src, c.dst):
+        die("the destination must be a different folder from the source (%s and %s are the same folder: a link, a '..' path "
+            "or an alias of it)" % (c.src, c.dst))
     if not os.path.isdir(c.src):
         die("%s is not a folder" % c.src)
     names = os.listdir(c.src)
@@ -596,6 +622,25 @@ def load_ctx(a):
     return c
 
 
+def bpe_flavour(model, tj, added):
+    """What the BPE tokenizer.json is written in. -> (flavour, why, sure): "bpe-bytelevel" / "bpe-sentencepiece", or
+    (None, "", False) when neither can be told (a plain BPE vocabulary with characters outside the byte alphabet and no
+    SentencePiece marks: only an explicit --family can decide). sure is False for the one guess, "every piece happens to
+    lie in the byte alphabet" (a tiny ASCII vocabulary reads as both): --family may overrule a guess, not a mark."""
+    vocab = field(model, "vocab", dict, "tokenizer.json model")
+    blob = json.dumps([tj.get("pre_tokenizer"), tj.get("decoder")])
+    if "ByteLevel" in blob:
+        return "bpe-bytelevel", "it has a ByteLevel pre-tokenizer / decoder", True
+    if model.get("byte_fallback"):
+        return "bpe-sentencepiece", "it has byte_fallback", True
+    if any(isinstance(t, str) and t.startswith(SPACE_MARK) for t in vocab):
+        return "bpe-sentencepiece", "its pieces start with '%s'" % SPACE_MARK, True
+    alphabet = set(bytes_to_unicode().values())
+    if all(all(ch in alphabet for ch in t) for t in vocab if t not in added):
+        return "bpe-bytelevel", "every piece is written in the byte-level alphabet", False
+    return None, "", False
+
+
 def detect_family(c):
     want = c.args.family
     if c.tj is None:
@@ -606,23 +651,15 @@ def detect_family(c):
     model = field(c.tj, "model", dict, "tokenizer.json")
     kind = field(model, "type", str, "tokenizer.json model")
     added = [a["content"] for a in added_list(c.tj)]
+    detected, why, sure = None, "", False
     if kind == "BPE":
-        vocab = field(model, "vocab", dict, "tokenizer.json model")
-        blob = json.dumps([c.tj.get("pre_tokenizer"), c.tj.get("decoder")])
-        if "ByteLevel" in blob:
-            flavour = "bpe-bytelevel"
-        elif model.get("byte_fallback") or any(isinstance(t, str) and t.startswith(SPACE_MARK) for t in vocab):
-            flavour = "bpe-sentencepiece"
-        else:
-            alphabet = set(bytes_to_unicode().values())
-            if all(all(ch in alphabet for ch in t) for t in vocab if t not in added):
-                flavour = "bpe-bytelevel"
-            else:
+        detected, why, sure = bpe_flavour(model, c.tj, added)
+        if detected is None:
+            if want == "auto":
                 die("tokenizer.json model.vocab: this BPE tokenizer is neither byte-level (no ByteLevel pre-tokenizer/decoder) "
                     "nor SentencePiece style (no byte_fallback, no '%s' pieces); pass --family if you know better" % SPACE_MARK)
-        if flavour == "bpe-bytelevel" and (c.model_type == "whisper" or "<|startoftranscript|>" in added):
-            flavour = "whisper"
-        detected = flavour
+        elif detected == "bpe-bytelevel" and (c.model_type == "whisper" or "<|startoftranscript|>" in added):
+            detected = "whisper"
     elif kind == "Unigram":
         detected = "unigram"
     elif kind == "WordPiece":
@@ -634,6 +671,16 @@ def detect_family(c):
     ok = {"bpe-bytelevel": ("BPE",), "bpe-sentencepiece": ("BPE",), "whisper": ("BPE",), "unigram": ("Unigram",), "wordpiece": ("WordPiece",)}[want]
     if kind not in ok:
         die("--family %s does not fit tokenizer.json model.type %s (detected: %s)" % (want, kind, detected))
+    # byte-level and SentencePiece vocabularies are written in different alphabets: the judge of the other one reads the
+    # byte alphabet's characters as real text (or the reverse) and drops most of the vocabulary, so a forced family that
+    # contradicts what the file shows is refused (when the file shows nothing, --family is the way to decide; when the
+    # file only suggests something, --family decides and the report says what it overruled)
+    if kind == "BPE" and detected is not None and (want == "bpe-sentencepiece") != (detected == "bpe-sentencepiece"):
+        style = "SentencePiece-style BPE" if detected == "bpe-sentencepiece" else "byte-level BPE"
+        if sure:
+            die("--family %s contradicts tokenizer.json: %s, which is %s. Pruning it as %s would misjudge nearly every token; "
+                "use --family %s (or leave --family out)" % (want, why, style, want, detected))
+        c.notes.append("--family %s overrules the detection (%s: %s, a guess, not a mark of %s): check that the kept tokens are the ones you expect" % (want, why, style, style))
     return want
 
 
@@ -993,6 +1040,46 @@ def human(n):
     return "%.1f MB" % (n / 1e6)
 
 
+STAGE_PREFIX = ".prune_vocab_"     # hidden folder inside the destination where the output is assembled (see commit_stage)
+
+
+def check_destination(c):
+    """Refuses a destination that cannot take the output, before any work is done; with --force also sweeps the staging
+    folders a killed run left behind."""
+    p = c.dst
+    while not os.path.lexists(p) and os.path.dirname(p) != p:    # nearest part of the path that exists
+        p = os.path.dirname(p)
+    if not os.path.isdir(p):
+        die("cannot write into %s: %s is not a folder" % (c.dst, p) if p != c.dst else "cannot write into %s: it exists and is not a folder" % c.dst)
+    if p != c.dst:
+        return
+    try:
+        names = os.listdir(c.dst)
+    except OSError as e:
+        die("cannot read the destination folder %s: %s" % (c.dst, e.strerror or e))
+    if names and not c.args.force:
+        die("%s is not empty (use --force)" % c.dst)
+    for n in names:
+        q = os.path.join(c.dst, n)
+        if n.startswith(STAGE_PREFIX) and os.path.isdir(q) and not os.path.islink(q):
+            shutil.rmtree(q, ignore_errors=True)
+
+
+def commit_stage(stage, dst):
+    """Moves the finished files of the staging folder into the destination, the report last (its presence means the run
+    is complete). A rename never writes through an existing file or link: a destination entry that is a link to a source
+    file is replaced by the new file and the source stays as it was."""
+    for name in sorted(os.listdir(stage), key=lambda n: n == "prune_report.json"):
+        s, t = os.path.join(stage, name), os.path.join(dst, name)
+        if os.path.isdir(s):
+            if os.path.islink(t) or os.path.isfile(t):
+                os.unlink(t)
+            elif os.path.isdir(t):
+                shutil.rmtree(t)
+        os.replace(s, t)
+    os.rmdir(stage)
+
+
 def main(argv=None):
     """Entry point: every failure the files can cause ends as SystemExit with a readable message (never a traceback)."""
     try:
@@ -1003,7 +1090,11 @@ def main(argv=None):
         die("the input files are nested too deeply")
     except MemoryError:
         die("not enough memory for these files")
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError, UnicodeError, OSError) as e:
+    except OSError as e:    # the write phase turns its own I/O errors into messages; what is left here is a file that could not be read
+        if os.environ.get("PRUNE_VOCAB_TRACEBACK"):
+            raise
+        die("a file could not be read (%s: %s). Set PRUNE_VOCAB_TRACEBACK=1 for the traceback" % (type(e).__name__, e))
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError, UnicodeError) as e:
         if os.environ.get("PRUNE_VOCAB_TRACEBACK"):   # for the fuzz test and for debugging
             raise
         die("unexpected structure in the input files (%s: %s); the tool refuses instead of guessing. Set PRUNE_VOCAB_TRACEBACK=1 for the traceback"
@@ -1025,6 +1116,8 @@ def _main(argv=None):
     a = ap.parse_args(argv)
 
     c = load_ctx(a)
+    if not a.dry_run:
+        check_destination(c)
     fam = detect_family(c)
     kind = c.tj["model"]["type"] if c.tj is not None else "WordPiece"
     forms = normalizer_forms(c.tj.get("normalizer") if c.tj is not None else None, c.tok_cfg)
@@ -1042,6 +1135,10 @@ def _main(argv=None):
     else:
         judge = PieceJudge(cs)
     plan.text_of = judge.text
+    plan.notes.extend(c.notes)
+    if fam in ("bpe-bytelevel", "whisper") and not any(os.path.exists(os.path.join(c.src, n)) for n in ("vocab.json", "merges.txt")):
+        plan.notes.append("the source has tokenizer.json only (no vocab.json / merges.txt), so the output has none either: tools that read "
+                          "vocab.json + merges.txt (aic_lora tokenize) cannot load the source, and cannot load the output")
     drop_langs = set()
     if fam == "bpe-bytelevel":
         keep_ids = plan_bpe(c, plan, judge, explicit, False)
@@ -1166,9 +1263,9 @@ def _main(argv=None):
             vocab = tj["model"]["vocab"]
             model["vocab"] = {t: new_of[i] for t, i in sorted(vocab.items(), key=lambda kv: kv[1]) if i in new_of}
             model["merges"] = [plan.extra["raw_merges"][i] for i in plan.kept_merges]
-            if os.path.exists(os.path.join(c.src, "vocab.json")) or fam == "bpe-bytelevel":
+            if os.path.exists(os.path.join(c.src, "vocab.json")):    # the output has the files the source has: no more, no fewer
                 outputs["vocab.json"] = (model["vocab"], True)
-            if os.path.exists(os.path.join(c.src, "merges.txt")) or fam == "bpe-bytelevel":
+            if os.path.exists(os.path.join(c.src, "merges.txt")):
                 outputs["merges.txt"] = ("#version: 0.2\n" + "".join("%s %s\n" % plan.extra["pairs"][i] for i in plan.kept_merges), None)
         elif fam == "wordpiece":
             vocab = tj["model"]["vocab"]
@@ -1235,34 +1332,60 @@ def _main(argv=None):
         elif os.path.isfile(p) and name.endswith((".txt", ".bin", ".safetensors", ".msgpack", ".h5")) and name not in ("vocab.txt", "merges.txt"):
             not_copied.append(name)
 
-    if os.path.exists(c.dst) and os.listdir(c.dst) and not a.force:
-        die("%s is not empty (use --force)" % c.dst)
-    os.makedirs(c.dst, exist_ok=True)
-    for name, (obj, compact) in outputs.items():
-        p = os.path.join(c.dst, name)
-        if isinstance(obj, str):
-            with open(p, "w", encoding="utf-8", newline="\n") as f:
-                f.write(obj)
-        else:
-            dump(obj, p, compact=compact is True)
-    for name in copy:
-        p = os.path.join(c.src, name)
-        if os.path.isdir(p):
-            shutil.copytree(p, os.path.join(c.dst, name), dirs_exist_ok=True)
-        else:
-            shutil.copy2(p, os.path.join(c.dst, name))
-
+    # ---- write. The files are assembled in a hidden staging folder inside the destination and moved into place only
+    # when every one of them is complete: an I/O error (disk full, read-only card, no permission) leaves the destination
+    # as it was, not a truncated model.safetensors beside finished tokenizer files.
+    for name in list(outputs) + (["model.safetensors"] if have_st else []) + ["prune_report.json"] + [n for n in copy if os.path.isfile(os.path.join(c.src, n))]:
+        t = os.path.join(c.dst, name)
+        if os.path.isdir(t) and not os.path.islink(t):
+            die("cannot write %s: it is a folder" % t)
+    created = not os.path.isdir(c.dst)
+    stage = None
     pruned = []
     before = after = 0
-    if have_st:
-        pruned = prune_safetensors(c.st_path, os.path.join(c.dst, "model.safetensors"), table_rows, rows, set(names))
-        before, after = os.path.getsize(c.st_path), os.path.getsize(os.path.join(c.dst, "model.safetensors"))
-    report = {"source": c.src, "family": fam, "kept_groups": a.keep, "emoji": not a.no_emoji, "tokenizer": kind, "old_tokens": total_old, "new_tokens": nv,
-              "old_rows": rows, "new_rows": n_rows, "pruned_tensors": pruned, "bytes_before": before, "bytes_after": after,
-              "dropped_by_script": by_script, "normaliser_closure": forms, "not_copied": sorted(not_copied), "stale_sentencepiece_models": stale,
-              "keep_langs": plan.extra.get("kept_langs"), "drop_unused": bool(a.drop_unused), "beyond_table_old_ids": beyond,
-              "notes": plan.notes, "new_to_old": keep_old}
-    dump(report, os.path.join(c.dst, "prune_report.json"))
+    try:
+        os.makedirs(c.dst, exist_ok=True)
+        stage = tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=c.dst)
+        for name, (obj, compact) in outputs.items():
+            p = os.path.join(stage, name)
+            if isinstance(obj, str):
+                with open(p, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(obj)
+            else:
+                dump(obj, p, compact=compact is True)
+        for name in copy:
+            p = os.path.join(c.src, name)
+            if os.path.isdir(p):
+                shutil.copytree(p, os.path.join(stage, name))
+            else:
+                shutil.copy2(p, os.path.join(stage, name))
+        if have_st:
+            staged = os.path.join(stage, "model.safetensors")
+            pruned = prune_safetensors(c.st_path, staged, table_rows, rows, set(names))
+            before, after = os.path.getsize(c.st_path), os.path.getsize(staged)
+        report = {"source": c.src, "family": fam, "kept_groups": a.keep, "emoji": not a.no_emoji, "tokenizer": kind, "old_tokens": total_old, "new_tokens": nv,
+                  "old_rows": rows, "new_rows": n_rows, "pruned_tensors": pruned, "bytes_before": before, "bytes_after": after,
+                  "dropped_by_script": by_script, "normaliser_closure": forms, "not_copied": sorted(not_copied), "stale_sentencepiece_models": stale,
+                  "keep_langs": plan.extra.get("kept_langs"), "drop_unused": bool(a.drop_unused), "beyond_table_old_ids": beyond,
+                  "notes": plan.notes, "new_to_old": keep_old}
+        dump(report, os.path.join(stage, "prune_report.json"))
+        commit_stage(stage, c.dst)
+    except BaseException as e:
+        if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
+        if created:
+            try:
+                os.rmdir(c.dst)
+            except OSError:
+                pass
+        if isinstance(e, OSError):
+            name = os.path.abspath(os.fsdecode(e.filename)) if e.filename else ""
+            if name.startswith(c.src + os.sep):     # the error names a file of the source: a read problem, not an output problem
+                die("cannot read %s: %s. The unfinished output was removed" % (name, e.strerror or e))
+            where = os.path.basename(name)
+            die("cannot write the output into %s%s: %s. The unfinished output was removed; free some space or pick another destination"
+                % (c.dst, " (%s)" % where if where else "", e.strerror or e))
+        raise
     if have_st:
         print("wrote %s: model.safetensors %.0f MB -> %.0f MB (tensors pruned: %s)" % (c.dst, before / 1e6, after / 1e6, ", ".join(pruned)))
     else:

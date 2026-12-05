@@ -15,6 +15,10 @@ struct EmbedOptions {
   int max_len = 128;      // tokens per text including <s> and </s>; longer texts are cut
   int rows = 256;         // rows (batch * seq) of one GPU run: bounds activation memory
   bool normalize = true;  // unit-length vectors
+  // A result folder of `aic_lora train-encoder` (engine/encoder_train.h): its changed encoder tensors replace the checkpoint's and its
+  // LoRA adapter is merged into the query / value weights, and the pooling it was trained with (mean or CLS) is used. Empty: the
+  // untouched checkpoint. The word table is never part of such a folder. Any task's result works; only a contrastive one is meant for this.
+  std::string delta_dir;
 };
 
 class Embedder : public TextEmbedder {

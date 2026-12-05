@@ -7,9 +7,11 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "engine/encoder_train.h"
 #include "io/safetensors.h"
 #include "io/unigram.h"
 #include "nn/bert.h"
+#include "nn/bert_train.h"
 #include "runtime/executor.h"
 
 namespace aic::engine {
@@ -35,6 +37,8 @@ struct Embedder::Impl {
   io::SafetensorsFile st;
   std::string prefix;  // "" | "bert." | "roberta." : how this checkpoint names its tensors
   Tensor positions, type_row;
+  std::unique_ptr<nn::BertDelta> delta;  // opt.delta_dir
+  bool cls_pool = false;
   int max_len = 0;
   std::map<int, std::unique_ptr<Bucket>> buckets;  // keyed by seq
 
@@ -49,8 +53,14 @@ struct Embedder::Impl {
     if (wi.shape.size() != 2 || wi.shape[1] != cfg.hidden) throw std::runtime_error("embed: word embedding table does not match hidden_size of config.json");
     if (wi.shape[0] < tok.vocab_size()) throw std::runtime_error("embed: the tokenizer has more ids (" + std::to_string(tok.vocab_size()) + ") than the embedding table has rows (" + std::to_string(wi.shape[0]) + ")");
     max_len = std::min(opt.max_len, cfg.max_pos - cfg.pos_offset);
+    if (!opt.delta_dir.empty()) {
+      delta = std::make_unique<nn::BertDelta>(opt.delta_dir);
+      cls_pool = read_encoder_result_info(opt.delta_dir).pool == nn::BertPool::Cls;
+    }
     positions = st.load(prefix + "embeddings.position_embeddings.weight");
-    const Tensor types = st.load(prefix + "embeddings.token_type_embeddings.weight");
+    if (delta) delta->apply("embeddings.position_embeddings.weight", positions);
+    Tensor types = st.load(prefix + "embeddings.token_type_embeddings.weight");
+    if (delta) delta->apply("embeddings.token_type_embeddings.weight", types);
     if (positions.shape().size() != 2 || positions.shape()[1] != cfg.hidden || types.shape().size() != 2 || types.shape()[1] != cfg.hidden)
       throw std::runtime_error("embed: position / token-type tables do not match hidden_size");
     type_row = Tensor({cfg.hidden});
@@ -59,6 +69,11 @@ struct Embedder::Impl {
 
   // LayerNorm tensors are called weight/bias in current checkpoints and gamma/beta in old ones.
   Tensor load_param(const std::string& name) const {
+    Tensor t = load_checkpoint_param(name);
+    if (delta) delta->apply(name, t);  // trained tensor, or the LoRA merged into a query / value weight
+    return t;
+  }
+  Tensor load_checkpoint_param(const std::string& name) const {
     if (st.has(prefix + name)) return st.load(prefix + name);
     for (const auto& [from, to] : {std::pair<const char*, const char*>{".weight", ".gamma"}, {".bias", ".beta"}}) {
       const size_t at = name.rfind(from);
@@ -111,9 +126,11 @@ struct Embedder::Impl {
         const float* w = rows.data() + row_of.at(t[pos]) * static_cast<size_t>(H);
         const float* p = positions.data() + (pos + static_cast<size_t>(cfg.pos_offset)) * static_cast<size_t>(H);
         for (int h = 0; h < H; ++h) dst[h] = w[h] + p[h] + type_row[static_cast<size_t>(h)];
-        pool[k * static_cast<size_t>(b.batch) * static_cast<size_t>(S) + k * static_cast<size_t>(S) + pos] = 1.0f / static_cast<float>(t.size());
+        if (!cls_pool) pool[k * static_cast<size_t>(b.batch) * static_cast<size_t>(S) + k * static_cast<size_t>(S) + pos] = 1.0f / static_cast<float>(t.size());
       }
     }
+    if (cls_pool)
+      for (size_t k = 0; k < idx.size(); ++k) pool[k * static_cast<size_t>(b.batch) * static_cast<size_t>(S) + k * static_cast<size_t>(S)] = 1.0f;
     b.gpu->set_input(b.model.emb, emb);
     b.gpu->set_input(b.model.lens, lens);
     b.gpu->set_input(b.model.pool, pool);
@@ -139,8 +156,18 @@ int Embedder::max_len() const { return p_->max_len; }
 std::string Embedder::tag() const {
   std::error_code ec;
   const auto size = fs::file_size(p_->dir + "/model.safetensors", ec);
-  return "bert|" + fs::path(p_->dir).filename().string() + "|" + std::to_string(p_->cfg.hidden) + "x" + std::to_string(p_->cfg.layers) + "|len" +
-         std::to_string(p_->max_len) + "|" + std::to_string(ec ? 0 : size);
+  std::string t = "bert|" + fs::path(p_->dir).filename().string() + "|" + std::to_string(p_->cfg.hidden) + "x" + std::to_string(p_->cfg.layers) + "|len" +
+                  std::to_string(p_->max_len) + "|" + std::to_string(ec ? 0 : size);
+  if (p_->delta) {  // a memory built with another fine-tuned encoder is not compatible: its vectors live in another space
+    uintmax_t bytes = 0;
+    for (const char* f : {"encoder_delta.safetensors", "adapter_model.safetensors", "encoder_train.json"}) {
+      std::error_code e2;
+      const auto n = fs::file_size(fs::path(p_->opt.delta_dir) / f, e2);
+      if (!e2) bytes += n;
+    }
+    t += "|delta:" + fs::path(p_->opt.delta_dir).filename().string() + ":" + std::to_string(bytes);
+  }
+  return t;
 }
 
 std::vector<std::vector<float>> Embedder::embed(const std::vector<std::string>& texts, const std::string& prefix) {

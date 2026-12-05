@@ -62,7 +62,7 @@ BertTrainModel build_bert_train(const BertConfig& c, const BertTrainSpec& sp) {
   const bool bw = sp.with_backward;
   const int L = c.layers, N = std::min(sp.last_layers, L);
   const bool last_covers_all = sp.subset == BertSubset::LastN && N >= L;
-  m.first_lora_layer = sp.subset == BertSubset::LastN ? L - N : 0;
+  m.first_lora_layer = sp.lora_first_layer >= 0 ? std::min(sp.lora_first_layer, L) : sp.subset == BertSubset::LastN ? L - N : 0;
 
   // Which base tensors train. `layer` is -1 for the embedding block.
   auto base_trainable = [&](const std::string& name, int layer) {
@@ -250,7 +250,7 @@ void init_head(const BertTrainModel& m, uint64_t seed, const std::function<void(
 
 // ---- saving / loading a trained delta ------------------------------------------------------------------------------------
 std::vector<std::string> save_encoder_delta(const std::string& dir, const std::string& base_model, const BertCheckpoint& ck, const BertTrainModel& m,
-                                            const std::function<Tensor(int)>& get) {
+                                            const std::function<Tensor(int)>& get, const BertDelta* carry) {
   fs::create_directories(dir);
   std::set<int> not_base(m.lora_params.begin(), m.lora_params.end());
   not_base.insert(m.head_w);
@@ -264,6 +264,16 @@ std::vector<std::string> save_encoder_delta(const std::string& dir, const std::s
     const Tensor orig = ck.load(n.name);
     if (!now.same_shape(orig)) throw std::runtime_error("shape mismatch for " + n.name + " while saving");
     if (std::memcmp(now.data(), orig.data(), now.numel() * sizeof(float)) != 0) { changed.emplace_back(n.name, std::move(now)); names.push_back(n.name); }
+  }
+  // A run that continues an earlier one but trains fewer tensors must not lose the earlier changes of the frozen ones: they stay as
+  // loaded (the executor's copy of a frozen tensor may be rounded, so the saved copy is the earlier delta's, not get()).
+  if (carry) {
+    std::set<int> trained(m.trainable.begin(), m.trainable.end());
+    for (const auto& [name, id] : m.params) {
+      if (trained.count(id) || not_base.count(id) || !carry->replaces(name)) continue;
+      changed.emplace_back(name, carry->changed(name));
+      names.push_back(name);
+    }
   }
   std::error_code ec;
   if (changed.empty()) fs::remove(dir + "/encoder_delta.safetensors", ec);  // a stale file of an earlier run must not be loaded with this one

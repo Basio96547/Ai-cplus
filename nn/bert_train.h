@@ -49,6 +49,8 @@ struct BertTrainSpec {
   bool hard_negatives = false;  // Embed: the batch is [anchors; positives; hard negatives] (3 groups) instead of [anchors; positives]
   bool symmetric = true;        // Embed without hard negatives: anchor->positive and positive->anchor (with them: anchor->{positives, negatives})
   bool with_backward = true;    // false: the graph is meant for compile(..., with_backward=false): no param is trainable
+  // Last, so positional aggregate initialisation of the fields above keeps working.
+  int lora_first_layer = -1;    // adapters on layers >= this; -1: by subset (LastN: the last last_layers layers, every other subset: all layers)
 };
 
 struct BertTrainModel {
@@ -135,9 +137,10 @@ void init_head(const BertTrainModel& m, uint64_t seed, const std::function<void(
 // The word table is never part of it.
 // `get(node)` returns the current value of a parameter. A trainable base tensor is written only when it differs bitwise from the
 // checkpoint's (so a head-only or LoRA run writes no encoder_delta at all, and a last-2-layers run writes just those layers).
+// `carry`: the delta this run started from (or nullptr): its tensors that this run does not train are written again unchanged.
 // Returns the names of the base tensors written.
 std::vector<std::string> save_encoder_delta(const std::string& dir, const std::string& base_model, const BertCheckpoint& ck, const BertTrainModel& m,
-                                            const std::function<Tensor(int)>& get);
+                                            const std::function<Tensor(int)>& get, const BertDelta* carry = nullptr);
 // head.safetensors of a saved folder (classifier.weight / classifier.bias), empty map when there is none.
 std::map<std::string, Tensor> load_head(const std::string& dir);
 

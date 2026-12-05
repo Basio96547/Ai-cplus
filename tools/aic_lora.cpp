@@ -20,12 +20,16 @@
 //
 // Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
 //   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
+//                         [--delta DIR: use the encoder fine-tuned by train-encoder (also for memory-add / memory-search / embed-eval)]
 //                         prints the vectors' head and, for several texts, the cosine similarity of every pair
 //   aic_lora memory-add   --model DIR --memory FILE --file FILE [--passage-prefix P] [--reindex 1]   (lines: id<TAB>text, or just text)
 //   aic_lora memory-search --model DIR --memory FILE --query TEXT [--k 5] [--min-score S] [--query-prefix P]
 //   aic_lora embed-eval   --model DIR --data FILE.tsv [--prefix P] [--max-len N] [--knn K]   (lines: label<TAB>text: leave-one-out nearest-neighbour
 //                         accuracy of the embeddings, texts/s and peak memory)
 //   e5 folders (name contains "e5") get "query: " / "passage: " automatically; --prefix / --query-prefix / --passage-prefix override.
+//
+// BERT-family encoder fine-tuning (classification / NER / contrastive embeddings), see engine/encoder_train_cli.h:
+//   aic_lora train-encoder --model DIR --task cls|ner|embed --data FILE [--out DIR] ...    aic_lora predict-encoder --model DIR --result DIR --text TEXT
 //
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
 #include <chrono>
@@ -59,6 +63,7 @@
 #include "nn/llama.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
+#include "engine/encoder_train_cli.h"
 #include <sys/resource.h>
 #include <thread>
 
@@ -353,6 +358,7 @@ EmbedOptions embed_options(const Args& a) {
   o.max_len = static_cast<int>(a.num("max-len", o.max_len));
   o.rows = static_cast<int>(a.num("rows", o.rows));
   o.normalize = a.num("normalize", 1) != 0;
+  o.delta_dir = a.str("delta");  // a train-encoder result folder: the fine-tuned encoder
   return o;
 }
 
@@ -489,12 +495,14 @@ void usage() {
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
+  std::fprintf(stderr, "%s", aic::engine::encoder_usage());
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
+    if (argc >= 2 && aic::engine::is_encoder_command(argv[1])) return aic::engine::run_encoder_command(argc, argv);  // own flag parser (--cpu has no value)
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

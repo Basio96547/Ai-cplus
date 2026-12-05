@@ -3,6 +3,8 @@
 #include <stdexcept>
 
 #include "backends/cpu/kernels.h"
+#include "backends/cpu/kernels_tensor.h"
+#include "core/tensor_ops.h"
 
 namespace aic {
 
@@ -93,6 +95,16 @@ void Executor::run() {
       case Op::Scale: K::scale(in(0), n.fattr, out, cnt); break;
       case Op::Silu: K::silu(in(0), out, cnt); break;
       case Op::SiluGrad: K::silu_grad(in(0), in(1), out, cnt); break;
+      // ---- tensor ----
+      AIC_TENSOR_OP_CASES {
+        const float* small[4];
+        std::vector<const float*> many;  // only Concat can have more than 4 inputs
+        const float** ins = small;
+        if (n.in.size() > 4) { many.resize(n.in.size()); ins = many.data(); }
+        for (size_t k = 0; k < n.in.size(); ++k) ins[k] = in(static_cast<int>(k));
+        K::run_tensor_op(g, n, ins, out);
+        break;
+      }
       case Op::RmsNorm: K::rmsnorm(in(0), in(1), out, n.shape[0], n.shape[1], n.fattr); break;
       case Op::RmsNormGradX: K::rmsnorm_gx(in(0), in(1), in(2), out, n.shape[0], n.shape[1], n.fattr); break;
       case Op::RmsNormGradW: K::rmsnorm_gw(in(0), in(1), out, shp(0)[0], shp(0)[1], n.fattr); break;

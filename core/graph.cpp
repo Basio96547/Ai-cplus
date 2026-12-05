@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "core/tensor.h"
+#include "core/tensor_ops.h"
 
 namespace aic {
 
@@ -15,6 +16,8 @@ const char* op_name(Op op) {
     case Op::Reshape: return "Reshape";
     case Op::Mul: return "Mul";                case Op::Scale: return "Scale";
     case Op::Silu: return "Silu";              case Op::RmsNorm: return "RmsNorm";
+    // ---- tensor ----
+    AIC_TENSOR_OP_CASES return tensor_op_name(op);
     case Op::Rope: return "Rope";              case Op::Attention: return "Attention";
     case Op::Embedding: return "Embedding";    case Op::SiluGrad: return "SiluGrad";
     case Op::RmsNormGradX: return "RmsNormGradX"; case Op::RmsNormGradW: return "RmsNormGradW";

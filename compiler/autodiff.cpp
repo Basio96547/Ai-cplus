@@ -1,4 +1,5 @@
 #include "compiler/autodiff.h"
+#include "compiler/autodiff_loss.h"
 
 #include <stdexcept>
 #include <string>
@@ -35,7 +36,7 @@ GradResult build_backward(Graph& g, int loss) {
         // d/dpred = 2(pred-target)/n; d/dtarget = 2(target-pred)/n = MseGrad with swapped operands
         if (needs[n.in[0]]) accumulate(n.in[0], g.add_node(Op::MseGrad, {n.in[0], n.in[1]}, g.node(n.in[0]).shape));
         if (needs[n.in[1]]) accumulate(n.in[1], g.add_node(Op::MseGrad, {n.in[1], n.in[0]}, g.node(n.in[1]).shape));
-      } else throw std::invalid_argument("autodiff: loss must be SoftmaxCE or Mse");
+      } else loss_root_backward(g, i, needs, accumulate);  // ---- loss ---- (loss-family ops, weighted sums of losses; throws for anything else)
       continue;
     }
     const int dy = grad[i];
@@ -107,6 +108,12 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::LayerNorm: case Op::Gelu: case Op::AttnBidir:  // encoder ops are forward-only: a silent wrong gradient is worse than a stop
         throw std::runtime_error(std::string("autodiff: ") + op_name(n.op) + " has no backward rule (inference-only op); "
                                  "keep everything upstream of it frozen or run the graph with compile(..., with_backward=false)");
+      // ---- loss ----
+      case Op::L2Normalize: case Op::SeqLogprob:
+      case Op::BceWithLogits: case Op::SoftmaxCELS: case Op::KlDivLogits: case Op::ContrastiveCE: case Op::TripletLoss:
+      case Op::HuberLoss: case Op::CosineEmbedLoss: case Op::DpoLoss:
+        loss_node_backward(g, n, dy, needs, accumulate);
+        break;
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");
     }

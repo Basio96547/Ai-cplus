@@ -1,5 +1,8 @@
 #include "backends/adreno/adreno_executor.h"
 
+#include "backends/adreno/loss_ops.h"
+#include "core/graph_loss.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -103,6 +106,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     if (n.op == Op::SoftmaxCE) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
     if (n.op == Op::RmsNormGradW) sr = std::max(sr, static_cast<size_t>(g.node(n.in[0]).shape[0]));
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
+    if (is_loss_family(n.op)) sr = std::max(sr, loss_scratch_floats(g, n));  // ---- loss ----
   }
   // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
   // [in][out] copy made once at upload time, so those products run on the coalesced 8x4 kernel.
@@ -366,6 +370,16 @@ void AdrenoExecutor::run() {
         dev_.launch("reduce_sum_scale", {c, 1.0f / static_cast<float>(c), scratch_r_, out}, {256}, {256}); break;
       }
       case Op::MseGrad: ew("mse_grad", {cnt, in(0), in(1), out}); break;
+      // ---- loss ----  (kernels: kernels_loss_src.cpp, launches: loss_ops.cpp)
+      case Op::L2Normalize: case Op::BceWithLogits: case Op::SoftmaxCELS: case Op::KlDivLogits: case Op::ContrastiveCE:
+      case Op::TripletLoss: case Op::HuberLoss: case Op::CosineEmbedLoss: case Op::SeqLogprob: case Op::DpoLoss:
+      case Op::L2NormalizeGrad: case Op::BceWithLogitsGrad: case Op::SoftmaxCELSGrad: case Op::KlDivLogitsGrad: case Op::ContrastiveCEGrad:
+      case Op::TripletLossGrad: case Op::HuberLossGrad: case Op::CosineEmbedLossGrad: case Op::SeqLogprobGrad: case Op::DpoLossGrad: {
+        cl_mem ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        launch_loss_node(dev_, g, n, out, ins, scratch_r_);
+        break;
+      }
       case Op::Mul: ew("mul", {cnt, in(0), in(1), out}); break;
       case Op::Scale: ew("scale_k", {cnt, in(0), n.fattr, out}); break;
       case Op::Silu: ew("silu", {cnt, in(0), out}); break;

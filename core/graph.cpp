@@ -27,6 +27,17 @@ const char* op_name(Op op) {
     case Op::Conv2dGradW: return "Conv2dGradW"; case Op::Conv2dGradB: return "Conv2dGradB";
     case Op::MaxPool2Grad: return "MaxPool2Grad"; case Op::SoftmaxCEGrad: return "SoftmaxCEGrad";
     case Op::MseGrad: return "MseGrad";
+    // ---- loss ----
+    case Op::L2Normalize: return "L2Normalize";            case Op::BceWithLogits: return "BceWithLogits";
+    case Op::SoftmaxCELS: return "SoftmaxCELS";            case Op::KlDivLogits: return "KlDivLogits";
+    case Op::ContrastiveCE: return "ContrastiveCE";        case Op::TripletLoss: return "TripletLoss";
+    case Op::HuberLoss: return "HuberLoss";                case Op::CosineEmbedLoss: return "CosineEmbedLoss";
+    case Op::SeqLogprob: return "SeqLogprob";              case Op::DpoLoss: return "DpoLoss";
+    case Op::L2NormalizeGrad: return "L2NormalizeGrad";    case Op::BceWithLogitsGrad: return "BceWithLogitsGrad";
+    case Op::SoftmaxCELSGrad: return "SoftmaxCELSGrad";    case Op::KlDivLogitsGrad: return "KlDivLogitsGrad";
+    case Op::ContrastiveCEGrad: return "ContrastiveCEGrad"; case Op::TripletLossGrad: return "TripletLossGrad";
+    case Op::HuberLossGrad: return "HuberLossGrad";        case Op::CosineEmbedLossGrad: return "CosineEmbedLossGrad";
+    case Op::SeqLogprobGrad: return "SeqLogprobGrad";      case Op::DpoLossGrad: return "DpoLossGrad";
     case Op::RopePos: return "RopePos";        case Op::KVWrite: return "KVWrite";
     case Op::AttnDecode: return "AttnDecode";
     case Op::LayerNorm: return "LayerNorm";    case Op::Gelu: return "Gelu";

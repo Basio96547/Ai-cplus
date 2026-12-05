@@ -10,7 +10,7 @@
 | الكتلة | المحتوى | الحالة |
 |---|---|---|
 | **A. مفكك Llama** | RMSNorm، RoPE، GQA، SwiGLU، LoRA، KV-cache | ✅ |
-| **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | 🔧 (3 عمليات) |
+| **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🔧 الارتداد للتدريب (SimCSE / رأس لكل توكن) |
 | **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🔧 (conv موجود لكن بنواة بطيئة) |
 | **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | 🔧 |
 | **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🔧 (يتبع B وC) |
@@ -23,10 +23,10 @@
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
 | تصنيف نص (مشاعر/نية/سبام) | Qwen3-0.6B + رأس تصنيف | A | ✅ `train --data` + `predict` |
-| | MiniLM (L6/L12)، e5-small | B | 🔧 |
+| | MiniLM (L6/L12)، e5-small | B | 🟡 الشيفرة جاهزة (`aic_lora embed-eval`)؛ لم يُجرَّب بأوزان حقيقية بعد |
 | استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🔧 |
 | إجابة أسئلة | Qwen3 توليدي؛ MiniLM/MARBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
-| بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | 🔧 |
+| بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | 🟡 `aic_embedder_*` و`aic_memory_*` في الواجهة C + أوامر `embed` / `memory-add` / `memory-search`؛ ينقص اختبار بأوزان e5 الحقيقية على الهاتف |
 | نماذج لغوية ومحادثة | Qwen3-0.6B (نموذج اللغة الوحيد في الخطة) | A | 🟡 q_norm/k_norm وhead_dim صريح قيد الإضافة والتحقق مقابل transformers |
 | تلخيص / ترجمة / إعادة صياغة | Qwen3 (SFT)؛ Flan-T5-small، Marian | A ✅ / D 🔧 | 🟡 |
 | تصحيح إملائي ونحوي | Qwen3 (SFT)، Flan-T5-small | A / D | 🟡 |

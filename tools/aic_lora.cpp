@@ -17,6 +17,15 @@
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
 //
+// Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
+//   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
+//                         prints the vectors' head and, for several texts, the cosine similarity of every pair
+//   aic_lora memory-add   --model DIR --memory FILE --file FILE [--passage-prefix P] [--reindex 1]   (lines: id<TAB>text, or just text)
+//   aic_lora memory-search --model DIR --memory FILE --query TEXT [--k 5] [--min-score S] [--query-prefix P]
+//   aic_lora embed-eval   --model DIR --data FILE.tsv [--prefix P] [--max-len N] [--knn K]   (lines: label<TAB>text: leave-one-out nearest-neighbour
+//                         accuracy of the embeddings, texts/s and peak memory)
+//   e5 folders (name contains "e5") get "query: " / "passage: " automatically; --prefix / --query-prefix / --passage-prefix override.
+//
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
 #include <chrono>
 #include <cmath>
@@ -30,11 +39,14 @@
 #include <string>
 
 #include <algorithm>
+#include <cctype>
 #include <csignal>
 #include <vector>
 
 #include "backends/adreno/adreno_executor.h"
+#include "engine/embed.h"
 #include "engine/engine.h"
+#include "engine/semantic_memory.h"
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
@@ -249,12 +261,166 @@ int cmd_make_tiny(const Args& a) {
   return 0;
 }
 
+// ---- sentence embeddings -----------------------------------------------------------------------------------
+std::vector<std::string> read_lines(const std::string& path) {
+  std::ifstream f(path);
+  if (!f) throw std::runtime_error("cannot read " + path);
+  std::vector<std::string> out;
+  std::string l;
+  while (std::getline(f, l)) {
+    if (out.empty() && l.rfind("\xEF\xBB\xBF", 0) == 0) l.erase(0, 3);
+    while (!l.empty() && (l.back() == '\r' || l.back() == '\n')) l.pop_back();
+    if (!l.empty()) out.push_back(l);
+  }
+  return out;
+}
+
+bool is_e5(const std::string& model_dir) {
+  std::string n = fs::path(model_dir).filename().string();
+  if (n.empty()) n = fs::path(model_dir).parent_path().filename().string();  // trailing slash
+  std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return n.find("e5") != std::string::npos;
+}
+
+EmbedOptions embed_options(const Args& a) {
+  EmbedOptions o;
+  o.max_len = static_cast<int>(a.num("max-len", o.max_len));
+  o.rows = static_cast<int>(a.num("rows", o.rows));
+  o.normalize = a.num("normalize", 1) != 0;
+  return o;
+}
+
+double cosine(const std::vector<float>& x, const std::vector<float>& y) {
+  double d = 0, nx = 0, ny = 0;
+  for (size_t i = 0; i < x.size(); ++i) { d += static_cast<double>(x[i]) * y[i]; nx += static_cast<double>(x[i]) * x[i]; ny += static_cast<double>(y[i]) * y[i]; }
+  return nx > 0 && ny > 0 ? d / std::sqrt(nx * ny) : 0;
+}
+
+int cmd_embed(const Args& a, Session& s) {
+  std::vector<std::string> texts;
+  if (a.has("file")) texts = read_lines(a.str("file"));
+  else if (a.has("text")) texts.push_back(a.str("text"));
+  if (texts.empty()) throw std::runtime_error("give --text TEXT or --file FILE (one text per line)");
+  const std::string prefix = a.has("prefix") ? a.str("prefix") : is_e5(a.str("model")) ? "query: " : "";
+  const auto t0 = std::chrono::steady_clock::now();
+  Embedder e(s, a.str("model"), embed_options(a));
+  const double load_s = seconds_since(t0);
+  const auto t1 = std::chrono::steady_clock::now();
+  const auto v = e.embed(texts, prefix);
+  const double s_embed = seconds_since(t1);
+  std::printf("dimension %d, max_len %d, prefix \"%s\"; loaded in %.2fs, %zu texts embedded in %.2fs (first call includes kernel compilation)\n", e.dim(), e.max_len(), prefix.c_str(), load_s, texts.size(), s_embed);
+  for (size_t i = 0; i < v.size() && i < 20; ++i) {
+    std::printf("[%zu] %s\n     [", i, texts[i].substr(0, 60).c_str());
+    for (size_t k = 0; k < 6 && k < v[i].size(); ++k) std::printf("%s%.4f", k ? ", " : "", static_cast<double>(v[i][k]));
+    std::printf(", ...]\n");
+  }
+  if (v.size() >= 2 && v.size() <= 8) {
+    std::printf("cosine similarity:\n");
+    for (size_t i = 0; i < v.size(); ++i) { for (size_t k = 0; k < v.size(); ++k) std::printf(" %6.3f", cosine(v[i], v[k])); std::printf("\n"); }
+  }
+  if (a.has("out")) {
+    std::ofstream f(a.str("out"));
+    if (!f) throw std::runtime_error("cannot write " + a.str("out"));
+    f << "{\"dim\":" << e.dim() << ",\"vectors\":[";
+    for (size_t i = 0; i < v.size(); ++i) {
+      f << (i ? ",[" : "[");
+      for (size_t k = 0; k < v[i].size(); ++k) { char b[40]; std::snprintf(b, sizeof b, "%.9g", static_cast<double>(v[i][k])); f << (k ? "," : "") << b; }
+      f << "]";
+    }
+    f << "]}\n";
+    std::printf("vectors written to %s\n", a.str("out").c_str());
+  }
+  return 0;
+}
+
+MemoryOptions memory_options(const Args& a) {
+  MemoryOptions m;
+  m.path = a.str("memory");
+  const bool e5 = is_e5(a.str("model"));
+  m.query_prefix = a.has("query-prefix") ? a.str("query-prefix") : e5 ? "query: " : "";
+  m.passage_prefix = a.has("passage-prefix") ? a.str("passage-prefix") : e5 ? "passage: " : "";
+  return m;
+}
+
+int cmd_memory_add(const Args& a, Session& s) {
+  if (!a.has("memory") || !a.has("file")) throw std::runtime_error("memory-add needs --memory FILE and --file FILE");
+  Embedder e(s, a.str("model"), embed_options(a));
+  SemanticMemory mem(e, memory_options(a), a.num("reindex", 0) != 0);
+  std::vector<SemanticMemory::Item> items;
+  size_t n = 0;
+  for (const std::string& l : read_lines(a.str("file"))) {
+    ++n;
+    const size_t tab = l.find('\t');
+    if (tab == std::string::npos) items.push_back({"line" + std::to_string(n), l});
+    else items.push_back({l.substr(0, tab), l.substr(tab + 1)});
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  mem.add(items);
+  std::printf("%zu texts added in %.2fs; the memory %s holds %zu items\n", items.size(), seconds_since(t0), a.str("memory").c_str(), mem.size());
+  return 0;
+}
+
+int cmd_memory_search(const Args& a, Session& s) {
+  if (!a.has("memory") || !a.has("query")) throw std::runtime_error("memory-search needs --memory FILE and --query TEXT");
+  Embedder e(s, a.str("model"), embed_options(a));
+  SemanticMemory mem(e, memory_options(a), a.num("reindex", 0) != 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto hits = mem.search(a.str("query"), static_cast<size_t>(std::max(1.0, a.num("k", 5))), static_cast<float>(a.num("min-score", -2)));
+  std::printf("%zu of %zu items, %.0f ms\n", hits.size(), mem.size(), 1000 * seconds_since(t0));
+  for (const auto& h : hits) std::printf("  %.3f  %-16s %s\n", static_cast<double>(h.score), h.id.c_str(), h.text.substr(0, 90).c_str());
+  return 0;
+}
+
+// Leave-one-out nearest-neighbour accuracy on a labelled file: how well do the vectors separate the classes, without any training?
+int cmd_embed_eval(const Args& a, Session& s) {
+  std::vector<std::string> labels, texts;
+  for (const std::string& l : read_lines(a.str("data"))) {
+    const size_t tab = l.find('\t');
+    if (tab == std::string::npos || tab == 0) continue;
+    labels.push_back(l.substr(0, tab));
+    texts.push_back(l.substr(tab + 1));
+  }
+  if (texts.size() < 4) throw std::runtime_error("--data needs lines \"label<TAB>text\" (at least 4)");
+  std::map<std::string, int> per_label;
+  for (const std::string& l : labels) ++per_label[l];
+  if (per_label.size() < 2) throw std::runtime_error("--data holds a single label");
+  const std::string prefix = a.has("prefix") ? a.str("prefix") : is_e5(a.str("model")) ? "query: " : "";
+  const auto t0 = std::chrono::steady_clock::now();
+  Embedder e(s, a.str("model"), embed_options(a));
+  const double load_s = seconds_since(t0);
+  const auto t1 = std::chrono::steady_clock::now();
+  const auto v = e.embed(texts, prefix);
+  const double embed_s = seconds_since(t1);
+  const size_t N = v.size(), K = static_cast<size_t>(std::max(1.0, a.num("knn", 5)));
+  size_t hit1 = 0, hitk = 0;
+  for (size_t i = 0; i < N; ++i) {
+    std::vector<std::pair<double, size_t>> sim;
+    for (size_t k = 0; k < N; ++k) if (k != i) sim.push_back({cosine(v[i], v[k]), k});
+    std::sort(sim.begin(), sim.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+    hit1 += labels[sim[0].second] == labels[i];
+    std::map<std::string, double> vote;
+    for (size_t r = 0; r < K && r < sim.size(); ++r) vote[labels[sim[r].second]] += std::max(0.0, sim[r].first);
+    std::string best;
+    double bw = -1;
+    for (const auto& [lab, w] : vote) if (w > bw) { bw = w; best = lab; }
+    hitk += best == labels[i];
+  }
+  std::printf("examples: %zu, labels:", N);
+  for (const auto& [l, c] : per_label) std::printf(" %s=%d", l.c_str(), c);
+  std::printf("\nprefix \"%s\", dimension %d, max_len %d\n", prefix.c_str(), e.dim(), e.max_len());
+  std::printf("nearest-neighbour accuracy (leave-one-out): 1-NN %.1f%%, %zu-NN %.1f%%\n", 100.0 * static_cast<double>(hit1) / static_cast<double>(N), K, 100.0 * static_cast<double>(hitk) / static_cast<double>(N));
+  std::printf("speed: %.1f texts/s (%.2fs for %zu texts, first call includes kernel compilation), model load %.2fs\n", static_cast<double>(N) / embed_s, embed_s, N, load_s);
+  std::printf("peak memory: %.0f MB\n", peak_rss_mb());
+  return 0;
+}
+
 void usage() {
   std::fprintf(stderr,
                "usage:\n"
                "  aic_lora train    --model DIR --text FILE [--out DIR] [--adapter DIR] [--steps N] [--rank R] [--alpha A] [--lr X] [--batch B] [--seq S] [--accum N] [--clip G]\n"
                "  aic_lora eval     --model DIR --text FILE [--adapter DIR] [--seq S] [--batches N]\n"
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
+               "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n");
 }
 
@@ -267,11 +433,13 @@ int main(int argc, char** argv) {
     if (a.mode == "thermal") return cmd_thermal();
     if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
-    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict") { usage(); return 1; }
+    const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
+    if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");
-    if (a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !a.has("text") && !(a.mode == "train" && (a.has("data") || a.has("sft")))) throw std::runtime_error("--text FILE is required");
+    if (a.mode == "embed-eval" && !a.has("data")) throw std::runtime_error("--data FILE.tsv (label<TAB>text) is required");
+    if (!embed_mode && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !a.has("text") && !(a.mode == "train" && (a.has("data") || a.has("sft")))) throw std::runtime_error("--text FILE is required");
     if (a.mode == "generate" && !a.has("prompt")) throw std::runtime_error("--prompt TEXT is required");
-    const double share = a.num("gpu-share", a.mode == "profile" ? 1.0 : 0.75), slice = a.num("slice-ms", 6.0);
+    const double share = a.num("gpu-share", a.mode == "profile" || a.mode == "embed-eval" ? 1.0 : 0.75), slice = a.num("slice-ms", 6.0);
     Session session;
     try { session = open_session(share, slice); } catch (const std::exception& e) { std::fprintf(stderr, "no OpenCL device: %s\n", e.what()); return 2; }
     std::printf("device: %s\n", session.dev->name().c_str());
@@ -282,6 +450,10 @@ int main(int argc, char** argv) {
     if (a.mode == "eval") return cmd_eval(a, session);
     if (a.mode == "profile") return cmd_profile(a, session);
     if (a.mode == "predict") return cmd_predict(a, session);
+    if (a.mode == "embed") return cmd_embed(a, session);
+    if (a.mode == "memory-add") return cmd_memory_add(a, session);
+    if (a.mode == "memory-search") return cmd_memory_search(a, session);
+    if (a.mode == "embed-eval") return cmd_embed_eval(a, session);
     return cmd_generate(a, session);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

@@ -35,6 +35,12 @@ constexpr int kXAttnMaxD = 128;    // the GPU kernels keep one query head in loc
 constexpr int kXAttnMaxT = 1536;   // longest Tq / Tk on the GPU (a Whisper encoder has 1500 frames; one score row lives in local memory)
 
 const char* xattn_op_name(Op op);  // nullptr when `op` is not part of the family
+inline bool is_xattn_op(Op op) {
+  switch (op) {
+    AIC_XATTN_OP_CASES return true;
+    default: return false;
+  }
+}
 
 struct XAttnDims {
   int64_t B = 0;

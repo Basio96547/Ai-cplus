@@ -51,8 +51,19 @@ struct Ctx {
   double work() const { return static_cast<double>(d.B) * d.Tq * d.Tk * d.H * d.D; }
 };
 
-// softmax statistics of one (query row, head): scores of the visible keys into s, returns the number of keys
-inline int row_scores(const Ctx& c, const float* q, const float* k, int64_t b, int i, int h, const float* qq, float* s, float* mx_out) {
+// Work item id -> (head, query row). Head-major: consecutive items share one head's K / V, which stays in cache.
+struct Item { int h; int64_t r; int64_t b; int i; };
+inline Item item_of(const XAttnDims& d, int64_t id) {
+  Item t;
+  t.h = static_cast<int>(id / d.rows());
+  t.r = id % d.rows();
+  t.b = t.r / d.Tq;
+  t.i = static_cast<int>(t.r % d.Tq);
+  return t;
+}
+
+// scores of the visible keys into s (scaled), returns the number of keys and the maximum
+inline int row_scores(const Ctx& c, const float* k, int64_t b, int i, int h, const float* qq, float* s, float* mx_out) {
   const int lim = c.limit(b, i);
   float mx = -INFINITY;
   const int64_t stride = c.d.stride();
@@ -60,7 +71,6 @@ inline int row_scores(const Ctx& c, const float* q, const float* k, int64_t b, i
     s[j] = c.d.scale * dot(qq, k + (b * c.d.Tk + j) * stride + static_cast<int64_t>(h) * c.d.D, c.d.D);
     mx = std::max(mx, s[j]);
   }
-  (void)q;
   *mx_out = mx;
   return lim;
 }
@@ -69,30 +79,33 @@ void fwd_or_lse(const Ctx& c, const float* q, const float* k, const float* v, fl
   const XAttnDims& d = c.d;
   const int64_t stride = d.stride();
   parallel_for(d.rows() * d.H, c.work(), [&](int64_t id) {
-    thread_local std::vector<float> s;
+    thread_local std::vector<float> s, acc;
     if (s.size() < static_cast<size_t>(d.Tk)) s.resize(static_cast<size_t>(d.Tk));
-    const int64_t r = id / d.H;
-    const int h = static_cast<int>(id % d.H), b = r / d.Tq, i = static_cast<int>(r % d.Tq);
-    const float* qq = q + r * stride + static_cast<int64_t>(h) * d.D;
+    if (acc.size() < static_cast<size_t>(d.D)) acc.resize(static_cast<size_t>(d.D));
+    const Item t = item_of(d, id);
+    const float* qq = q + t.r * stride + static_cast<int64_t>(t.h) * d.D;
     float mx;
-    const int lim = row_scores(c, q, k, b, i, h, qq, s.data(), &mx);
-    float* out = o ? o + r * stride + static_cast<int64_t>(h) * d.D : nullptr;
+    const int lim = row_scores(c, k, t.b, t.i, t.h, qq, s.data(), &mx);
+    float* out = o ? o + t.r * stride + static_cast<int64_t>(t.h) * d.D : nullptr;
+    const int64_t li = t.r * d.H + t.h;  // lse layout: [row, head]
     if (lim == 0) {
-      if (lse) lse[id] = 0.0f;
+      if (lse) lse[li] = 0.0f;
       if (out) std::fill(out, out + d.D, 0.0f);
       return;
     }
     double se = 0.0;
     for (int j = 0; j < lim; ++j) { s[static_cast<size_t>(j)] = std::exp(s[static_cast<size_t>(j)] - mx); se += s[static_cast<size_t>(j)]; }
-    if (lse) lse[id] = mx + static_cast<float>(std::log(se));
+    if (lse) lse[li] = mx + static_cast<float>(std::log(se));
     if (!out) return;
-    std::vector<double> acc(static_cast<size_t>(d.D), 0.0);
+    std::fill(acc.begin(), acc.begin() + d.D, 0.0f);
+    float* a = acc.data();
     for (int j = 0; j < lim; ++j) {
-      const float* vv = v + (b * d.Tk + j) * stride + static_cast<int64_t>(h) * d.D;
-      const double p = s[static_cast<size_t>(j)];
-      for (int x = 0; x < d.D; ++x) acc[static_cast<size_t>(x)] += p * vv[x];
+      const float* vv = v + (t.b * d.Tk + j) * stride + static_cast<int64_t>(t.h) * d.D;
+      const float p = s[static_cast<size_t>(j)];
+      for (int x = 0; x < d.D; ++x) a[x] += p * vv[x];
     }
-    for (int x = 0; x < d.D; ++x) out[x] = static_cast<float>(acc[static_cast<size_t>(x)] / se);
+    const float inv = static_cast<float>(1.0 / se);
+    for (int x = 0; x < d.D; ++x) out[x] = a[x] * inv;
   });
 }
 
@@ -110,18 +123,20 @@ void grad_q(const Ctx& c, const float* q, const float* k, const float* v, const 
   const XAttnDims& d = c.d;
   const int64_t stride = d.stride();
   parallel_for(d.rows() * d.H, 3.0 * c.work(), [&](int64_t id) {
-    const int64_t r = id / d.H;
-    const int h = static_cast<int>(id % d.H), b = r / d.Tq, i = static_cast<int>(r % d.Tq);
-    const int64_t o = r * stride + static_cast<int64_t>(h) * d.D;
-    std::vector<double> acc(static_cast<size_t>(d.D), 0.0);
-    const int lim = c.limit(b, i);
+    thread_local std::vector<float> acc;
+    if (acc.size() < static_cast<size_t>(d.D)) acc.resize(static_cast<size_t>(d.D));
+    const Item t = item_of(d, id);
+    const int64_t o = t.r * stride + static_cast<int64_t>(t.h) * d.D, li = t.r * d.H + t.h;
+    std::fill(acc.begin(), acc.begin() + d.D, 0.0f);
+    float* a = acc.data();
+    const int lim = c.limit(t.b, t.i);
     for (int j = 0; j < lim; ++j) {
-      const int64_t at = (b * d.Tk + j) * stride + static_cast<int64_t>(h) * d.D;
-      const float p = std::exp(d.scale * dot(q + o, k + at, d.D) - lse[id]);
-      const float ds = p * (dot(dO + o, v + at, d.D) - rd[id]) * d.scale;
-      for (int x = 0; x < d.D; ++x) acc[static_cast<size_t>(x)] += static_cast<double>(ds) * k[at + x];
+      const int64_t at = (t.b * d.Tk + j) * stride + static_cast<int64_t>(t.h) * d.D;
+      const float p = std::exp(d.scale * dot(q + o, k + at, d.D) - lse[li]);
+      const float ds = p * (dot(dO + o, v + at, d.D) - rd[li]) * d.scale;
+      for (int x = 0; x < d.D; ++x) a[x] += ds * k[at + x];
     }
-    for (int x = 0; x < d.D; ++x) dq[o + x] = static_cast<float>(acc[static_cast<size_t>(x)]);
+    for (int x = 0; x < d.D; ++x) dq[o + x] = a[x];
   });
 }
 
@@ -131,24 +146,29 @@ void grad_kv(const Ctx& c, bool want_k, const float* q, const float* k, const fl
              float* out) {
   const XAttnDims& d = c.d;
   const int64_t stride = d.stride();
-  parallel_for(static_cast<int64_t>(d.B) * d.Tk * d.H, 3.0 * c.work(), [&](int64_t id) {
-    const int64_t row = id / d.H;
-    const int h = static_cast<int>(id % d.H), b = row / d.Tk, j = static_cast<int>(row % d.Tk);
+  const int64_t krows = static_cast<int64_t>(d.B) * d.Tk;
+  parallel_for(krows * d.H, 3.0 * c.work(), [&](int64_t id) {
+    thread_local std::vector<float> acc;
+    if (acc.size() < static_cast<size_t>(d.D)) acc.resize(static_cast<size_t>(d.D));
+    const int h = static_cast<int>(id / krows);
+    const int64_t row = id % krows, b = row / d.Tk;
+    const int j = static_cast<int>(row % d.Tk);
     const int64_t at = row * stride + static_cast<int64_t>(h) * d.D;
-    std::vector<double> acc(static_cast<size_t>(d.D), 0.0);
+    std::fill(acc.begin(), acc.begin() + d.D, 0.0f);
+    float* a = acc.data();
     if (j < c.nv(b)) {
       for (int i = d.causal ? j : 0; i < d.Tq; ++i) {
         const int64_t qr = b * d.Tq + i, qo = qr * stride + static_cast<int64_t>(h) * d.D, li = qr * d.H + h;
         const float p = std::exp(d.scale * dot(q + qo, k + at, d.D) - lse[li]);
         if (want_k) {
           const float ds = p * (dot(dO + qo, v + at, d.D) - rd[li]) * d.scale;
-          for (int x = 0; x < d.D; ++x) acc[static_cast<size_t>(x)] += static_cast<double>(ds) * q[qo + x];
+          for (int x = 0; x < d.D; ++x) a[x] += ds * q[qo + x];
         } else {
-          for (int x = 0; x < d.D; ++x) acc[static_cast<size_t>(x)] += static_cast<double>(p) * dO[qo + x];
+          for (int x = 0; x < d.D; ++x) a[x] += p * dO[qo + x];
         }
       }
     }
-    for (int x = 0; x < d.D; ++x) out[at + x] = static_cast<float>(acc[static_cast<size_t>(x)]);
+    for (int x = 0; x < d.D; ++x) out[at + x] = a[x];
   });
 }
 

@@ -50,6 +50,7 @@
 #include "engine/semantic_memory.h"
 #include "io/audio.h"
 #include "io/image.h"
+#include "io/image_decode.h"
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
@@ -286,21 +287,12 @@ int cmd_melspec(const Args& a) {
 }
 
 // Photo -> the float32 tensor a vision model takes (raw little-endian CHW floats, no header); prints the shape.
-// Decoding JPEG is not part of this build: PNG, BMP and PNM files only.
+// PNG, BMP, PNM and JPEG (phone photos are rotated upright from their EXIF orientation).
 int cmd_imgprep(const Args& a) {
   if (!a.has("image") || !a.has("out")) throw std::runtime_error("imgprep needs --image FILE and --out FILE.f32");
   io::Preset preset;
   if (!io::parse_preset(a.str("preset", "imagenet"), &preset)) throw std::runtime_error("--preset must be imagenet, clip, half or raw01");
-  const std::string bytes = io::read_file(a.str("image"));
-  const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
-  io::Image img;
-  switch (io::detect_format(p, bytes.size())) {
-    case io::Format::Png: img = io::decode_png(p, bytes.size()); break;
-    case io::Format::Bmp: img = io::decode_bmp(p, bytes.size()); break;
-    case io::Format::Pnm: img = io::decode_pnm(p, bytes.size()); break;
-    case io::Format::Jpeg: throw std::runtime_error("JPEG decoding is not available here; convert the photo to PNG first");
-    default: throw std::runtime_error("unrecognised image format (need PNG, BMP or PNM)");
-  }
+  const io::Image img = io::decode_image_file(a.str("image"));
   const Tensor t = io::preprocess(img, preset, static_cast<int>(a.num("size", 224)));
   std::ofstream f(a.str("out"), std::ios::binary);
   f.write(reinterpret_cast<const char*>(t.data()), static_cast<std::streamsize>(t.numel() * sizeof(float)));

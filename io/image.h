@@ -1,8 +1,8 @@
 #pragma once
 // Image input pipeline, part 1: PNG / BMP / PNM decoding (no third-party code, own inflate) and the preprocessing that
 // turns a phone photo or screenshot into the float tensor a conv net or a ViT / CLIP model expects.
-// JPEG is only *detected* here (detect_format); decoding it lives elsewhere, and there is deliberately no
-// decode_image() dispatcher in this file.
+// JPEG is only *detected* here (detect_format); its decoder is io/jpeg.h, and io/image_decode.h is the single
+// decode_image() entry point for all four formats.
 //
 // Pixels are interleaved 8-bit HWC. channels is 1 (gray), 3 (RGB) or 4 (RGBA); 16-bit sources keep their high byte
 // (that is what Pillow does for 16-bit RGB, and what makes sense for 16-bit gray, where Pillow's convert("L") would

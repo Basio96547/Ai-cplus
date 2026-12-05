@@ -9,6 +9,7 @@
 #include "backends/cpu/kernels_index.h"
 #include "core/index_ops.h"
 #include "backends/cpu/kernels_vision.h"
+#include "backends/cpu/kernels_loss.h"
 
 namespace aic {
 
@@ -114,6 +115,16 @@ void Executor::run() {
       case Op::MaxPool2Grad: { const auto& s = shp(0); K::maxpool2_grad(in(0), in(1), out, s[0], s[1], s[2], s[3]); break; }
       case Op::SoftmaxCEGrad: K::softmax_ce_grad(in(0), in(1), out, shp(0)[0], shp(0)[1]); break;
       case Op::MseGrad: K::mse_grad(in(0), in(1), out, cnt); break;
+      // ---- loss ----
+      case Op::L2Normalize: case Op::BceWithLogits: case Op::SoftmaxCELS: case Op::KlDivLogits: case Op::ContrastiveCE:
+      case Op::TripletLoss: case Op::HuberLoss: case Op::CosineEmbedLoss: case Op::SeqLogprob: case Op::DpoLoss:
+      case Op::L2NormalizeGrad: case Op::BceWithLogitsGrad: case Op::SoftmaxCELSGrad: case Op::KlDivLogitsGrad: case Op::ContrastiveCEGrad:
+      case Op::TripletLossGrad: case Op::HuberLossGrad: case Op::CosineEmbedLossGrad: case Op::SeqLogprobGrad: case Op::DpoLossGrad: {
+        const float* ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        cpu::run_loss_node(g, n, ins, out);
+        break;
+      }
       case Op::Mul: K::mul(in(0), in(1), out, cnt); break;
       case Op::Scale: K::scale(in(0), n.fattr, out, cnt); break;
       case Op::Silu: K::silu(in(0), out, cnt); break;

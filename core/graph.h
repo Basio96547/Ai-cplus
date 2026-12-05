@@ -85,6 +85,28 @@ enum class Op : uint8_t {
   MaskKeep,           // (mask, dy): dy where mask != 0 (a1 = 1) or where mask == 0 (a1 = 0), else 0; attrs: a0 = inner
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar
+  // ---- loss ----  (definitions and attribute layout: core/graph_loss.h; builders: core/graph_loss.cpp)
+  L2Normalize,        // x[R,D] -> rows scaled to unit length (F.normalize); fattr = eps
+  BceWithLogits,      // logits, targets[, pos_weight[C]] -> scalar mean over all elements
+  SoftmaxCELS,        // logits[R,V], labels[R] -> scalar; cross entropy with label smoothing (labels outside [0,V) ignored)
+  KlDivLogits,        // student[R,V], teacher[R,V][, mask[R]] -> scalar; T^2 * KL(teacher || student) on softmax(./T)
+  ContrastiveCE,      // S1[B,B][, S2[B,M]] -> scalar; InfoNCE on a similarity matrix (positives on the diagonal of S1)
+  TripletLoss,        // anchor, positive, negative [B,D] -> scalar; margin ranking on euclidean or cosine distance
+  HuberLoss,          // pred, target -> scalar; Huber / smooth-L1
+  CosineEmbedLoss,    // x1[B,D], x2[B,D], y[B] (+1 / -1) -> scalar
+  SeqLogprob,         // logits[R,V], labels[R] -> [R/T]: sum over each sequence of log p(label); labels outside [0,V) ignored
+  DpoLoss,            // policy / reference sequence log-probs -> scalar (Direct Preference Optimisation)
+  // gradient ops: the forward node's attributes are copied, attr[7] = which input the gradient is for
+  L2NormalizeGrad,    // (x, dy)
+  BceWithLogitsGrad,  // (logits, targets[, pos_weight])
+  SoftmaxCELSGrad,    // (logits, labels)
+  KlDivLogitsGrad,    // (student, teacher[, mask])
+  ContrastiveCEGrad,  // (S1[, S2])
+  TripletLossGrad,    // (anchor, positive, negative)
+  HuberLossGrad,      // (pred, target)
+  CosineEmbedLossGrad,// (x1, x2, y)
+  SeqLogprobGrad,     // (logits, labels, dy[R/T])
+  DpoLossGrad,        // (the forward op's inputs)
   // backward-only ops
   SumRows,      // [M,N] -> [N]
   ReluGrad,     // (x, dy)
@@ -179,6 +201,20 @@ class Graph {
   int reshape(int x, std::vector<int64_t> shape);
   int softmax_ce(int logits, int labels);
   int mse(int pred, int target);
+  // ---- loss ----  (exact definitions: core/graph_loss.h; every loss returns a [1] node)
+  int l2_normalize(int x, float eps = 1e-12f);
+  int bce_with_logits(int logits, int targets, int pos_weight = -1);
+  int softmax_ce_ls(int logits, int labels, float smoothing);
+  int kl_div_logits(int student, int teacher, float temperature, int mask = -1);
+  int info_nce(int a, int b, float temperature, bool symmetric = true);
+  int info_nce_bank(int a, int b, int bank, float temperature);
+  int triplet_loss(int anchor, int positive, int negative, float margin, bool cosine = false);
+  int huber_loss(int pred, int target, float delta);
+  int smooth_l1(int pred, int target, float beta);
+  int cosine_embedding_loss(int x1, int x2, int y, float margin = 0.0f);
+  int seq_logprob(int logits, int labels, int T);
+  int dpo_loss(int pi_chosen, int pi_rejected, int ref_chosen, int ref_rejected, float beta, float label_smoothing = 0.0f);
+  int dpo_loss_packed(int pi, int ref, float beta, float label_smoothing = 0.0f);
   int add(int a, int b);
   int mul(int a, int b);
   int scale(int x, float s);

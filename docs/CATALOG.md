@@ -11,7 +11,7 @@
 |---|---|---|
 | **A. مفكك Llama** | RMSNorm، RoPE، GQA، SwiGLU، LoRA، KV-cache | ✅ |
 | **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🔧 الارتداد للتدريب (SimCSE / رأس لكل توكن) |
-| **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🔧 (conv موجود لكن بنواة بطيئة) |
+| **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🟡 عائلة conv (conv2d بكل خياراته، conv1d، conv_transpose، SAME) أمامي وخلفي على CPU وOpenCL ومطابقة لـ PyTorch (58 حالة)؛ وعمليات الموتّرات (بث، اختزال، permute، concat، slice)؛ ينقص: التجميع والتطبيع والتصغير/التكبير (قيد المراجعة) وقياس السرعة على Adreno |
 | **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | 🔧 |
 | **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🔧 (يتبع B وC) |
 | **F. UNet/Diffusion** | conv + GroupNorm + انتباه + تضمين خطوة الزمن | 🔧⛔ ثقيل (سقف 1 GiB للذاكرة المفردة) |
@@ -27,7 +27,7 @@
 | استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🔧 |
 | إجابة أسئلة | Qwen3 توليدي؛ MiniLM/MARBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
 | بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | 🟡 `aic_embedder_*` و`aic_memory_*` في الواجهة C + أوامر `embed` / `memory-add` / `memory-search`؛ ينقص اختبار بأوزان e5 الحقيقية على الهاتف |
-| نماذج لغوية ومحادثة | Qwen3-0.6B (نموذج اللغة الوحيد في الخطة) | A | 🟡 q_norm/k_norm وhead_dim صريح قيد الإضافة والتحقق مقابل transformers |
+| نماذج لغوية ومحادثة | Qwen3-0.6B (نموذج اللغة الوحيد في الخطة) | A | 🟡 البنية مطابقة لـ transformers بأوزان عشوائية (q_norm/k_norm وhead_dim صريح، على CPU وGPU، مع LoRA)؛ لم يُجرَّب بأوزان Qwen3 الحقيقية |
 | تلخيص / ترجمة / إعادة صياغة | Qwen3 (SFT)؛ Flan-T5-small، Marian | A ✅ / D 🔧 | 🟡 |
 | تصحيح إملائي ونحوي | Qwen3 (SFT)، Flan-T5-small | A / D | 🟡 |
 
@@ -126,13 +126,13 @@ Qwen3-0.6B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة سياسة)
 
 ## نماذج صغيرة متعددة اللغات (مسح من Hugging Face)
 
-القاعدة: للعربية اختر نموذجاً متعدد اللغات (Qwen3 افتراضياً). الدعم الحالي في المحرك (لتصغير أي نموذج متعدد اللغات: `python3 scripts/prune_vocab.py SRC DST` يُبقي الإنجليزية والعربية ويحذف جدول بقية اللغات ✅):
+القاعدة: للعربية اختر نموذجاً متعدد اللغات (Qwen3 افتراضياً). الدعم الحالي في المحرك (لتصغير أي نموذج متعدد اللغات: `python3 scripts/prune_vocab.py SRC DST` يُبقي الإنجليزية والعربية ويحذف جدول بقية اللغات ✅ — يدعم عائلات BPE بايتي وSentencePiece وUnigram وWordPiece وWhisper، ومُتحقَّق بنماذج عشوائية من transformers (لوجتس مطابقة بالبت)):
 
 | النموذج | الحجم | معمارية | هل يعمل المحرك؟ | ما ينقص |
 |---|---|---|---|---|
-| Qwen3-0.6B | ~0.75B، 28 طبقة، hidden 1024، 16/8، head_dim 128 صريح | Qwen3 (q_norm/k_norm) | 🟡 قيد الإضافة | RMSNorm على q وk، `head_dim` صريح؛ والتحقق مقابل transformers بأوزان عشوائية |
+| Qwen3-0.6B | ~0.75B، 28 طبقة، hidden 1024، 16/8، head_dim 128 صريح | Qwen3 (q_norm/k_norm) | 🟡 الشيفرة جاهزة ومُتحقَّق منها | RMSNorm على q وk، `head_dim` صريح؛ مطابقة لـ transformers بأوزان عشوائية (أقصى فرق في اللوجتس 1.6e-5 على CPU). ينقص: تجربة بالأوزان الحقيقية على الهاتف |
 | multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
-| MARBERT | base: 12 طبقة، hidden 768، ~163M؛ vocab 100k | كتلة B | 🔧 | عربية للفصحى واللهجات معاً |
+| MARBERT | base: 12 طبقة، hidden 768، ~163M؛ vocab 100k | كتلة B | 🟡 المُرمِّز (WordPiece) مطابق للمكتبة الأصلية؛ `nn/bert` يقرأ نموذجه، ولم يُجرَّب بأوزان حقيقية | عربية للفصحى واللهجات معاً |
 | Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🔧 | مرمِّز–مفكك وانتباه متقاطع |
 
 تفاصيل إضافية من المسح موجودة في سجل الجلسة؛ تحقق من الترخيص والنسخة قبل الاعتماد.

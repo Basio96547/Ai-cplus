@@ -71,7 +71,7 @@ Spec spec_of(const std::string& cmd) {
     s.values.insert(s.values.end(), kModelValues.begin(), kModelValues.end());
     s.flags.insert(s.flags.end(), kModelFlags.begin(), kModelFlags.end());
   };
-  if (cmd == "esm-embed") { add_model(); s.values.insert(s.values.end(), {"input", "out", "tsv", "per-residue", "task"}); s.flags.insert(s.flags.end(), {"labels", "force"}); }
+  if (cmd == "esm-embed") { add_model(); s.values.insert(s.values.end(), {"input", "out", "tsv", "per-residue", "task"}); s.flags.insert(s.flags.end(), {"labels", "force", "similarity"}); }
   else if (cmd == "esm-train-head") {
     add_model();
     s.values.insert(s.values.end(), {"data", "embeddings", "cache", "out", "task", "epochs", "lr", "wd", "batch", "val-fraction", "patience", "seed"});
@@ -228,12 +228,37 @@ void gather(const Embedded& em, size_t dim, EsmEmbeddingSet& set) {
   }
 }
 
+// Cosine similarity matrix of the pooled vectors (at most 24 sequences: it is for eyeballing a handful of proteins, not for search).
+void print_similarity(const std::vector<Rec>& recs, const Embedded& em) {
+  constexpr size_t kMax = 24;
+  const size_t n = std::min(recs.size(), kMax);
+  std::vector<double> norm(n, 0.0);
+  for (size_t i = 0; i < n; ++i) {
+    for (float v : em.items[i].pooled) norm[i] += static_cast<double>(v) * v;
+    norm[i] = std::sqrt(norm[i]);
+  }
+  std::printf("cosine similarity of the pooled embeddings%s\n", recs.size() > n ? " (first 24 sequences)" : "");
+  std::printf("%-14s", "");
+  for (size_t j = 0; j < n; ++j) std::printf(" %6zu", j + 1);
+  std::printf("\n");
+  for (size_t i = 0; i < n; ++i) {
+    std::string name = recs[i].name.substr(0, 11);
+    std::printf("%2zu %-11s", i + 1, name.c_str());
+    for (size_t j = 0; j < n; ++j) {
+      double dot = 0;
+      for (size_t k = 0; k < em.items[i].pooled.size(); ++k) dot += static_cast<double>(em.items[i].pooled[k]) * em.items[j].pooled[k];
+      std::printf(" %6.3f", norm[i] > 0 && norm[j] > 0 ? dot / (norm[i] * norm[j]) : 0.0);
+    }
+    std::printf("\n");
+  }
+}
+
 // ---- commands -----------------------------------------------------------------------------------------------------------------
 
 int cmd_embed(const Opts& o) {
   const bool labelled = o.flag("labels");
   const std::vector<Rec> recs = read_records(o.need("input"), labelled);
-  if (!o.has("out") && !o.has("tsv") && !o.has("per-residue")) fail("give at least one of --out FILE.safetensors, --tsv FILE, --per-residue FILE");
+  if (!o.has("out") && !o.has("tsv") && !o.has("per-residue") && !o.flag("similarity")) fail("give at least one of --out FILE.safetensors, --tsv FILE, --per-residue FILE, --similarity");
   Device d;
   open_engine(o, d);
   EsmEngine& e = *d.engine;
@@ -251,6 +276,7 @@ int cmd_embed(const Opts& o) {
   gather(em, static_cast<size_t>(e.dim()), set);
   for (const Rec& r : recs) set.names.push_back(r.name);
   if (labelled) encode_labels(recs, task_of(o), o.need("input"), set);
+  if (o.flag("similarity")) print_similarity(recs, em);
   if (o.has("out")) { save_embedding_set(o.need("out"), set); std::printf("wrote %s  [%lld x %lld]\n", o.need("out").c_str(), static_cast<long long>(set.n), static_cast<long long>(set.dim)); }
   if (o.has("tsv")) {
     std::ofstream f = open_out(o.need("tsv"));
@@ -517,7 +543,7 @@ int cmd_make_data(const Opts& o) {
 void print_help() {
   std::printf(
       "ESM-2 / Nucleotide Transformer commands (Hugging Face EsmModel / EsmForMaskedLM folders: config.json, model.safetensors, vocab.txt)\n"
-      "  esm-embed      --model DIR --input FILE [--out FILE.safetensors] [--tsv FILE] [--per-residue FILE] [--labels --task classify|regress]\n"
+      "  esm-embed      --model DIR --input FILE [--out FILE.safetensors] [--tsv FILE] [--per-residue FILE] [--similarity] [--labels --task classify|regress]\n"
       "  esm-train-head --model DIR --data FILE.tsv | --embeddings FILE   --out HEAD.safetensors [--task classify|regress] [--cache FILE]\n"
       "                 [--epochs N] [--lr X] [--wd X] [--batch N] [--val-fraction X] [--patience N] [--seed N] [--no-standardize]\n"
       "  esm-predict    --model DIR --head HEAD.safetensors --input FILE [--out FILE.tsv] [--ignore-tag]\n"

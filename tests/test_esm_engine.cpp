@@ -213,6 +213,23 @@ static void behaviour_tests() {
   // tag identifies model + settings
   check(eng.tag() != eng4.tag() && eng.tag() != eng3.tag() && eng.tag() != eng2.tag() && eng.tag() == EsmEngine(dir, esm_cpu_backend(), opt).tag(), "the tag changes with window mode, normalisation and folding, not between identical engines");
 
+  // the tag also fingerprints the weights: same folder name and file size, other bytes -> other tag (no stale cached embeddings)
+  {
+    const std::string d3 = scratch_dir("tag_weights");
+    for (const char* f : {"config.json", "vocab.txt", "model.safetensors"}) if (fs::exists(dir + "/" + f)) fs::copy_file(dir + "/" + f, d3 + "/" + f);
+    const std::string before = EsmEngine(d3, esm_cpu_backend(), opt).tag();
+    {
+      std::fstream f(d3 + "/model.safetensors", std::ios::in | std::ios::out | std::ios::binary);
+      f.seekg(0, std::ios::end);
+      const std::streamoff mid = f.tellg() / 2;
+      f.seekg(mid); char c = 0; f.read(&c, 1);
+      f.seekp(mid); c = static_cast<char>(c ^ 0x5a); f.write(&c, 1);
+    }
+    const std::string after = EsmEngine(d3, esm_cpu_backend(), opt).tag();
+    check(before != after, "the tag changes when one weight byte changes (same size, same folder name)");
+    fs::remove_all(d3);
+  }
+
   // masked marginals and windows around a position
   const std::string s40 = seq(40, 4);
   const Tensor m40 = eng.masked_marginals(s40);

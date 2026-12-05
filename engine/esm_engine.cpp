@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -293,11 +294,31 @@ int EsmEngine::max_tokens() const { return p_->max_tokens; }
 bool EsmEngine::has_lm_head() const { return p_->weights->has_lm_head(); }
 const EsmEngine::Stats& EsmEngine::stats() const { return p_->stats; }
 
+// Fingerprint of the weights file: its size plus FNV-1a over the first and last 64 KB and 6 samples in between. A cached embedding set
+// must not be reused after the folder was refilled with another checkpoint of the same name and size (cheap: ~0.5 MB read, never the whole file).
+static std::string weights_fingerprint(const std::string& path, uintmax_t size) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return "0";
+  uint64_t h = 1469598103934665603ull;
+  std::vector<char> buf(65536);
+  for (int i = 0; i < 8; ++i) {
+    const uintmax_t off = size > buf.size() ? (size - buf.size()) * i / 7 : 0;
+    f.clear();
+    f.seekg(static_cast<std::streamoff>(off));
+    f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    for (std::streamsize j = 0; j < f.gcount(); ++j) h = (h ^ static_cast<unsigned char>(buf[static_cast<size_t>(j)])) * 1099511628211ull;
+  }
+  char hex[17];
+  std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+  return hex;
+}
+
 std::string EsmEngine::tag() const {
   std::error_code ec;
   const auto size = fs::file_size(p_->dir + "/model.safetensors", ec);
+  const std::string fp = ec ? "0" : weights_fingerprint(p_->dir + "/model.safetensors", size);
   return "esm|" + fs::path(p_->dir).filename().string() + "|" + std::to_string(p_->cfg.hidden) + "x" + std::to_string(p_->cfg.layers) + "|len" + std::to_string(p_->max_tokens) + "|" +
-         (p_->opt.long_mode == EsmOptions::Long::Window ? "window" : "truncate") + (p_->opt.uppercase ? "|upper" : "|asis") + (p_->opt.normalize ? "|unit" : "|raw") + "|" + std::to_string(ec ? 0 : size);
+         (p_->opt.long_mode == EsmOptions::Long::Window ? "window" : "truncate") + (p_->opt.uppercase ? "|upper" : "|asis") + (p_->opt.normalize ? "|unit" : "|raw") + "|" + std::to_string(ec ? 0 : size) + "|" + fp;
 }
 
 std::vector<int> EsmEngine::encode_residues(const std::string& text) const { return p_->tok.encode(p_->prepare(text), 0, false); }

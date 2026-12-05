@@ -4,27 +4,33 @@
 #
 #   sh scripts/esm_phone.sh                          self test with a RANDOM tiny model and synthetic motif data: no download,
 #                                                    proves the whole pipeline (GPU kernels, files, head training) on this device
-#   sh scripts/esm_phone.sh --get facebook/esm2_t12_35M_UR50D     downloads config.json, vocab.txt, model.safetensors into models/ and runs
+#   sh scripts/esm_phone.sh --real                   REAL weights: downloads facebook/esm2_t6_8M_UR50D (config.json, vocab.txt, model.safetensors; 31 MB
+#                                                    safetensors, file list checked on the hub) into models/, embeds a built-in FASTA of 8 proteins,
+#                                                    prints the cosine similarity matrix, timing and peak MB, then trains a head on synthetic labels
+#   sh scripts/esm_phone.sh --get facebook/esm2_t12_35M_UR50D     any hub repo with config.json, vocab.txt, model.safetensors (35M: 136 MB)
 #   sh scripts/esm_phone.sh models/esm2_t12_35M_UR50D [--data FILE.tsv] [--task classify|regress] [--sequence SEQ] [--variants A12G,K45R]
 #
-# Model folders are Hugging Face ESM / Nucleotide Transformer folders (config.json, model.safetensors, vocab.txt). The 35M and 8M ESM-2
+# scripts/get_model.sh is NOT used: it insists on a tokenizer.json, which the ESM-2 repos do not have (they ship vocab.txt), so this script
+# fetches the three files itself with curl. Model folders are Hugging Face ESM / Nucleotide Transformer folders (config.json, model.safetensors, vocab.txt). The 35M and 8M ESM-2
 # models fit a phone easily (35M: about 140 MB of weights); a Hugging Face repo that only has pytorch_model.bin must be converted to
 # model.safetensors first (python: EsmForMaskedLM.from_pretrained(repo).save_pretrained(dir, safe_serialization=True)).
 # DATA is "label<TAB>sequence" lines (classification labels are any words, regression labels numbers); the default is synthetic.
 # Extra checks on a device:  sh scripts/run_gpu_tests.sh test_esm_gpu     (rope / encoder vs transformers fixtures, real-size 8 x 512 forward)
 set -e
 cd "$(dirname "$0")/.."
-MODEL=""; DATA=""; TASK="classify"; SEQ=""; VARIANTS=""; GET=""; EXTRA=""
+MODEL=""; DATA=""; TASK="classify"; SEQ=""; VARIANTS=""; GET=""; EXTRA=""; FASTA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --get) GET="$2"; shift 2 ;;
+    --real) GET="facebook/esm2_t6_8M_UR50D"; shift ;;
+    --fasta) FASTA="$2"; shift 2 ;;
     --data) DATA="$2"; shift 2 ;;
     --task) TASK="$2"; shift 2 ;;
     --sequence) SEQ="$2"; shift 2 ;;
     --variants) VARIANTS="$2"; shift 2 ;;
     --long|--pool|--max-tokens|--rows|--gpu-share) EXTRA="$EXTRA $1 $2"; shift 2 ;;
     --cpu|--normalize) EXTRA="$EXTRA $1"; shift ;;
-    -h|--help) sed -n 2,16p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,22p "$0"; exit 0 ;;
     --*) echo "unknown option $1 (see: sh scripts/esm_phone.sh --help)"; exit 1 ;;
     *) MODEL="$1"; shift ;;
   esac
@@ -62,6 +68,29 @@ if [ -z "$DATA" ]; then
   echo "== synthetic data ($TASK)"
   sh scripts/aic.sh esm-make-data --out "$DATA" --n 200 --len 60 --task "$TASK"
 fi
+
+if [ -z "$FASTA" ]; then
+  FASTA="$WORK/builtin.fasta"
+  # Illustrative sequences typed from memory (not checked against UniProt): the point is the pattern of the matrix, not the exact residues.
+  cat > "$FASTA" <<'EOF_FASTA'
+>ubiquitin
+MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
+>ubiquitin_K48R
+MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGRQLEDGRTLSDYNIQKESTLHLVLRLRGG
+>ubiquitin_scrambled
+TAKVQNMVEFIYLLLKTNSEQIGIEIKDDQDLEGTGRQPTDIDKVQRLPRQLHPGFKIKELKTTVASLGILGTESR
+>lysozyme_hen
+KVFGRCELAAAMKRHGLDNYRGYSLGNWVCAAKFESNFNTQATNRNTDGSTDYGILQINSRWWCNDGRTPGSRNLCNIPCSALLSSDITASVNCAKKIVSDGNGMNAWVAWRNRCKGTDVQAWIRGCRL
+>GFP
+MSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTFSYGVQCFSRYPDHMKQHDFFKSAMPEGYVQERTIFFKDDGNYKTRAEVKFEGDTLVNRIELKGIDFKEDGNILGHKLEYNYNSHNVYIMADKQKNGIKVNFKIRHNIEDGSVQLADHYQQNTPIGDGPVLLPDNHYLSTQSALSKDPNEKRDHMVLLEFVTAAGITHGMDELYK
+>insulin_B
+FVNQHLCGSHLVEALYLVCGERGFFYTPKT
+>insulin_A
+GIVEQCCTSICSLYQLENYCN
+EOF_FASTA
+fi
+echo; echo "== 0. embed $(grep -c '^>' "$FASTA") proteins ($FASTA) and print their cosine similarity (a point mutant should stay near 1; a trained model should put the scrambled copy further away, a random one does not)"
+step "^(model|device|[0-9]+ sequences|note|warning|cosine|[ 0-9]+ )" sh scripts/aic.sh esm-embed --model "$MODEL" --input "$FASTA" --similarity $EXTRA
 
 echo; echo "== 1. embed (mean over residues) -> $WORK/embeddings.safetensors"
 step "^(model|device|[0-9]+ sequences|note|wrote|warning)" sh scripts/aic.sh esm-embed --model "$MODEL" --input "$DATA" --out "$WORK/embeddings.safetensors" $EXTRA

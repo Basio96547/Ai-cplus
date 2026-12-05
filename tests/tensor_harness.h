@@ -188,12 +188,14 @@ inline BuiltCase build_case(const Golden& gd, const Json& c) {
 }
 
 // Largest |got - ref| / (|ref| + 1e-3 max|ref|): relative error with a floor, so values near zero are judged
-// against the scale of the array instead of against themselves.
-inline double max_rel_err(const Tensor& got, const Tensor& ref, size_t* at = nullptr) {
+// against the scale of the array instead of against themselves. `abs_floor` is a lower bound for that floor, for results
+// that are zero by cancellation (x / x has the gradient 0 = dy/x - dy/x): there the array has no scale of its own, and one
+// rounding step of a device whose division is not correctly rounded (Adreno) would be an infinite relative error.
+inline double max_rel_err(const Tensor& got, const Tensor& ref, size_t* at = nullptr, double abs_floor = 1e-30) {
   if (got.shape() != ref.shape()) return INFINITY;
   double mx = 0.0;
   for (size_t i = 0; i < ref.numel(); ++i) mx = std::max(mx, static_cast<double>(std::fabs(ref[i])));
-  const double floor = std::max(1e-3 * mx, 1e-30);
+  const double floor = std::max(1e-3 * mx, abs_floor);
   double worst = 0.0;
   for (size_t i = 0; i < ref.numel(); ++i) {
     const double d = std::fabs(static_cast<double>(got[i]) - ref[i]);

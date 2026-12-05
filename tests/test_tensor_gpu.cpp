@@ -106,7 +106,7 @@ static void test_goldens(cl::Device& dev, const Golden& gd) {
 // every gradient are compared. With no trainable input the program is forward-only and y is the "loss".
 struct Parity { double fwd = 0, bwd = 0, oracle = 0; int grads = 0; };
 
-static Parity parity_run(cl::Device& dev, const std::vector<Tensor>& ins, const std::vector<char>& tr, const Builder& build, const Tensor* oracle = nullptr) {
+static Parity parity_run(cl::Device& dev, const std::vector<Tensor>& ins, const std::vector<char>& tr, const Builder& build, const Tensor* oracle = nullptr, double bwd_floor = 1e-30) {
   Graph g;
   std::vector<int> ids;
   bool any = false;
@@ -137,7 +137,7 @@ static Parity parity_run(cl::Device& dev, const std::vector<Tensor>& ins, const 
   if (oracle) p.oracle = max_rel_err(yg, *oracle);
   if (any)
     for (auto& [pn, gn] : cpu.program().param_grads) {
-      p.bwd = std::max(p.bwd, max_rel_err(gpu.read(gn), copy_value(cpu, gn, g.node(pn).shape)));
+      p.bwd = std::max(p.bwd, max_rel_err(gpu.read(gn), copy_value(cpu, gn, g.node(pn).shape), nullptr, bwd_floor));
       ++p.grads;
     }
   return p;
@@ -149,11 +149,12 @@ struct Group {
   int runs = 0, bad = 0, grads = 0;
   double fwd = 0, bwd = 0;
   double tol_bwd = kTolGpu;  // gradients only: see the softmax group for the one place where this is wider
+  double bwd_floor = 1e-30;  // gradients only: absolute floor of the relative metric, see max_rel_err (only for gradients that are 0 by cancellation)
   explicit Group(std::string n) : name(std::move(n)) {}
   void run(cl::Device& dev, const std::string& what, const std::vector<Tensor>& ins, const std::vector<char>& tr, const Builder& build) {
     ++runs;
     try {
-      const Parity p = parity_run(dev, ins, tr, build);
+      const Parity p = parity_run(dev, ins, tr, build, nullptr, bwd_floor);
       fwd = std::max(fwd, p.fwd); bwd = std::max(bwd, p.bwd); grads += p.grads;
       if (!(p.fwd <= kTolGpu && p.bwd <= tol_bwd)) {
         ++bad;
@@ -394,7 +395,13 @@ static void test_broadcast(cl::Device& dev) {
   }
   G.run(dev, "sub [100003]", {rand_tensor(r, {100003}), rand_tensor(r, {100003})}, [](Graph& g, const std::vector<int>& in) { return g.sub(in[0], in[1]); });
   G.run(dev, "div [65,3]", {rand_tensor(r, {65, 3}), nonzero_tensor(r, {65, 3})}, [](Graph& g, const std::vector<int>& in) { return g.div(in[0], in[1]); });
+  // x / x: the gradient is dy/x - dy/x = 0 by cancellation. The CPU divides exactly (y = 1, the two terms cancel to 0), a GPU whose
+  // division is not correctly rounded (Adreno: y = 1 - 2^-24 now and then) leaves one rounding step, about 2e-9 against terms of
+  // about 1e-2 (the first run on a phone gave exactly 2^-29 on a metric floor of 1e-30, i.e. 1.9e21). So the floor is set to the scale of the
+  // terms (1e-4: 2e-8 absolute passes; a wrong sign or a missing term leaves a gradient of about 1e-2 and fails by 5 orders of magnitude).
+  G.bwd_floor = 1e-4;
   G.run(dev, "bdiv x / x", {nonzero_tensor(r, {3, 70})}, [](Graph& g, const std::vector<int>& in) { return g.bdiv(in[0], in[0]); });
+  G.bwd_floor = 1e-30;
   G.run(dev, "expand [3,1,4] -> [2,3,5,4]", {rand_tensor(r, {3, 1, 4})}, [](Graph& g, const std::vector<int>& in) { return g.expand(in[0], {2, 3, 5, 4}); });
   G.run(dev, "expand [1,257,1] -> [9,257,70]", {rand_tensor(r, {1, 257, 1})}, [](Graph& g, const std::vector<int>& in) { return g.expand(in[0], {9, 257, 70}); });
   G.finish();

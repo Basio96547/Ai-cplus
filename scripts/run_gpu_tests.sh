@@ -3,6 +3,7 @@
 # with the CPU executor, training, a small benchmark, the transformer/LoRA tests and the engine / C API tests.
 # Works on a PC with any OpenCL runtime and in Termux on a Snapdragon phone:  sh scripts/run_gpu_tests.sh
 # Optional: name tests to run only those (test_gpu always runs first):  sh scripts/run_gpu_tests.sh test_gpu test_engine
+# Every test runs even when one fails and the failing names are listed at the end; FAIL_FAST=1 stops at the first failure.
 set -e
 cd "$(dirname "$0")/.."
 CXX="${CXX:-$(command -v clang++ || command -v g++)}"
@@ -26,9 +27,16 @@ for path in "/system/lib64:/vendor/lib64:/system/vendor/lib64" "/vendor/lib64:/s
 done
 [ -n "$found" ] || { echo "No OpenCL device could be opened."; exit 2; }
 [ "$code" -eq 0 ] || exit "$code"
+# A failing test does not hide the ones after it (a phone run is slow: one pass should show everything that fails);
+# FAIL_FAST=1 stops at the first failure instead.
+failed=""
 for t in $TESTS; do
   [ "$t" = test_gpu ] && continue
   echo; echo "== $t"
-  LD_LIBRARY_PATH="$found${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT/$t"
+  if ! LD_LIBRARY_PATH="$found${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT/$t"; then
+    failed="$failed $t"
+    [ -z "${FAIL_FAST:-}" ] || break
+  fi
 done
+if [ -n "$failed" ]; then echo; echo "FAILED GPU TESTS:$failed"; exit 1; fi
 echo; echo "ALL GPU TESTS PASSED"

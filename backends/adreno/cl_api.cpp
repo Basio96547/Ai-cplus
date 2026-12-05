@@ -11,6 +11,7 @@
 namespace aic::cl {
 
 extern const char* const kKernelSource;  // kernels_src.cpp
+extern const char* const kTensorKernelSource;  // ---- tensor ---- kernels_tensor_src.cpp
 
 namespace {
 void check(cl_int e, const char* what) {
@@ -100,9 +101,11 @@ Device::Device() {
   }
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
-  const char* src = kKernelSource;
-  size_t len = std::strlen(src);
-  prog_ = a.CreateProgram(ctx_, 1, &src, &len, &err);
+  // one program from every kernel source (a family's kernels are named with its own prefix)
+  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */};
+  size_t lens[sizeof srcs / sizeof srcs[0]];
+  for (size_t i = 0; i < sizeof srcs / sizeof srcs[0]; ++i) lens[i] = std::strlen(srcs[i]);
+  prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(sizeof srcs / sizeof srcs[0]), srcs, lens, &err);
   check(err, "clCreateProgramWithSource");
   if (a.Build(prog_, 1, &dev_, "", nullptr, nullptr) != 0) {
     std::string log(16384, '\0');

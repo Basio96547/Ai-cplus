@@ -1,5 +1,8 @@
 #include "backends/adreno/adreno_executor.h"
 
+#include "backends/adreno/tensor_ops_gpu.h"
+#include "core/tensor_ops.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -367,6 +370,8 @@ void AdrenoExecutor::run() {
       case Op::Scale: ew("scale_k", {cnt, in(0), n.fattr, out}); break;
       case Op::Silu: ew("silu", {cnt, in(0), out}); break;
       case Op::SiluGrad: ew("silu_grad", {cnt, in(0), in(1), out}); break;
+      // ---- tensor ----
+      AIC_TENSOR_OP_CASES launch_tensor_op(dev_, g, n, id, buf_); break;
       case Op::RmsNorm: dev_.launch("rmsnorm", {(int)n.shape[0], (int)n.shape[1], n.fattr, in(0), in(1), out}, {up(static_cast<size_t>(n.shape[0]), 64)}, {64}); break;
       case Op::RmsNormGradX: dev_.launch("rmsnorm_gx", {(int)n.shape[0], (int)n.shape[1], n.fattr, in(0), in(1), in(2), out}, {up(static_cast<size_t>(n.shape[0]), 64)}, {64}); break;
       case Op::RmsNormGradW: {

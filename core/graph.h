@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace aic {
@@ -23,6 +24,9 @@ enum class Op : uint8_t {
   Mul,          // elementwise a * b
   Scale,        // x * fattr
   Silu,         // x * sigmoid(x)
+  // ---- tensor ---- (attribute layout of each: core/tensor_ops.h)
+  Act, ActGrad, BBin, Reduce, ReduceMaxGrad, Expand, SoftmaxLast, SoftmaxLastGrad,
+  Permute, Concat, Slice, PadConst, Flip, Roll, CumSum,
   RmsNorm,      // x[R,H], w[H]; fattr = eps
   Rope,         // x[R, nh*D]; attrs: T, nh, D, inverse; fattr = theta (rotate-half layout)
   Attention,    // causal GQA self-attention: q[R,H*D], k[R,KV*D], v[R,KV*D]; attrs: T, H, KV, D
@@ -84,6 +88,55 @@ class Graph {
   int mul(int a, int b);
   int scale(int x, float s);
   int silu(int x);
+  // ---- tensor ---- (shape rules and errors: core/graph_tensor.cpp; at most 5 dimensions, no zero-sized dimension)
+  // activations
+  int sigmoid(int x);
+  int hardsigmoid(int x);                 // relu6(x + 3) / 6
+  int hardswish(int x);                   // x * relu6(x + 3) / 6
+  int relu6(int x);
+  int leaky_relu(int x, float slope = 0.01f);
+  int gelu_tanh(int x);                   // the tanh approximation ("gelu_pytorch_tanh")
+  int quick_gelu(int x);                  // x * sigmoid(1.702 x)
+  int softplus(int x, float beta = 1.0f, float threshold = 20.0f);
+  int elu(int x, float alpha = 1.0f);
+  int mish(int x);
+  // elementwise math
+  int exp(int x);
+  int log(int x);
+  int sqrt(int x);
+  int rsqrt(int x);
+  int neg(int x);
+  int abs(int x);
+  int square(int x);
+  int pow_scalar(int x, float p);
+  int clamp(int x, float lo, float hi);
+  int sub(int a, int b);                  // same shapes; use bsub to broadcast
+  int div(int a, int b);                  // same shapes; use bdiv to broadcast
+  // NumPy-broadcasting binary ops (the backward sums the gradient over the broadcast axes)
+  int badd(int a, int b);
+  int bsub(int a, int b);
+  int bmul(int a, int b);
+  int bdiv(int a, int b);
+  int expand(int x, std::vector<int64_t> shape);  // broadcast copy of x to `shape`
+  // shape ops (axes may be negative)
+  int permute(int x, std::vector<int> perm);
+  int concat(std::vector<int> inputs, int axis);
+  int slice(int x, int axis, int64_t start, int64_t length);
+  std::vector<int> split(int x, int axis, std::vector<int64_t> sizes);  // slices that tile the axis
+  int pad_const(int x, std::vector<std::pair<int64_t, int64_t>> pads, float value = 0.0f);  // (low, high) per axis
+  int flip(int x, int axis);
+  int roll(int x, int shift, int axis);
+  // reductions over `axes` (empty = all axes); with keepdim the reduced axes stay as size 1, otherwise they are
+  // removed (a full reduction without keepdim has shape [1]). The gradient of max/min goes to the first extremum.
+  int reduce_sum(int x, std::vector<int> axes = {}, bool keepdim = false);
+  int reduce_mean(int x, std::vector<int> axes = {}, bool keepdim = false);
+  int reduce_max(int x, std::vector<int> axes = {}, bool keepdim = false);
+  int reduce_min(int x, std::vector<int> axes = {}, bool keepdim = false);
+  int reduce_argmax(int x, std::vector<int> axes = {}, bool keepdim = false);  // row-major index (as float) of the first maximum
+  int var(int x, std::vector<int> axes = {}, bool keepdim = false, bool unbiased = false);
+  int softmax(int x);                     // over the last axis
+  int log_softmax(int x);                 // over the last axis
+  int cumsum(int x, int axis, bool reverse = false);
   int rmsnorm(int x, int w, float eps);
   int rope(int x, int T, int nh, int D, float theta, bool inverse = false);
   int attention(int q, int k, int v, int T, int H, int KV, int D);

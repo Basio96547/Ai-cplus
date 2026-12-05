@@ -2,6 +2,9 @@
 
 #include <stdexcept>
 
+#include "compiler/autodiff_tensor.h"
+#include "core/tensor_ops.h"
+
 namespace aic {
 
 GradResult build_backward(Graph& g, int loss) {
@@ -80,6 +83,8 @@ GradResult build_backward(Graph& g, int loss) {
         break;
       case Op::Scale: accumulate(n.in[0], g.add_node(Op::Scale, {dy}, n.shape, {}, n.fattr)); break;
       case Op::Silu: accumulate(n.in[0], g.add_node(Op::SiluGrad, {n.in[0], dy}, n.shape)); break;
+      // ---- tensor ----
+      AIC_TENSOR_OP_CASES tensor_backward(g, n, i, dy, needs, accumulate); break;
       case Op::RmsNorm:
         if (needs[n.in[0]]) accumulate(n.in[0], g.add_node(Op::RmsNormGradX, {n.in[0], n.in[1], dy}, n.shape, {}, n.fattr));
         if (needs[n.in[1]]) accumulate(n.in[1], g.add_node(Op::RmsNormGradW, {n.in[0], dy}, g.node(n.in[1]).shape, {}, n.fattr));

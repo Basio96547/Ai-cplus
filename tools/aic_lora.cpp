@@ -47,6 +47,7 @@
 #include "engine/embed.h"
 #include "engine/engine.h"
 #include "engine/semantic_memory.h"
+#include "io/audio.h"
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
@@ -252,6 +253,36 @@ int tokenize_wordpiece(const Args& a) {
   return 0;
 }
 
+// melspec --wav FILE --preset whisper80|whisper128|kws40|panns64 --out FILE.f32 [--pad SECONDS]
+// WAV -> mono -> the preset's sample rate -> features; writes float32 little endian [rows, frames] and prints the shape.
+// --pad N pads or trims the signal to N seconds first (Whisper encoders want 30).
+int cmd_melspec(const Args& a) {
+  if (!a.has("wav") || !a.has("out")) throw std::runtime_error("usage: aic_lora melspec --wav FILE --preset whisper80|whisper128|kws40|panns64 --out FILE.f32 [--pad SECONDS]");
+  const std::string preset = a.str("preset", "whisper80");
+  io::MelConfig cfg;
+  if (preset == "whisper80") cfg = io::MelConfig::whisper80();
+  else if (preset == "whisper128") cfg = io::MelConfig::whisper128();
+  else if (preset == "kws40") cfg = io::MelConfig::kws40();
+  else if (preset == "panns64") cfg = io::MelConfig::panns64();
+  else throw std::runtime_error("unknown --preset " + preset + " (whisper80, whisper128, kws40, panns64)");
+  const io::Wav wav = io::read_wav(a.str("wav"));
+  if (wav.truncated) std::fprintf(stderr, "warning: %s ends before the size its header declares; using the %.2f s that exist\n", a.str("wav").c_str(), wav.seconds());
+  if (wav.seconds() > 3600) throw std::runtime_error("audio longer than one hour: cut it first (features would need hundreds of MB)");
+  std::vector<float> x = io::mixdown_mono(wav);
+  if (wav.sample_rate != cfg.sample_rate) x = io::resample(x, wav.sample_rate, cfg.sample_rate);
+  if (a.has("pad")) {
+    const double sec = a.num("pad", 0);
+    if (!(sec > 0 && sec <= 3600)) throw std::runtime_error("--pad must be a number of seconds in (0, 3600]");
+    x = io::pad_or_trim(x, static_cast<size_t>(sec * cfg.sample_rate + 0.5));
+  }
+  const io::AudioFeatures f = io::MelSpectrogram(cfg).compute(x);
+  std::ofstream out(a.str("out"), std::ios::binary);
+  out.write(reinterpret_cast<const char*>(f.data.data()), static_cast<std::streamsize>(f.data.size() * sizeof(float)));  // little-endian hosts only (ARM, x86)
+  if (!out) throw std::runtime_error("cannot write " + a.str("out"));
+  std::printf("%s: %s, %d Hz x %d ch -> mono %d Hz %.2f s -> float32 [%d, %d] -> %s\n", a.str("wav").c_str(), preset.c_str(), wav.sample_rate, wav.channels, cfg.sample_rate, static_cast<double>(x.size()) / cfg.sample_rate, f.rows, f.frames, a.str("out").c_str());
+  return 0;
+}
+
 int cmd_power() {
   const PowerState p = read_power_state();
   if (!p.known) { std::printf("battery state is not readable here (the OS hides /sys/class/power_supply from this process)\n"); return 0; }
@@ -449,6 +480,7 @@ int main(int argc, char** argv) {
     if (a.mode == "thermal") return cmd_thermal();
     if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
+    if (a.mode == "melspec") return cmd_melspec(a);
     const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

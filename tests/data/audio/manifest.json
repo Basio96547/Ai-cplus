@@ -1,0 +1,294 @@
+{
+ "wav": [
+  {
+   "name": "pcm_u8",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 284
+  },
+  {
+   "name": "pcm16",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 524
+  },
+  {
+   "name": "pcm24",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 764
+  },
+  {
+   "name": "pcm32",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 1004
+  },
+  {
+   "name": "float32",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 1040
+  },
+  {
+   "name": "float64",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 2000
+  },
+  {
+   "name": "ulaw",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 298
+  },
+  {
+   "name": "alaw",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 298
+  },
+  {
+   "name": "stereo16",
+   "sample_rate": 8000,
+   "channels": 2,
+   "frames": 240,
+   "bytes": 1004
+  },
+  {
+   "name": "wavex_pcm24_6ch",
+   "sample_rate": 8000,
+   "channels": 6,
+   "frames": 240,
+   "bytes": 4400
+  },
+  {
+   "name": "wavex_float_2ch",
+   "sample_rate": 8000,
+   "channels": 2,
+   "frames": 240,
+   "bytes": 2032
+  },
+  {
+   "name": "rf64_pcm16",
+   "sample_rate": 8000,
+   "channels": 1,
+   "frames": 240,
+   "bytes": 584
+  }
+ ],
+ "resample": [
+  {
+   "name": "resample_44100_16000",
+   "sr_in": 44100,
+   "sr_out": 16000,
+   "n_in": 17640,
+   "n_out": 6400
+  },
+  {
+   "name": "resample_48000_16000",
+   "sr_in": 48000,
+   "sr_out": 16000,
+   "n_in": 19200,
+   "n_out": 6400
+  },
+  {
+   "name": "resample_22050_16000",
+   "sr_in": 22050,
+   "sr_out": 16000,
+   "n_in": 8820,
+   "n_out": 6400
+  },
+  {
+   "name": "resample_8000_16000",
+   "sr_in": 8000,
+   "sr_out": 16000,
+   "n_in": 3200,
+   "n_out": 6400
+  },
+  {
+   "name": "resample_11025_16000",
+   "sr_in": 11025,
+   "sr_out": 16000,
+   "n_in": 4410,
+   "n_out": 6400
+  }
+ ],
+ "fft": [
+  {
+   "n": 7,
+   "seed": 107
+  },
+  {
+   "n": 400,
+   "seed": 500
+  },
+  {
+   "n": 441,
+   "seed": 541
+  },
+  {
+   "n": 640,
+   "seed": 740
+  },
+  {
+   "n": 1009,
+   "seed": 1109
+  },
+  {
+   "n": 1024,
+   "seed": 1124
+  },
+  {
+   "n": 2000,
+   "seed": 2100
+  }
+ ],
+ "filters": [
+  {
+   "name": "whisper80",
+   "sr": 16000,
+   "n_fft": 400,
+   "n_mels": 80,
+   "f_min": 0.0,
+   "f_max": 8000.0,
+   "htk": false,
+   "norm": true,
+   "stored": true
+  },
+  {
+   "name": "whisper128",
+   "sr": 16000,
+   "n_fft": 400,
+   "n_mels": 128,
+   "f_min": 0.0,
+   "f_max": 8000.0,
+   "htk": false,
+   "norm": true,
+   "stored": false
+  },
+  {
+   "name": "kws40",
+   "sr": 16000,
+   "n_fft": 640,
+   "n_mels": 40,
+   "f_min": 0.0,
+   "f_max": 8000.0,
+   "htk": false,
+   "norm": true,
+   "stored": true
+  },
+  {
+   "name": "panns64",
+   "sr": 32000,
+   "n_fft": 1024,
+   "n_mels": 64,
+   "f_min": 50.0,
+   "f_max": 14000.0,
+   "htk": false,
+   "norm": true,
+   "stored": true
+  },
+  {
+   "name": "htk_nonorm",
+   "sr": 8000,
+   "n_fft": 256,
+   "n_mels": 20,
+   "f_min": 100.0,
+   "f_max": 3800.0,
+   "htk": true,
+   "norm": false,
+   "stored": true
+  },
+  {
+   "name": "odd_nfft",
+   "sr": 16000,
+   "n_fft": 401,
+   "n_mels": 40,
+   "f_min": 20.0,
+   "f_max": 7600.0,
+   "htk": false,
+   "norm": true,
+   "stored": true
+  }
+ ],
+ "whisper": [
+  {
+   "name": "silence_2s",
+   "preset": "whisper80",
+   "samples": 32000,
+   "rows": 80,
+   "frames": 200,
+   "pad": false
+  },
+  {
+   "name": "noise_2s",
+   "preset": "whisper80",
+   "samples": 32000,
+   "rows": 80,
+   "frames": 200,
+   "pad": false
+  },
+  {
+   "name": "chirp_2s",
+   "preset": "whisper80",
+   "samples": 32000,
+   "rows": 80,
+   "frames": 200,
+   "pad": false
+  },
+  {
+   "name": "chirp_2s",
+   "preset": "whisper128",
+   "samples": 32000,
+   "rows": 128,
+   "frames": 200,
+   "pad": false
+  },
+  {
+   "name": "speech_30s",
+   "preset": "whisper80",
+   "samples": 480000,
+   "rows": 80,
+   "frames": 3000,
+   "pad": true
+  },
+  {
+   "name": "speech_7s_padded",
+   "preset": "whisper80",
+   "samples": 112000,
+   "rows": 80,
+   "frames": 3000,
+   "pad": true,
+   "stored_frames": 800,
+   "tail": -0.7047826051712036
+  }
+ ],
+ "whisper_torch_f32_vs_numpy_f64_max_diff": 4.6253204345703125e-05,
+ "librosa": {
+  "kws40": {
+   "samples": 16000,
+   "seed": 21,
+   "rows": 40,
+   "frames": 51
+  },
+  "panns64": {
+   "samples": 64000,
+   "seed": 31,
+   "rows": 64,
+   "frames": 201
+  }
+ },
+ "w2v": {
+  "samples": 4000,
+  "seed": 5
+ }
+}

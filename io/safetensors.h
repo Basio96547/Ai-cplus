@@ -24,6 +24,9 @@ class SafetensorsFile {
   bool has(const std::string& name) const { return tensors_.count(name) != 0; }
   const std::map<std::string, TensorInfo>& tensors() const { return tensors_; }
   Tensor load(const std::string& name) const;  // throws if missing or dtype unsupported
+  // Only the given rows of a 2-D tensor, as [rows.size(), cols]: lets a 250k-word embedding table (hundreds of MB)
+  // stay on disk while a sentence needs a few dozen of its rows. Throws for a row outside the table.
+  Tensor load_rows(const std::string& name, const std::vector<int>& rows) const;
 
  private:
   std::string path_;

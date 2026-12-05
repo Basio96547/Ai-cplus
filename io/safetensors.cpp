@@ -74,6 +74,33 @@ Tensor SafetensorsFile::load(const std::string& name) const {
   return t;
 }
 
+Tensor SafetensorsFile::load_rows(const std::string& name, const std::vector<int>& rows) const {
+  auto it = tensors_.find(name);
+  if (it == tensors_.end()) throw std::runtime_error("safetensors: no tensor named " + name);
+  const TensorInfo& ti = it->second;
+  if (ti.shape.size() != 2) throw std::runtime_error("safetensors: " + name + " is not a 2-D tensor");
+  const size_t elt = ti.dtype == "F32" ? 4 : (ti.dtype == "BF16" || ti.dtype == "F16") ? 2 : 0;
+  if (!elt) throw std::runtime_error("safetensors: unsupported dtype " + ti.dtype + " for " + name);
+  const size_t nrows = static_cast<size_t>(ti.shape[0]), cols = static_cast<size_t>(ti.shape[1]);
+  if (ti.end - ti.begin != nrows * cols * elt) throw std::runtime_error("safetensors: size mismatch for " + name);
+  std::ifstream f(path_, std::ios::binary);
+  Tensor out({static_cast<int64_t>(rows.size()), ti.shape[1]});
+  std::vector<uint16_t> raw(elt == 2 ? cols : 0);
+  for (size_t r = 0; r < rows.size(); ++r) {
+    if (rows[r] < 0 || static_cast<size_t>(rows[r]) >= nrows) throw std::runtime_error("safetensors: row " + std::to_string(rows[r]) + " is outside " + name + " (" + std::to_string(nrows) + " rows)");
+    f.seekg(static_cast<std::streamoff>(data_start_ + ti.begin + static_cast<uint64_t>(rows[r]) * cols * elt));
+    float* dst = out.data() + r * cols;
+    if (elt == 4) {
+      f.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(cols * 4));
+    } else {
+      f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(cols * 2));
+      for (size_t i = 0; i < cols; ++i) dst[i] = ti.dtype == "BF16" ? bf16_to_float(raw[i]) : f16_to_float(raw[i]);
+    }
+    if (!f) throw std::runtime_error("safetensors: read failed for " + name);
+  }
+  return out;
+}
+
 void write_safetensors(const std::string& path, const std::vector<std::pair<std::string, Tensor>>& tensors) {
   std::string header = "{\"__metadata__\":{\"format\":\"pt\"}";
   uint64_t off = 0;

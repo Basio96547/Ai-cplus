@@ -35,7 +35,7 @@
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| تصنيف | MobileNetV2/V3، EfficientNet-B0، ResNet-18، SqueezeNet، ShuffleNet | C | 🔧 |
+| تصنيف | MobileNetV3، EfficientNet-B0، ResNet-18، ShuffleNet | C | 🔧 |
 | كشف أجسام | YOLO nano (مثل YOLOv8n)، SSDLite-MobileNet | C | 🔧 |
 | تقطيع دلالي/نسخ/شامل | DeepLabV3-MobileNet، U-Net صغير، MobileSAM | C / E | 🔧 |
 | تقدير العمق | MiDaS-small | C / E | 🔧 |
@@ -50,12 +50,12 @@
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| STT | Whisper-tiny (~39M)، Moonshine-tiny، wav2vec2-base | D / B+C | 🔧 |
+| STT | Whisper-tiny (~39M)، wav2vec2-base | D / B+C | 🔧 |
 | TTS / استنساخ | Piper (VITS صغير) | F-like | ⛔ |
 | كلمة مفتاحية / VAD / كشف لغة | DS-CNN، Silero VAD، MatchboxNet | C (+mel على المضيف) | 🔧 |
 | متحدث / فصل متحدثين | ECAPA-TDNN | C | 🔧 |
 | كشف المشاعر | wav2vec2 + رأس | B+C | 🔧 |
-| تصنيف أصوات بيئية | YAMNet، PANNs-MobileNet | C | 🔧 |
+| تصنيف أصوات بيئية | PANNs-MobileNet | C | 🔧 |
 | إزالة ضوضاء | RNNoise، DTLN | RNN/LSTM (غير موجود) | 🔧 |
 | فصل مصادر / توليد موسيقى | Demucs/MusicGen | كبير | ⛔ |
 
@@ -126,18 +126,32 @@ SmolLM2/Qwen2.5-0.5B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة �
 
 ## نماذج صغيرة متعددة اللغات (مسح من Hugging Face)
 
-القاعدة: SmolLM2 إنجليزي أساساً؛ للعربية اختر نموذجاً متعدد اللغات. الدعم الحالي في المحرك:
+القاعدة: SmolLM2 إنجليزي أساساً؛ للعربية اختر نموذجاً متعدد اللغات. الدعم الحالي في المحرك (لتصغير أي نموذج متعدد اللغات: `python3 scripts/prune_vocab.py SRC DST` يُبقي الإنجليزية والعربية ويحذف جدول بقية اللغات ✅):
 
 | النموذج | الحجم | معمارية | هل يعمل المحرك؟ | ما ينقص |
 |---|---|---|---|---|
 | Qwen2.5-0.5B / -Instruct | ~0.49B، 24 طبقة، hidden 896، 14/2 رأساً، head_dim 64، rope 1e6، أوزان مربوطة | Qwen2 (انحياز QKV) | 🟡 البنية ✅ (انحياز QKV، rope_theta) | مُرمِّز Qwen2 (تقسيم مسبق مختلف + رموز خاصة `<|im_start|>`)، قراءة مجزأة إن وُجدت |
 | Qwen3-0.6B | ~0.75B، 28 طبقة، hidden 1024، 16/8، head_dim 128 صريح | Qwen3 (q_norm/k_norm) | ⛔ يُرفض برسالة واضحة | RMSNorm على q وk، `head_dim` صريح |
 | SmolLM2-135M/360M | Llama | ✅ | — | إنجليزي فقط |
-| paraphrase-multilingual-MiniLM-L12-v2 (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها تضمين)، ~50 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز SentencePiece/WordPiece؛ **الأنسب للبحث الدلالي** |
-| multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k، ~100 لغة | كتلة B | 🔧 | نفسه (مُرمِّز XLM-R SentencePiece) |
-| AraBERT v2 / MARBERT / CAMeLBERT-MSA | base: 12 طبقة، hidden 768، ~110–136M؛ vocab 64k/100k/30k | كتلة B | 🔧 | عربية متخصصة (MARBERT للهجات، CAMeLBERT للفصحى)؛ AraBERT يحتاج تقطيع Farasa قبل الترميز |
+| multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
+| MARBERT / CAMeLBERT-MSA | base: 12 طبقة، hidden 768، ~110–160M؛ vocab 100k/30k | كتلة B | 🔧 | عربية متخصصة (MARBERT للهجات والفصحى، CAMeLBERT للفصحى) |
 | BERT-tiny L2/H128 | 4.4M، إنجليزي فقط | كتلة B | 🔧 | لا يصلح للعربية؛ يصلح لاختبار الكتلة فقط |
 | Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🔧 | مرمِّز–مفكك وانتباه متقاطع |
 | Gemma-3-270M | ~268M | ⛔ حالياً | — | `gemma3_text` يُرفض برسالة واضحة (تطبيعات إضافية) |
 
 تفاصيل إضافية من المسح موجودة في سجل الجلسة؛ تحقق من الترخيص والنسخة قبل الاعتماد.
+
+## ما حُذف من القائمة لوجود بديل أقوى بنفس الحجم
+
+القاعدة: يُحذف النموذج فقط إذا وُجد بديل في فئة الحجم نفسها (حتى ~1.5×)، أقوى منه على المهمة نفسها، ويدعمه المحرك مثله على الأقل. الأرقام من بطاقات النماذج والأوراق كما أعرفها (لم أُعد قراءة البطاقات: الشبكة محجوبة من بيئتي)؛ راجعها إن كان قرارك يعتمد عليها.
+
+| حُذف | البديل | السبب |
+|---|---|---|
+| paraphrase-multilingual-MiniLM-L12-v2 | multilingual-e5-small | البنية والحجم ومُرمِّز النص نفسها (12 طبقة، 384، 118M)؛ e5 أقوى في الاسترجاع (وهو ما تحتاجه الذاكرة الدلالية) |
+| AraBERT v2 | MARBERT / CAMeLBERT-MSA | الحجم نفسه؛ AraBERT يحتاج تقطيع Farasa (Java) قبل الترميز ولا يعمل على الهاتف |
+| SqueezeNet (1.2M، ~58%) | ShuffleNet (1.4M، ~69%) | أدق بكثير بالحجم نفسه تقريباً |
+| MobileNetV2 | MobileNetV3 | الحجم نفسه، دقة أعلى على ImageNet |
+| Moonshine-tiny (إنجليزي فقط، 27M) | Whisper-tiny (39M) | يشمل العربية؛ الحجمان متقاربان |
+| YAMNet | PANNs-MobileNet | الحجم نفسه تقريباً، mAP أعلى على AudioSet |
+
+أبقيتُ عمداً: **SSDLite** أمام YOLO nano (YOLO أدق لكن ترخيص YOLOv8 هو AGPL ويُلزم بفتح مصدر التطبيق؛ SSDLite بترخيص Apache)؛ **SmolLM2-360M** أمام Qwen2.5-0.5B (حجمان مختلفان، وQwen هو الذي يفهم العربية)؛ **Qwen3-0.6B / Gemma-3-270M** (أقوى لكن المحرك لا يدعمهما بعد: لا يتفوق عليهما بديل مدعوم)؛ **all-MiniLM-L6** (إنجليزي، لكن نصف عمق e5-small: فئة حساب مختلفة)؛ **CAMeLBERT-MSA** مع MARBERT (مجالان مختلفان: فصحى مقابل لهجات).

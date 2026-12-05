@@ -10,6 +10,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "engine/model_config.h"
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "nn/lora_io.h"
@@ -36,41 +37,14 @@ Session open_session(double gpu_share, double slice_ms) {
 }
 
 nn::LlamaConfig read_config(const std::string& dir) {
-  const io::Json j = io::parse_json(io::read_file(dir + "/config.json"));
-  nn::LlamaConfig c;
-  c.vocab = static_cast<int>(j.num("vocab_size", 0));
-  c.hidden = static_cast<int>(j.num("hidden_size", 0));
-  c.layers = static_cast<int>(j.num("num_hidden_layers", 0));
-  c.heads = static_cast<int>(j.num("num_attention_heads", 0));
-  c.kv_heads = static_cast<int>(j.num("num_key_value_heads", c.heads));
-  c.inter = static_cast<int>(j.num("intermediate_size", 0));
-  c.rms_eps = static_cast<float>(j.num("rms_norm_eps", 1e-5));
-  c.rope_theta = static_cast<float>(j.num("rope_theta", 10000.0));
-  const io::Json* mt = j.get("model_type");
-  c.qkv_bias = mt && mt->s == "qwen2";  // Qwen2 / Qwen2.5 carry biases on q, k, v
-  if (c.qkv_bias && !fs::exists(dir + "/tokenizer.json")) throw std::runtime_error(dir + "/tokenizer.json is missing: Qwen models need it (pre-tokenizer style and special tokens); sh scripts/get_model.sh downloads it");
-  if (mt && (mt->s == "qwen3" || mt->s == "gemma3_text" || mt->s == "gemma3")) throw std::runtime_error("model_type " + mt->s + " is not supported yet (extra norms / explicit head_dim)");
-  if (j.get("head_dim") && static_cast<int>(j.num("head_dim", 0)) != c.hidden / c.heads) throw std::runtime_error("config.json: explicit head_dim different from hidden/heads is not supported yet");
-  if (c.vocab <= 0 || c.hidden <= 0 || c.layers <= 0 || c.heads <= 0 || c.inter <= 0) throw std::runtime_error("config.json: missing Llama fields");
-  const io::Json* tie = j.get("tie_word_embeddings");
-  if (tie && tie->type == io::Json::Type::Bool && !tie->b) throw std::runtime_error("models with an untied lm_head are not supported yet");
-  if (c.hidden / c.heads > 128) throw std::runtime_error("head_dim > 128 is not supported by the GPU attention kernels");
+  nn::LlamaConfig c = read_llama_config(dir);  // engine/model_config.cpp: everything that needs no OpenCL (shared with the CPU parity tests)
+  if ((c.model_type == "qwen2" || c.model_type == "qwen3") && !fs::exists(dir + "/tokenizer.json"))
+    throw std::runtime_error(dir + "/tokenizer.json is missing: Qwen models need it (pre-tokenizer style and special tokens); sh scripts/get_model.sh downloads it");
   return c;
 }
 
 void load_base(Runner& r, const std::string& dir) {
-  const std::string path = dir + "/model.safetensors";
-  if (!fs::exists(path)) throw std::runtime_error(path + " not found (sharded checkpoints are not supported yet)");
-  io::SafetensorsFile st(path);
-  if (!r.cfg.qkv_bias && st.has("model.layers.0.self_attn.q_proj.bias"))
-    throw std::runtime_error("the checkpoint has q/k/v biases (Qwen2-style) but config.json does not say model_type \"qwen2\": refusing to ignore them silently");
-  for (auto& [name, id] : r.model.params) {
-    if (name.find(".lora_") != std::string::npos || name == "score.weight") continue;
-    if (!st.has(name)) throw std::runtime_error("checkpoint is missing " + name);
-    Tensor t = st.load(name);
-    if (t.shape() != r.model.g.node(id).shape) throw std::runtime_error("shape mismatch for " + name);
-    r.gpu->set_param(id, t);
-  }
+  load_llama_weights(r.model, r.cfg, dir, [&](int id, const Tensor& t) { r.gpu->set_param(id, t); });
 }
 
 Runner make_runner(Session& session, const std::string& dir, nn::LlamaConfig cfg, bool with_backward) {

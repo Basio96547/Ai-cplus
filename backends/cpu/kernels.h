@@ -4,6 +4,8 @@
 // independent oracle so tests can cross-check these.
 #include <cstdint>
 
+#include "core/rope.h"
+
 namespace aic::cpu::k {
 
 // C[M,N] (+)= op(A) op(B), op(A) is [M,K], op(B) is [K,N]; A is stored [K,M] when ta, B as [N,K] when tb.
@@ -37,9 +39,9 @@ void silu_grad(const float* x, const float* dy, float* dx, int64_t n);
 void rmsnorm(const float* x, const float* w, float* y, int64_t R, int64_t H, float eps);
 void rmsnorm_gx(const float* x, const float* w, const float* dy, float* dx, int64_t R, int64_t H, float eps);
 void rmsnorm_gw(const float* x, const float* dy, float* dw, int64_t R, int64_t H, float eps);
-void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse);
+void rope(const float* x, float* y, int64_t R, int T, int nh, int D, float theta, bool inverse, const RopeScaling& sc = {});
 void embedding(const float* table, const float* ids, float* y, int64_t R, int64_t H);
-void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta);
+void rope_pos(const float* x, const float* pos, float* y, int64_t R, int nh, int D, float theta, const RopeScaling& sc = {});
 void kv_write(const float* k, const float* v, const float* pos, float* kc, float* vc, int64_t kvd);
 void attn_decode(const float* q, const float* kc, const float* vc, const float* pos, float* o, int H, int KV, int D);
 struct AttnDims { int64_t R; int T, H, KV, D; };

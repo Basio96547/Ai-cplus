@@ -376,9 +376,14 @@ void AdrenoExecutor::run() {
       }
       case Op::Rope: {
         const size_t total = static_cast<size_t>(n.shape[0]) * n.attr[1] * (n.attr[2] / 2);
-        dev_.launch("rope", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.attr[3], n.fattr, in(0), out}, {up(total, 64)}, {64}); break;
+        const RopeScaling sc = rope_scaling_unpack(n.attr + 4);
+        dev_.launch("rope", {(int)n.shape[0], n.attr[0], n.attr[1], n.attr[2], n.attr[3], n.fattr, sc.kind, sc.factor, sc.low_wavelen, sc.high_wavelen, in(0), out}, {up(total, 64)}, {64}); break;
       }
-      case Op::RopePos: dev_.launch("rope_pos", {(int)n.shape[0], n.attr[0], n.attr[1], n.fattr, in(1), in(0), out}, {up(static_cast<size_t>(n.shape[0]) * n.attr[0] * (n.attr[1] / 2), 64)}, {64}); break;
+      case Op::RopePos: {
+        const RopeScaling sc = rope_scaling_unpack(n.attr + 4);
+        dev_.launch("rope_pos", {(int)n.shape[0], n.attr[0], n.attr[1], n.fattr, sc.kind, sc.factor, sc.low_wavelen, sc.high_wavelen, in(1), in(0), out},
+                    {up(static_cast<size_t>(n.shape[0]) * n.attr[0] * (n.attr[1] / 2), 64)}, {64}); break;
+      }
       case Op::KVWrite: { const int kvd = (int)shp(2)[1]; dev_.launch("kv_write", {kvd, in(2), in(3), in(4), in(0), in(1), out}, {up(static_cast<size_t>(kvd), 64)}, {64}); break; }
       case Op::AttnDecode: {
         const int H = n.attr[1], KV = n.attr[2], D = n.attr[3];

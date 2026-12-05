@@ -26,28 +26,50 @@ float f16_to_float(uint16_t h) {
 SafetensorsFile::SafetensorsFile(const std::string& path) : path_(path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw std::runtime_error("cannot open " + path);
+  f.seekg(0, std::ios::end);
+  const std::streamoff file_size = f.tellg();
+  f.seekg(0, std::ios::beg);
   unsigned char len8[8];
   f.read(reinterpret_cast<char*>(len8), 8);
   if (!f) throw std::runtime_error("safetensors: file too short: " + path);
   uint64_t hlen = 0;
   for (int i = 7; i >= 0; --i) hlen = (hlen << 8) | len8[i];
   if (hlen == 0 || hlen > (1ull << 30)) throw std::runtime_error("safetensors: implausible header size");
+  // the header must lie inside the file before a buffer of that size is allocated (a 16-byte file may claim 1 GB)
+  if (file_size < 8 || hlen > static_cast<uint64_t>(file_size) - 8) throw std::runtime_error("safetensors: truncated header");
   std::string header(hlen, '\0');
   f.read(header.data(), static_cast<std::streamsize>(hlen));
   if (!f) throw std::runtime_error("safetensors: truncated header");
   data_start_ = 8 + hlen;
+  const uint64_t data_size = static_cast<uint64_t>(file_size) - data_start_;
   const Json j = parse_json(header);
+  if (j.type != Json::Type::Obj) throw std::runtime_error("safetensors: the header is not a JSON object");
+  // A whole number in [0, limit] (the double -> integer conversions below are undefined outside the range of the integer).
+  auto whole = [](const Json& v, double limit, uint64_t* out) {
+    if (v.type != Json::Type::Num || !(v.n >= 0.0) || v.n > limit || v.n != std::floor(v.n)) return false;
+    *out = static_cast<uint64_t>(v.n);
+    return true;
+  };
   for (const auto& [name, v] : j.o) {
     if (name == "__metadata__") continue;
     TensorInfo t;
     const Json* dt = v.get("dtype");
     const Json* sh = v.get("shape");
     const Json* off = v.get("data_offsets");
-    if (!dt || !sh || !off || off->a.size() != 2) throw std::runtime_error("safetensors: malformed entry " + name);
+    if (!dt || !sh || !off || dt->type != Json::Type::Str || sh->type != Json::Type::Arr || off->type != Json::Type::Arr || off->a.size() != 2)
+      throw std::runtime_error("safetensors: malformed entry " + name);
     t.dtype = dt->s;
-    for (const Json& d : sh->a) t.shape.push_back(static_cast<int64_t>(d.n));
-    t.begin = static_cast<uint64_t>(off->a[0].n);
-    t.end = static_cast<uint64_t>(off->a[1].n);
+    uint64_t elems = 1;
+    for (const Json& d : sh->a) {
+      uint64_t dim = 0;
+      if (!whole(d, 1099511627776.0, &dim) || (dim != 0 && elems > (1ull << 50) / dim)) throw std::runtime_error("safetensors: bad shape for " + name);
+      elems *= dim;
+      t.shape.push_back(static_cast<int64_t>(dim));
+    }
+    if (!whole(off->a[0], 4611686018427387904.0, &t.begin) || !whole(off->a[1], 4611686018427387904.0, &t.end) || t.begin > t.end)
+      throw std::runtime_error("safetensors: bad data_offsets for " + name);
+    // the bytes must exist: load() allocates what the shape says, so an entry pointing past the end of the file is refused here
+    if (t.end > data_size) throw std::runtime_error("safetensors: " + name + " lies beyond the end of the file (truncated download?)");
     tensors_[name] = std::move(t);
   }
 }

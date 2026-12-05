@@ -170,7 +170,7 @@ static void test_qwen_style(Session& ses) {
   g.kv_cache = false;
   const GenResult b = generate(ses, g, nullptr, ctl);
   check(a.text == b.text, "KV cache and full decoding agree with biases");
-  std::ofstream(g_dir + "/qwen/config.json") << "{\"model_type\":\"qwen3\",\"vocab_size\":257,\"hidden_size\":32,\"num_hidden_layers\":2,\"num_attention_heads\":4,\"intermediate_size\":64}";
+  std::ofstream(g_dir + "/qwen/config.json") << "{\"model_type\":\"gemma3_text\",\"vocab_size\":257,\"hidden_size\":32,\"num_hidden_layers\":2,\"num_attention_heads\":4,\"intermediate_size\":64}";
   bool threw = false; try { read_config(g_dir + "/qwen"); } catch (const std::exception&) { threw = true; }
   check(threw, "unsupported architectures are refused with a clear error");
 }

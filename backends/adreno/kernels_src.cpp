@@ -296,11 +296,23 @@ __kernel void rmsnorm_gw(const int R, const int H, __global const float* x, __gl
   float acc = 0.0f; for (int r = 0; r < R; ++r) acc += dy[(size_t)r * H + j] * x[(size_t)r * H + j] * rs[r];
   dw[j] = acc;
 }
+// Inverse frequency of pair i, with the optional HF rope_scaling (same formulas as core/rope.h: kind 1 = linear, 2 = llama3).
+inline float rope_freq(const int i, const int D, const float theta, const int kind, const float fac, const float lo_wl, const float hi_wl) {
+  const float f = pow(theta, -2.0f * (float)i / (float)D);
+  if (kind == 1) return f / fac;
+  if (kind != 2) return f;
+  const float wl = 6.28318530717958647692f / f;
+  if (wl < hi_wl) return f;
+  if (wl > lo_wl) return f / fac;
+  const float smooth = (1.0f / wl - 1.0f / lo_wl) / (1.0f / hi_wl - 1.0f / lo_wl);
+  return (1.0f - smooth) * f / fac + smooth * f;
+}
 __kernel void rope(const int R, const int T, const int nh, const int D, const int inverse, const float theta,
+                   const int kind, const float fac, const float lo_wl, const float hi_wl,
                    __global const float* x, __global float* y) {
   const int half_ = D / 2, id = get_global_id(0); if (id >= R * nh * half_) return;
   const int i = id % half_, h = (id / half_) % nh, r = id / (half_ * nh);
-  const float ang = (float)(r % T) * pow(theta, -2.0f * (float)i / (float)D);
+  const float ang = (float)(r % T) * rope_freq(i, D, theta, kind, fac, lo_wl, hi_wl);
   const float c = cos(ang), s = inverse ? -sin(ang) : sin(ang);
   const size_t base = (size_t)r * nh * D + (size_t)h * D;
   const float x1 = x[base + i], x2 = x[base + i + half_];
@@ -320,11 +332,11 @@ __kernel void sumsq_k(const int n, __global const float* x, __global float* out,
   if (l == 0) out[slot] = red[0];
 }
 // ---- KV-cache decoding (one token per run) ----
-__kernel void rope_pos(const int R, const int nh, const int D, const float theta, __global const float* pos,
-                       __global const float* x, __global float* y) {
+__kernel void rope_pos(const int R, const int nh, const int D, const float theta, const int kind, const float fac, const float lo_wl,
+                       const float hi_wl, __global const float* pos, __global const float* x, __global float* y) {
   const int half_ = D / 2, id = get_global_id(0); if (id >= R * nh * half_) return;
   const int i = id % half_, h = (id / half_) % nh, r = id / (half_ * nh);
-  const float ang = ((float)((int)pos[0]) + (float)r) * pow(theta, -2.0f * (float)i / (float)D);
+  const float ang = ((float)((int)pos[0]) + (float)r) * rope_freq(i, D, theta, kind, fac, lo_wl, hi_wl);
   const float c = cos(ang), s = sin(ang);
   const size_t base = (size_t)r * nh * D + (size_t)h * D;
   const float x1 = x[base + i], x2 = x[base + i + half_];

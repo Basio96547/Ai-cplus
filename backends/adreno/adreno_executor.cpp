@@ -1,5 +1,7 @@
 #include "backends/adreno/adreno_executor.h"
 
+#include "backends/adreno/index_gpu.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -122,6 +124,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
   }
   if (tcap_floats_) for (auto& t : tslot_) t.buf = dev_.alloc(tcap_floats_ * 4);
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
+  index_ = std::make_unique<IndexGpu>(g, dev_, buf_);
 }
 
 AdrenoExecutor::~AdrenoExecutor() {
@@ -167,7 +170,9 @@ Tensor AdrenoExecutor::get_param(int node) {
 }
 void AdrenoExecutor::set_input(int node, const Tensor& t) {
   if (prog_.graph.node(node).op != Op::Input || t.shape() != prog_.graph.node(node).shape) throw std::invalid_argument("gpu: bad input");
+  validate_index_input(prog_.graph, node, t);  // ids / masks of the index ops: reject bad values here, not inside a kernel
   dev_.write(buf_[node], t.data(), bytes(node));
+  index_->on_set_input(node, t);
 }
 Tensor AdrenoExecutor::read(int node) {
   Tensor t(prog_.graph.node(node).shape);
@@ -387,6 +392,9 @@ void AdrenoExecutor::run() {
         dev_.launch("attn_dec", {H, KV, D, in(0), in(1), in(2), in(3), out}, {static_cast<size_t>(H) * 64}, {64}); break;
       }
       case Op::Embedding: ew("embedding", {(int)n.shape[0], (int)n.shape[1], in(0), in(1), out}); break;
+      // ---- index ----
+      case Op::GatherRows: case Op::ScatterAdd: case Op::SegmentSoftmax: case Op::SegmentMax: case Op::MaskedFill: case Op::Where:
+      case Op::SegmentSoftmaxGrad: case Op::SegmentMaxGrad: case Op::MaskKeep: index_->run(id, n, buf_); break;
       case Op::Attention: case Op::AttnLse: case Op::AttnRowDot: case Op::AttnGradQ: case Op::AttnGradK: case Op::AttnGradV: {
         const int R = (int)shp(0)[0], T = n.attr[0], H = n.attr[1], KV = n.attr[2], D = n.attr[3];
         if (D > 128) throw std::invalid_argument("gpu attention: head_dim must be <= 128");

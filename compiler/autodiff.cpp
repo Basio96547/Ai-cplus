@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 
+#include "compiler/autodiff_index.h"
+
 namespace aic {
 
 GradResult build_backward(Graph& g, int loss) {
@@ -102,6 +104,10 @@ GradResult build_backward(Graph& g, int loss) {
       }
       case Op::Embedding:
         if (needs[n.in[0]]) throw std::invalid_argument("autodiff: embedding backward is not implemented; freeze the table");
+        break;
+      // ---- index ----
+      case Op::GatherRows: case Op::ScatterAdd: case Op::SegmentSoftmax: case Op::SegmentMax: case Op::MaskedFill: case Op::Where:
+        for (auto& [target, contribution] : index_backward(g, n, i, dy, needs)) accumulate(target, contribution);
         break;
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");

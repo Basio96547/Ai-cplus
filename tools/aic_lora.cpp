@@ -47,6 +47,7 @@
 #include "backends/adreno/adreno_executor.h"
 #include "engine/embed.h"
 #include "engine/engine.h"
+#include "engine/esm_cli.h"
 #include "engine/semantic_memory.h"
 #include "io/audio.h"
 #include "io/image.h"
@@ -488,6 +489,7 @@ void usage() {
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n"
+               "  aic_lora esm-embed | esm-train-head | esm-predict | esm-score | esm-make-tiny | esm-make-data   (protein / DNA language models; aic_lora esm-help)\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
 }
 
@@ -495,6 +497,7 @@ void usage() {
 
 int main(int argc, char** argv) {
   try {
+    if (argc >= 2 && engine::is_esm_command(argv[1])) return engine::run_esm_command(argc, argv);  // esm-*: own option parser (engine/esm_cli.h)
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

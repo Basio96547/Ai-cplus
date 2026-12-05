@@ -1,0 +1,82 @@
+#!/bin/sh
+# ESM-2 protein language models / Nucleotide Transformer on the phone's GPU (or any OpenCL device): embed sequences, train a
+# classification / regression head on the cached embeddings, predict, and score point mutations. One command, every step timed.
+#
+#   sh scripts/esm_phone.sh                          self test with a RANDOM tiny model and synthetic motif data: no download,
+#                                                    proves the whole pipeline (GPU kernels, files, head training) on this device
+#   sh scripts/esm_phone.sh --get facebook/esm2_t12_35M_UR50D     downloads config.json, vocab.txt, model.safetensors into models/ and runs
+#   sh scripts/esm_phone.sh models/esm2_t12_35M_UR50D [--data FILE.tsv] [--task classify|regress] [--sequence SEQ] [--variants A12G,K45R]
+#
+# Model folders are Hugging Face ESM / Nucleotide Transformer folders (config.json, model.safetensors, vocab.txt). The 35M and 8M ESM-2
+# models fit a phone easily (35M: about 140 MB of weights); a Hugging Face repo that only has pytorch_model.bin must be converted to
+# model.safetensors first (python: EsmForMaskedLM.from_pretrained(repo).save_pretrained(dir, safe_serialization=True)).
+# DATA is "label<TAB>sequence" lines (classification labels are any words, regression labels numbers); the default is synthetic.
+# Extra checks on a device:  sh scripts/run_gpu_tests.sh test_esm_gpu     (rope / encoder vs transformers fixtures, real-size 8 x 512 forward)
+set -e
+cd "$(dirname "$0")/.."
+MODEL=""; DATA=""; TASK="classify"; SEQ=""; VARIANTS=""; GET=""; EXTRA=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --get) GET="$2"; shift 2 ;;
+    --data) DATA="$2"; shift 2 ;;
+    --task) TASK="$2"; shift 2 ;;
+    --sequence) SEQ="$2"; shift 2 ;;
+    --variants) VARIANTS="$2"; shift 2 ;;
+    --long|--pool|--max-tokens|--rows|--gpu-share) EXTRA="$EXTRA $1 $2"; shift 2 ;;
+    --cpu|--normalize) EXTRA="$EXTRA $1"; shift ;;
+    -h|--help) sed -n 2,16p "$0"; exit 0 ;;
+    --*) echo "unknown option $1 (see: sh scripts/esm_phone.sh --help)"; exit 1 ;;
+    *) MODEL="$1"; shift ;;
+  esac
+done
+WORK="${TMPDIR:-/tmp}/esm_phone"
+mkdir -p "$WORK"
+# step PATTERN COMMAND...: runs the command quietly, prints the lines matching PATTERN, or everything it printed if it failed
+step() {
+  pat="$1"; shift
+  if "$@" > "$WORK/last.log" 2>&1; then grep -E "$pat" "$WORK/last.log" || true; else cat "$WORK/last.log"; echo "FAILED: $*"; exit 1; fi
+}
+
+if [ -n "$GET" ]; then
+  MODEL="models/$(basename "$GET")"
+  mkdir -p "$MODEL"
+  for f in config.json vocab.txt model.safetensors; do
+    if [ -s "$MODEL/$f" ]; then echo "have $f"; continue; fi
+    echo "downloading $f ..."
+    curl -fL --retry 3 -C - -o "$MODEL/$f" "https://huggingface.co/$GET/resolve/main/$f" || { rm -f "$MODEL/$f"; echo "$GET has no $f (a repo with only pytorch_model.bin must be converted, see the header of this script)"; exit 1; }
+  done
+  echo "model ready: $MODEL"
+fi
+
+SELF_TEST=0
+if [ -z "$MODEL" ]; then
+  SELF_TEST=1
+  MODEL="$WORK/tiny_model"
+  echo "== random tiny model (self test: the numbers show the pipeline works, not that the model knows biology)"
+  sh scripts/aic.sh esm-make-tiny --out "$MODEL" --hidden 64 --layers 2 --heads 4
+fi
+[ -f "$MODEL/config.json" ] || { echo "$MODEL is not a model folder (no config.json)"; exit 1; }
+
+if [ -z "$DATA" ]; then
+  DATA="$WORK/data.tsv"
+  echo "== synthetic data ($TASK)"
+  sh scripts/aic.sh esm-make-data --out "$DATA" --n 200 --len 60 --task "$TASK"
+fi
+
+echo; echo "== 1. embed (mean over residues) -> $WORK/embeddings.safetensors"
+step "^(model|device|[0-9]+ sequences|note|wrote|warning)" sh scripts/aic.sh esm-embed --model "$MODEL" --input "$DATA" --out "$WORK/embeddings.safetensors" $EXTRA
+
+echo; echo "== 2. train a $TASK head on the embeddings (cached for the next run) -> $WORK/head.safetensors"
+step "^(classes|using cached|cached|trained|train |note|wrote|warning|[0-9]+ sequences)" sh scripts/aic.sh esm-train-head --model "$MODEL" --data "$DATA" --task "$TASK" --cache "$WORK/cache.safetensors" --out "$WORK/head.safetensors" $EXTRA
+
+echo; echo "== 3. predict the first 5 sequences with the saved head"
+cut -f2 "$DATA" | head -5 > "$WORK/first5.txt"
+step "^(seq|warning)" sh scripts/aic.sh esm-predict --model "$MODEL" --head "$WORK/head.safetensors" --input "$WORK/first5.txt" $EXTRA
+
+echo; echo "== 4. variant effect (masked marginals; positive = the model prefers the mutant)"
+[ -n "$SEQ" ] || SEQ="MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVV"
+[ -n "$VARIANTS" ] || VARIANTS="K2A,T3S,Y5F,A4G:K8R"
+if sh scripts/aic.sh esm-score --model "$MODEL" --sequence "$SEQ" --variants "$VARIANTS" $EXTRA > "$WORK/score.log" 2>&1; then grep -vE "^(model|device):" "$WORK/score.log"; else cat "$WORK/score.log"; echo "(variant scoring failed: a checkpoint without a masked-LM head cannot score variants, and every variant must match the sequence)"; fi
+
+echo
+if [ "$SELF_TEST" = 1 ]; then echo "ESM self test finished: embeddings, head training, prediction and scoring ran on this device."; else echo "done. Files: $WORK"; fi

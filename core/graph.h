@@ -129,6 +129,9 @@ enum class Op : uint8_t {
   AttnGradQ,    // (q, k, v, lse, dO, rowdot)
   AttnGradK,    // (q, k, v, lse, dO, rowdot)
   AttnGradV,    // (q, k, lse, dO)
+  // ---- ctc ---- (connectionist temporal classification; definitions and attribute layout: core/graph_ctc.h)
+  CtcLoss,      // log_probs[B,T,C], targets[B,S], input_lengths[B], target_lengths[B] -> [B] per-sample loss, or [1] for mean / sum
+  CtcLossGrad,  // (log_probs, targets, input_lengths, target_lengths[, dy[B]]) -> gradient w.r.t. log_probs
 };
 
 const char* op_name(Op op);
@@ -288,6 +291,9 @@ class Graph {
   int where(int mask, int a, int b);               // mask: a's shape, or [rows]
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
+  // ---- ctc ---- log_probs[B,T,C] (log_softmax output); targets[B,S] (float class ids, padded), input_lengths[B], target_lengths[B]
+  // must be Inputs. reduction: 0 none -> [B], 1 mean (loss / max(target_len,1), averaged over B, like torch) -> [1], 2 sum -> [1].
+  int ctc_loss(int log_probs, int targets, int input_lengths, int target_lengths, int blank = 0, int reduction = 1, bool zero_infinity = false);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);

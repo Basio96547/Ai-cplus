@@ -11,6 +11,7 @@
 #include "compiler/autodiff_index.h"
 
 #include "compiler/autodiff_vision.h"
+#include "compiler/autodiff_ctc.h"
 
 namespace aic {
 
@@ -139,6 +140,7 @@ GradResult build_backward(Graph& g, int loss) {
       case Op::HuberLoss: case Op::CosineEmbedLoss: case Op::DpoLoss:
         loss_node_backward(g, n, dy, needs, accumulate);
         break;
+      case Op::CtcLoss: ctc_node_backward(g, n, dy, needs, accumulate); break;  // ---- ctc ----
       case Op::Param: case Op::Input: break;  // leaves: gradient already accumulated in grad[i]
       default: throw std::logic_error("autodiff: op has no backward rule");
     }

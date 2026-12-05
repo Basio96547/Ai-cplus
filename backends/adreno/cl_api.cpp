@@ -16,6 +16,7 @@ const char* conv_kernel_source();        // kernels_conv_src.cpp (convolution fa
 extern const char* const kIndexKernelSource;  // kernels_index_src.cpp (gather / scatter / segment ops)
 extern const char* const kKernelSourceVision;  // kernels_vision_src.cpp (pooling / norm / resampling)
 extern const char* const kLossKernelSource;  // kernels_loss_src.cpp (---- loss ----)
+extern const char* const kCtcKernelSource;  // kernels_ctc_src.cpp (---- ctc ----)
 
 namespace {
 void check(cl_int e, const char* what) {
@@ -106,7 +107,7 @@ Device::Device() {
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
   // one program from every kernel source (each family's kernels carry their own prefix, all names are unique)
-  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */, kIndexKernelSource /* index */, kKernelSourceVision /* vision */, kLossKernelSource /* loss */};
+  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */, kIndexKernelSource /* index */, kKernelSourceVision /* vision */, kLossKernelSource /* loss */, kCtcKernelSource /* ctc */};
   size_t lens[sizeof srcs / sizeof srcs[0]];
   for (size_t i = 0; i < sizeof srcs / sizeof srcs[0]; ++i) lens[i] = std::strlen(srcs[i]);
   prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(sizeof srcs / sizeof srcs[0]), srcs, lens, &err);

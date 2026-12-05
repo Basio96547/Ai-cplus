@@ -4,8 +4,10 @@
 // Two implementations of the same layer, selected by RnnConfig::fused:
 //   unrolled (default)  every time step is a handful of existing nodes (matmul, slice, sigmoid / tanh, mul, add). It is the
 //                       readable reference of the semantics and needs no new kernels, but a 2-layer BiLSTM over T = 100
-//                       steps is ~20 000 nodes with backward (measured numbers: docs of nn/crnn.h / tests/test_recurrent.cpp).
-//   fused               one LstmSeq / GruSeq node per layer and direction (core/graph_rnn.h; CPU + OpenCL, with backward).
+//                       steps (256 units, B = 16) is 15 214 nodes with backward, 835 ms to compile and a 127 MB planned arena; at T = 200
+//                       30 414 nodes and 4.5 s (128 units). The fused graph of the same layers has 110 nodes (tests/test_recurrent.cpp
+//                       prints both).
+//   fused               one RnnSeq node per layer and direction (core/graph_rnn.h; CPU + OpenCL, with backward).
 //                       The recurrence runs inside one kernel, the weight gradients are ordinary matmuls.
 // Both read and write the same parameters and give the same numbers (tests/test_recurrent.cpp compares them with PyTorch
 // and with each other).

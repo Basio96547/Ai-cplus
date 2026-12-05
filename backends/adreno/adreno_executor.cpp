@@ -5,6 +5,7 @@
 #include "backends/adreno/index_gpu.h"
 #include "backends/adreno/loss_ops.h"
 #include "backends/adreno/ctc_launch.h"
+#include "backends/adreno/rnn_launch.h"
 #include "core/graph_ctc.h"
 #include "core/graph_loss.h"
 
@@ -417,6 +418,13 @@ void AdrenoExecutor::run() {
         cl_mem ins[8] = {};
         for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
         launch_ctc_node(dev_, g, n, out, ins, scratch_r_, node_scratch_[static_cast<size_t>(id)]);
+        break;
+      }
+      // ---- rnn ----  (kernels: kernels_rnn_src.cpp, launches: rnn_launch.cpp)
+      case Op::RnnSeq: case Op::RnnSeqGrad: {
+        cl_mem ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        launch_rnn_node(dev_, g, n, out, ins);
         break;
       }
       case Op::Mul: ew("mul", {cnt, in(0), in(1), out}); break;

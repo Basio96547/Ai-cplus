@@ -11,6 +11,7 @@
 #include "backends/cpu/kernels_vision.h"
 #include "backends/cpu/kernels_loss.h"
 #include "backends/cpu/kernels_ctc.h"
+#include "backends/cpu/kernels_rnn.h"
 
 namespace aic {
 
@@ -131,6 +132,13 @@ void Executor::run() {
         const float* ins[8] = {};
         for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
         cpu::run_ctc_node(g, n, ins, out);
+        break;
+      }
+      // ---- rnn ----
+      case Op::RnnSeq: case Op::RnnSeqGrad: {
+        const float* ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        cpu::run_rnn_node(g, n, ins, out);
         break;
       }
       case Op::Mul: K::mul(in(0), in(1), out, cnt); break;

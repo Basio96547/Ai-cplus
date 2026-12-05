@@ -182,7 +182,7 @@ static void test_validation() {
 static void measure_unrolled(int T, int B, int H, int I, bool bi, int L) {
   nn::RnnConfig cfg;
   cfg.kind = nn::RnnKind::Lstm; cfg.input_size = I; cfg.hidden_size = H; cfg.num_layers = L; cfg.bidirectional = bi; cfg.batch = B; cfg.seq = T;
-  for (const bool fused : {false}) {
+  for (const bool fused : {false, true}) {
     cfg.fused = fused;
     Graph g;
     const int x = g.param({B, T, I}, "x", true);
@@ -202,11 +202,13 @@ int main() {
   try {
     const GoldenSet G = load_golden_set("recurrent");
     test_goldens(G, false);
+    test_goldens(G, true);
+    test_fused_matches_unrolled(G);
     test_padding_leaks_nothing(false);
+    test_padding_leaks_nothing(true);
     test_validation();
     measure_unrolled(100, 16, 256, 256, true, 2);
     measure_unrolled(200, 16, 128, 128, true, 2);
-    (void)test_fused_matches_unrolled;
   } catch (const std::exception& e) {
     std::printf("FAIL exception: %s\n", e.what());
     return 1;

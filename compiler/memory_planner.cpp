@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <numeric>
 
+#include "core/conv_geom.h"  // node_scratch_floats
 #include "core/tensor.h"
 
 namespace aic {
@@ -18,37 +19,46 @@ MemoryPlan plan_memory(const Graph& g, const std::vector<int>& keep, int64_t kAl
 
   MemoryPlan plan;
   plan.offset.assign(static_cast<size_t>(n), -1);
-  std::vector<int> ids;
+  plan.scratch_offset.assign(static_cast<size_t>(n), -1);
+  // One placement item per value and per node scratch region; time = node index. A value lives from its
+  // definition to its last use, a scratch region only while its node runs (a node's inputs and output are
+  // live at that same time, so scratch never overlaps them).
+  struct Item { int node; bool scratch; int begin, end; int64_t size; };
+  std::vector<Item> items;
   for (int i = 0; i < n; ++i) {
     const Op op = g.node(i).op;
     if (op == Op::Input || op == Op::Param) continue;
-    ids.push_back(i);
-    plan.naive_floats += static_cast<size_t>(align_up(numel_of(g.node(i).shape)));
+    items.push_back({i, false, i, last[i], align_up(numel_of(g.node(i).shape))});
+    plan.naive_floats += static_cast<size_t>(items.back().size);
+  }
+  for (int i = 0; i < n; ++i) {
+    const int64_t sc = node_scratch_floats(g, i);
+    if (sc <= 0) continue;
+    items.push_back({i, true, i, i, align_up(sc)});
+    plan.naive_floats += static_cast<size_t>(items.back().size);
   }
   // Big buffers first: the usual greedy heuristic for offset assignment.
-  std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
-    return numel_of(g.node(a).shape) > numel_of(g.node(b).shape);
-  });
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.size > b.size; });
 
-  std::vector<int> placed;
+  std::vector<const Item*> placed;
+  std::vector<int64_t> where;
   int64_t peak = 0;
-  for (int id : ids) {
-    const int64_t sz = align_up(numel_of(g.node(id).shape));
+  for (const Item& it : items) {
     std::vector<std::pair<int64_t, int64_t>> busy;  // [begin,end) of overlapping-lifetime buffers
-    for (int p : placed) {
-      if (last[p] < id || last[id] < p) continue;  // lifetimes disjoint -> may share
-      const int64_t b = plan.offset[p];
-      busy.emplace_back(b, b + align_up(numel_of(g.node(p).shape)));
+    for (size_t k = 0; k < placed.size(); ++k) {
+      if (placed[k]->end < it.begin || it.end < placed[k]->begin) continue;  // lifetimes disjoint -> may share
+      busy.emplace_back(where[k], where[k] + placed[k]->size);
     }
     std::sort(busy.begin(), busy.end());
     int64_t cur = 0;
     for (auto& [b, e] : busy) {
-      if (b - cur >= sz) break;  // fits in the gap before this block
+      if (b - cur >= it.size) break;  // fits in the gap before this block
       cur = std::max(cur, e);
     }
-    plan.offset[id] = cur;
-    peak = std::max(peak, cur + sz);
-    placed.push_back(id);
+    (it.scratch ? plan.scratch_offset : plan.offset)[static_cast<size_t>(it.node)] = cur;
+    peak = std::max(peak, cur + it.size);
+    placed.push_back(&it);
+    where.push_back(cur);
   }
   plan.arena_floats = static_cast<size_t>(peak);
   return plan;

@@ -1,5 +1,6 @@
 #include "compiler/autodiff.h"
 
+#include <functional>
 #include <stdexcept>
 #include <string>
 
@@ -7,6 +8,9 @@
 #include "core/tensor_ops.h"
 
 namespace aic {
+
+// compiler/autodiff_conv.cpp
+void conv_backward(Graph& g, const Node& n, int dy, const std::vector<char>& needs, const std::function<void(int, int)>& accumulate);
 
 GradResult build_backward(Graph& g, int loss) {
   const int n_fwd = static_cast<int>(g.size());
@@ -75,6 +79,8 @@ GradResult build_backward(Graph& g, int loss) {
         if (needs[b]) accumulate(b, g.add_node(Op::Conv2dGradB, {dy}, g.node(b).shape));
         break;
       }
+      // ---- conv ----
+      case Op::Conv2dEx: case Op::ConvTranspose2d: conv_backward(g, n, dy, needs, accumulate); break;
       case Op::Add:
         for (int in : n.in) if (needs[in]) accumulate(in, dy);  // alias: no copy node
         break;

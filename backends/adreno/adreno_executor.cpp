@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <thread>
 
+#include "backends/adreno/conv_launch.h"
+#include "core/conv_geom.h"  // node_scratch_floats
+
 namespace aic {
 
 using cl::cl_mem;
@@ -128,11 +131,17 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
   }
   if (tcap_floats_) for (auto& t : tslot_) t.buf = dev_.alloc(tcap_floats_ * 4);
   scratch_a_ = dev_.alloc(sa * 4); scratch_b_ = dev_.alloc(sb * 4); scratch_r_ = dev_.alloc(sr * 4);
+  node_scratch_.assign(g.size(), nullptr);  // transient per-node scratch lives in the arena, placed by the planner
+  for (size_t i = 0; i < g.size(); ++i)
+    if (i < prog_.plan.scratch_offset.size() && prog_.plan.scratch_offset[i] >= 0)
+      node_scratch_[i] = dev_.sub_buffer(arena_, sizeof(float) * static_cast<size_t>(prog_.plan.scratch_offset[i]),
+                                         sizeof(float) * static_cast<size_t>(node_scratch_floats(g, static_cast<int>(i))));
 }
 
 AdrenoExecutor::~AdrenoExecutor() {
   try { dev_.finish(); } catch (...) {}
   for (size_t i = 0; i < buf_.size(); ++i) dev_.release(buf_[i]);  // sub-buffers before their parent
+  for (cl_mem m : node_scratch_) if (m) dev_.release(m);
   for (cl_mem m : state1_) dev_.release(m);
   for (cl_mem m : state2_) dev_.release(m);
   for (cl_mem m : gacc_) dev_.release(m);
@@ -352,6 +361,9 @@ void AdrenoExecutor::run() {
         const auto& s = shp(0);
         dev_.launch("conv2d_gb", {(int)s[0], (int)s[1], (int)(s[2] * s[3]), in(0), out}, {up(static_cast<size_t>(s[1]), 64)}, {64}); break;
       }
+      // ---- conv ----
+      case Op::Conv2dEx: case Op::ConvTranspose2d: case Op::Conv2dExGradX: case Op::Conv2dExGradW: case Op::Conv2dExGradB:
+        launch_conv_node(dev_, g, id, buf_, node_scratch_[static_cast<size_t>(id)]); break;
       case Op::MaxPool2: { const auto& s = shp(0); ew("maxpool2", {(int)(s[0] * s[1]), (int)s[2], (int)s[3], in(0), out}); break; }
       case Op::MaxPool2Grad: {
         const auto& s = shp(0);

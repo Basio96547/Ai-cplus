@@ -12,7 +12,7 @@
 | **A. مفكك Llama** | RMSNorm، RoPE، GQA، SwiGLU، LoRA، KV-cache | ✅ |
 | **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🔧 الارتداد للتدريب (SimCSE / رأس لكل توكن) |
 | **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🟡 عائلة conv (conv2d بكل خياراته، conv1d، conv_transpose، SAME) أمامي وخلفي على CPU وOpenCL ومطابقة لـ PyTorch (58 حالة)؛ وعمليات الموتّرات (بث، اختزال، permute، concat، slice)؛ ينقص: التجميع والتطبيع والتصغير/التكبير (قيد المراجعة) وقياس السرعة على Adreno |
-| **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | 🔧 |
+| **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | ✅ استدلال: عملية الانتباه المتقاطع (CPU وOpenCL، أمامي وخلفي) + `nn/whisper` + `aic_lora transcribe`، مطابقة لـ transformers بأوزان عشوائية؛ 🔧 الضبط الدقيق (LayerNorm وGELU بلا ارتداد في هذه القاعدة) |
 | **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🔧 (يتبع B وC) |
 | **F. UNet/Diffusion** | conv + GroupNorm + انتباه + تضمين خطوة الزمن | 🔧⛔ ثقيل (سقف 1 GiB للذاكرة المفردة) |
 | **G. رسوم** | gather/scatter وضرب متناثر | 🔧 |
@@ -50,7 +50,7 @@
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| STT | Whisper-tiny (~39M؛ للعربية الأدق base/small) | D | 🔧 |
+| STT | Whisper-tiny (~39M؛ للعربية الأدق base/small) | D | 🟡 `aic_lora transcribe` + `scripts/whisper_phone.sh`؛ مُتحقَّق مقابل transformers بأوزان عشوائية؛ لم يُجرَّب بأوزان Whisper الحقيقية ولا على Adreno |
 | TTS / استنساخ | لا نموذج مناسب بحجم الهاتف الآن | F-like | ⛔ |
 | كلمة مفتاحية / VAD / كشف لغة | MatchboxNet، Silero VAD | C (+mel على المضيف) | 🔧 |
 | متحدث / فصل متحدثين | ECAPA-TDNN | C | 🔧 |
@@ -133,7 +133,7 @@ Qwen3-0.6B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة سياسة)
 | Qwen3-0.6B | ~0.75B، 28 طبقة، hidden 1024، 16/8، head_dim 128 صريح | Qwen3 (q_norm/k_norm) | 🟡 الشيفرة جاهزة ومُتحقَّق منها | RMSNorm على q وk، `head_dim` صريح؛ مطابقة لـ transformers بأوزان عشوائية (أقصى فرق في اللوجتس 1.6e-5 على CPU). ينقص: تجربة بالأوزان الحقيقية على الهاتف |
 | multilingual-e5-small (BERT) | 12 طبقة، hidden 384، vocab 250k (≈118M أغلبها جدول الكلمات)، ~100 لغة منها العربية | كتلة B | 🔧 | عمليات BERT + مُرمِّز XLM-R (SentencePiece Unigram)؛ بادئتا `query: ` و`passage: `؛ **الأنسب للبحث الدلالي**. `scripts/prune_vocab.py` يحذف منه اللغات الأخرى (إنجليزي + عربي فقط) ✅ |
 | MARBERT | base: 12 طبقة، hidden 768، ~163M؛ vocab 100k | كتلة B | 🟡 المُرمِّز (WordPiece) مطابق للمكتبة الأصلية؛ `nn/bert` يقرأ نموذجه، ولم يُجرَّب بأوزان حقيقية | عربية للفصحى واللهجات معاً |
-| Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🔧 | مرمِّز–مفكك وانتباه متقاطع |
+| Whisper-tiny | 37.8M، 4 طبقات، hidden 384، يشمل العربية | كتلة D (+conv1d) | 🟡 الاستدلال جاهز ومُتحقَّق منه (مرمِّز–مفكك، انتباه متقاطع، KV-cache، مرمِّز BPE مطابق لـ transformers على أكثر من 2000 نص)؛ لم يُجرَّب بأوزان حقيقية ولا على الهاتف | تقطيع الصوت إلى نوافذ 30 ثانية متتالية بلا تداخل ولا طوابع زمنية؛ بحث جشع فقط |
 
 تفاصيل إضافية من المسح موجودة في سجل الجلسة؛ تحقق من الترخيص والنسخة قبل الاعتماد.
 

@@ -150,7 +150,8 @@ WhisperResult transcribe(Session* session, const WhisperSpec& sp, const EventSin
   std::vector<float> pcm;
   int rate = sp.pcm_rate;
   if (!sp.wav.empty()) {
-    io::Wav w = io::read_wav(sp.wav);
+    io::Wav w;
+    try { w = io::read_wav(sp.wav); } catch (const std::exception& e) { throw std::runtime_error("whisper: cannot read " + sp.wav + ": " + e.what()); }
     if (w.truncated) log(sink, "warning: " + sp.wav + " ends before its header says; using what is there");
     rate = w.sample_rate;
     pcm = io::mixdown_mono(w);
@@ -197,7 +198,6 @@ WhisperResult transcribe(Session* session, const WhisperSpec& sp, const EventSin
 
   // ---- windows ----------------------------------------------------------------------------------------------------------------------
   stage(sink, "transcribe");
-  const int S = cfg.max_source, d = cfg.d_model;
   double enc_total_ms = 0;
   std::string text;
   Tensor logits;
@@ -218,7 +218,6 @@ WhisperResult transcribe(Session* session, const WhisperSpec& sp, const EventSin
     }
     const double enc_ms = ms_since(t_enc);
     enc_total_ms += enc_ms;
-    (void)S; (void)d;
 
     const auto t_dec = std::chrono::steady_clock::now();
     int steps = 0;

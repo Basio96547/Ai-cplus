@@ -1,0 +1,71 @@
+{
+ "batch": 3,
+ "e2e": [
+  {
+   "image": "tests/data/jpeg/photo_128x96_420.jpg"
+  },
+  {
+   "image": "tests/data/image/png/pil_photo_160x120.png"
+  }
+ ],
+ "extra": {},
+ "family": "vit",
+ "id2label": {
+  "0": "tench",
+  "1": "goldfish",
+  "2": "\u0642\u0637\u0629",
+  "3": "tabby cat",
+  "4": "cheeseburger"
+ },
+ "schema": "aic-vit-fixture/1",
+ "tensors": {
+  "e2e_logits_photo_128x96_420.jpg": {
+   "off": 12303,
+   "shape": [
+    1,
+    5
+   ]
+  },
+  "e2e_logits_pil_photo_160x120.png": {
+   "off": 15380,
+   "shape": [
+    1,
+    5
+   ]
+  },
+  "e2e_pixels_photo_128x96_420.jpg": {
+   "off": 9231,
+   "shape": [
+    1,
+    3,
+    32,
+    32
+   ]
+  },
+  "e2e_pixels_pil_photo_160x120.png": {
+   "off": 12308,
+   "shape": [
+    1,
+    3,
+    32,
+    32
+   ]
+  },
+  "logits": {
+   "off": 9216,
+   "shape": [
+    3,
+    5
+   ]
+  },
+  "pixel_values": {
+   "off": 0,
+   "shape": [
+    3,
+    3,
+    32,
+    32
+   ]
+  }
+ }
+}

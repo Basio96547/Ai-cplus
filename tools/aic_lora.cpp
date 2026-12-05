@@ -47,6 +47,7 @@
 #include "backends/adreno/adreno_executor.h"
 #include "engine/embed.h"
 #include "engine/engine.h"
+#include "engine/image_cli.h"
 #include "engine/semantic_memory.h"
 #include "io/audio.h"
 #include "io/image.h"
@@ -488,7 +489,7 @@ void usage() {
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora make-tiny --out DIR\n"
-               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n");
+               "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n%s", engine::image_command_usage());
 }
 
 }  // namespace
@@ -502,6 +503,7 @@ int main(int argc, char** argv) {
     if (a.mode == "tokenize") return cmd_tokenize(a);
     if (a.mode == "imgprep") return cmd_imgprep(a);
     if (a.mode == "melspec") return cmd_melspec(a);
+    if (engine::is_image_command(a.mode)) return engine::run_image_command(a.mode, a.kv);  // CLIP / ViT (engine/image_cli.cpp)
     const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

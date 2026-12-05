@@ -1,0 +1,38 @@
+{
+  "architectures": [
+    "ViTForImageClassification"
+  ],
+  "attention_probs_dropout_prob": 0.0,
+  "dtype": "float32",
+  "encoder_stride": 16,
+  "hidden_act": "gelu_new",
+  "hidden_dropout_prob": 0.0,
+  "hidden_size": 32,
+  "id2label": {
+    "0": "tench",
+    "1": "goldfish",
+    "2": "\u0642\u0637\u0629",
+    "3": "tabby cat",
+    "4": "cheeseburger"
+  },
+  "image_size": 32,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "label2id": {
+    "cheeseburger": 4,
+    "goldfish": 1,
+    "tabby cat": 3,
+    "tench": 0,
+    "\u0642\u0637\u0629": 2
+  },
+  "layer_norm_eps": 1e-06,
+  "model_type": "vit",
+  "num_attention_heads": 4,
+  "num_channels": 3,
+  "num_hidden_layers": 3,
+  "patch_size": 8,
+  "pooler_act": "tanh",
+  "pooler_output_size": 32,
+  "qkv_bias": false,
+  "transformers_version": "5.26.0"
+}

@@ -23,6 +23,7 @@ BertConfig read_bert_config(const std::string& dir) {
   c.heads = static_cast<int>(j.num("num_attention_heads", 0));
   c.inter = static_cast<int>(j.num("intermediate_size", 0));
   c.max_pos = static_cast<int>(j.num("max_position_embeddings", 512));
+  c.type_vocab = static_cast<int>(j.num("type_vocab_size", 2));
   c.ln_eps = static_cast<float>(j.num("layer_norm_eps", 1e-12));
   c.pos_offset = type == "bert" ? 0 : static_cast<int>(j.num("pad_token_id", 1)) + 1;  // RoBERTa: positions start at padding_idx + 1
   if (c.vocab < 1 || c.hidden < 1 || c.layers < 1 || c.heads < 1 || c.inter < 1) throw std::runtime_error("config.json: missing or invalid BERT dimensions");

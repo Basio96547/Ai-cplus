@@ -1,7 +1,8 @@
 #!/bin/sh
 # Verifies aic_lora's tokenizer against Hugging Face's JavaScript tokenizer for a model folder (no Python packages needed).
 #   Termux, once:  pkg install nodejs
-#   sh scripts/check_tokenizer.sh models/Qwen2.5-0.5B
+#   sh scripts/check_tokenizer.sh models/Qwen2.5-0.5B          (byte-level BPE)
+#   sh scripts/check_tokenizer.sh models/bert-base-uncased     (BERT WordPiece: tokenizer.json with a WordPiece model)
 set -e
 cd "$(dirname "$0")/.."
 [ -n "$1" ] || { echo "usage: sh scripts/check_tokenizer.sh MODEL_DIR"; exit 1; }

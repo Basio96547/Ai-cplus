@@ -38,6 +38,7 @@
 #include "io/json.h"
 #include "io/safetensors.h"
 #include "io/tokenizer.h"
+#include "io/wordpiece.h"
 #include "nn/llama.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
@@ -198,13 +199,28 @@ int cmd_profile(const Args& a, Session& dev) {
   return 0;
 }
 
+int tokenize_wordpiece(const Args& a);  // BERT WordPiece folders, below
+
 // Prints the token ids of every string in a JSON array file (one line per string): for checking the tokenizer
 // against the Hugging Face one (scripts/check_tokenizer.py).
 int cmd_tokenize(const Args& a) {
+  if (io::is_wordpiece_dir(a.str("model"))) return tokenize_wordpiece(a);
   io::Tokenizer tok = io::Tokenizer::from_dir(a.str("model"));
   const io::Json arr = io::parse_json(io::read_file(a.str("text")));
   for (const io::Json& j : arr.a) {
     for (int id : tok.encode(j.s)) std::printf("%d ", id);
+    std::printf("\n");
+  }
+  return 0;
+}
+
+// WordPiece (BERT family): ids without [CLS]/[SEP]; with --for-model N, [CLS] ids [SEP] cut to N tokens (what the model is fed).
+int tokenize_wordpiece(const Args& a) {
+  const io::WordPieceTokenizer tok = io::WordPieceTokenizer::from_dir(a.str("model"));
+  const io::Json arr = io::parse_json(io::read_file(a.str("text")));
+  const int max_len = a.has("for-model") ? static_cast<int>(a.num("for-model", 0)) : 0;
+  for (const io::Json& j : arr.a) {
+    for (int id : max_len > 0 ? tok.encode_for_model(j.s, max_len) : tok.encode(j.s)) std::printf("%d ", id);
     std::printf("\n");
   }
   return 0;

@@ -72,6 +72,7 @@ std::vector<std::string> read_lines(const fs::path& p, size_t max_bytes = 256u <
   std::string line;
   size_t total = 0;
   while (std::getline(f, line)) {
+    if (out.empty() && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);  // a UTF-8 byte-order mark (Excel, Notepad) is not part of the first name
     total += line.size() + 1;
     if (total > max_bytes) throw std::runtime_error(p.string() + ": list file is larger than " + std::to_string(max_bytes >> 20) + " MB");
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
@@ -259,6 +260,12 @@ struct Loaded {
 
 }  // namespace
 
+int32_t apply_label_offset(int32_t label, int offset) {
+  if (label < 0) return label;
+  const int64_t v = static_cast<int64_t>(label) + offset;
+  return static_cast<int32_t>(std::min<int64_t>(v, std::numeric_limits<int32_t>::max()));  // the offset is a few million at most: only the top can overflow
+}
+
 PointsDataset load_points_dataset(const std::string& path, const PointsLoadOptions& opt) {
   if (opt.points < 1 || opt.points > (1 << 20)) throw std::runtime_error("points must be in [1, 1048576]");
   if (!(opt.test_fraction >= 0.0 && opt.test_fraction < 1.0)) throw std::runtime_error("test_fraction must be in [0, 1)");
@@ -322,7 +329,7 @@ PointsDataset load_points_dataset(const std::string& path, const PointsLoadOptio
         out.ex.xyz = std::move(pc.xyz);
         if (opt.seg) {
           out.ex.part = std::move(pc.labels);
-          for (int32_t& l : out.ex.part) l += opt.label_offset;
+          for (int32_t& l : out.ex.part) l = apply_label_offset(l, opt.label_offset);
         }
         out.ex.label = e.label;
         out.ex.name = e.path.filename().string();

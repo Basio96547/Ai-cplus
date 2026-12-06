@@ -1,6 +1,7 @@
 #include "io/pointcloud.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -91,6 +92,57 @@ bool looks_like_name(std::string_view t) {
   return !parse_double(t, d);  // "nan" / "inf" are numbers, "x" / "nx" are column names
 }
 
+// Text files from Excel / Notepad often start with a UTF-8 byte-order mark (EF BB BF): it is not part of the first line. UTF-16 / UTF-32 text
+// (Excel's "Unicode text", byte-order mark FF FE / FE FF) cannot be read as bytes: a clear error instead of a "not a number" on garbage.
+std::string_view text_body(const std::string& text, const std::string& name) {
+  std::string_view s(text);
+  if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF && static_cast<unsigned char>(s[1]) == 0xBB && static_cast<unsigned char>(s[2]) == 0xBF) return s.substr(3);
+  if (s.size() >= 2 && ((static_cast<unsigned char>(s[0]) == 0xFF && static_cast<unsigned char>(s[1]) == 0xFE) || (static_cast<unsigned char>(s[0]) == 0xFE && static_cast<unsigned char>(s[1]) == 0xFF)))
+    fail(name, "the file is UTF-16 / UTF-32 text (it starts with a byte-order mark FF FE or FE FF): save it as UTF-8");
+  return s;
+}
+
+// A token such as "0,5" or "-1,25e3": digits, ONE comma, digits, no dot. Written by programs in a decimal-comma locale (Excel in most of
+// Europe); read with ',' as a separator it would silently turn three coordinates into six numbers.
+bool is_decimal_comma_number(std::string_view t) {
+  size_t i = 0;
+  if (i < t.size() && (t[i] == '+' || t[i] == '-')) ++i;
+  size_t before = 0, after = 0;
+  while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) { ++i; ++before; }
+  if (i >= t.size() || t[i] != ',') return false;
+  ++i;
+  while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) { ++i; ++after; }
+  if (before == 0 || after == 0) return false;
+  if (i < t.size() && (t[i] == 'e' || t[i] == 'E')) {
+    ++i;
+    if (i < t.size() && (t[i] == '+' || t[i] == '-')) ++i;
+    size_t exp = 0;
+    while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) { ++i; ++exp; }
+    if (exp == 0) return false;
+  }
+  return i == t.size();
+}
+
+// The first decimal-comma token of a line whose columns are separated by blanks or ';' ("0,5 1,25 3,0" / "0,5;1,25;3,0"), or an empty view.
+// A line that is one single token ("1,5") is an ordinary comma-separated row, and so are "0.5, 1.25, 3.0" (the commas touch a blank).
+std::string_view find_decimal_comma(std::string_view line) {
+  if (line.find(',') == std::string_view::npos) return {};  // the common case (blank-separated, dots): nothing to look at
+  size_t tokens = 0;
+  std::string_view found;
+  size_t i = 0;
+  auto sep = [](char c) { return is_ws(c) || c == ';'; };
+  while (i < line.size()) {
+    while (i < line.size() && sep(line[i])) ++i;
+    if (i >= line.size()) break;
+    const size_t b = i;
+    while (i < line.size() && !sep(line[i])) ++i;
+    ++tokens;
+    const std::string_view t = line.substr(b, i - b);
+    if (found.empty() && is_decimal_comma_number(t)) found = t;
+  }
+  return tokens >= 2 ? found : std::string_view();
+}
+
 // `where` is a callable returning the location text; it only runs on failure (no string building per point)
 template <class W>
 float checked_float(double v, const std::string& name, W&& where) {
@@ -174,7 +226,7 @@ double Rng::normal() {
 }
 
 PointCloud parse_xyz_text(const std::string& text, const PointLoadOptions& opt, const std::string& name) {
-  Lines lines(text);
+  Lines lines(text_body(text, name));
   std::string_view line, tok[kMaxColumns + 1];
   PointCloud pc;
   size_t cols = 0, n = 0;
@@ -194,6 +246,8 @@ PointCloud parse_xyz_text(const std::string& text, const PointLoadOptions& opt, 
       for (size_t i = 0; i < k; ++i) names = names && looks_like_name(tok[i]);
       if (names) continue;  // a CSV header such as "x,y,z"
     }
+    if (const std::string_view dc = find_decimal_comma(line); !dc.empty())
+      fail(name, where() + ": \"" + std::string(dc.substr(0, 20)) + "\" has a decimal comma, which would be read as two numbers: this reader takes '.' as the decimal point (convert the file, e.g. with sed 's/,/./g' when the columns are separated by blanks or ';')");
     if (cols == 0) {
       if (k != want_a && k != want_b)
         fail(name, where() + ": " + std::to_string(k) + " columns, expected " + std::to_string(want_a) + " or " + std::to_string(want_b) +
@@ -221,7 +275,7 @@ PointCloud parse_xyz_text(const std::string& text, const PointLoadOptions& opt, 
 }
 
 std::vector<int32_t> parse_labels(const std::string& text, size_t expected, const std::string& name) {
-  Lines lines(text);
+  Lines lines(text_body(text, name));
   std::string_view line;
   std::vector<int32_t> out;
   while (lines.next(line)) {
@@ -361,7 +415,7 @@ PointCloud parse_npy(const std::string& bytes, const PointLoadOptions& opt, cons
 // ---- OFF -------------------------------------------------------------------------------------------------------------------
 
 PointCloud parse_off(const std::string& text, const PointLoadOptions& opt, const std::string& name) {
-  Lines lines(text);
+  Lines lines(text_body(text, name));
   std::string_view line, tok[kMaxColumns + 1];
   auto next_line = [&]() -> bool {
     while (lines.next(line)) {
@@ -912,5 +966,85 @@ void augment(PointCloud& pc, const Augment& a, uint64_t seed) {
     for (float& v : pc.xyz) v += static_cast<float>(std::clamp(rng.normal() * a.jitter_sigma, -clip, clip));
   }
 }
+
+// ---- nearest neighbours ----------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Static k-d tree over the reference points: the median of each index range (split along the axis of widest extent) is the node, the
+// halves are its subtrees; no pointers, the tree is the permutation `idx` of the reference indices plus the axis of every node.
+struct KdTree {
+  const float* p;
+  std::vector<uint32_t> idx;
+  std::vector<uint8_t> axis;
+
+  KdTree(const float* pts, size_t n) : p(pts), idx(n), axis(n, 0) {
+    for (size_t i = 0; i < n; ++i) idx[i] = static_cast<uint32_t>(i);
+    build(0, n);
+  }
+  void build(size_t lo, size_t hi) {
+    while (hi - lo > 1) {
+      float mn[3], mx[3];
+      for (int c = 0; c < 3; ++c) mn[c] = mx[c] = p[static_cast<size_t>(idx[lo]) * 3 + static_cast<size_t>(c)];
+      for (size_t i = lo + 1; i < hi; ++i)
+        for (int c = 0; c < 3; ++c) {
+          const float v = p[static_cast<size_t>(idx[i]) * 3 + static_cast<size_t>(c)];
+          mn[c] = std::min(mn[c], v);
+          mx[c] = std::max(mx[c], v);
+        }
+      int ax = 0;
+      for (int c = 1; c < 3; ++c) if (mx[c] - mn[c] > mx[ax] - mn[ax]) ax = c;
+      const size_t mid = lo + (hi - lo) / 2;
+      std::nth_element(idx.begin() + static_cast<std::ptrdiff_t>(lo), idx.begin() + static_cast<std::ptrdiff_t>(mid), idx.begin() + static_cast<std::ptrdiff_t>(hi),
+                       [&](uint32_t a, uint32_t b) {
+                         const float va = p[static_cast<size_t>(a) * 3 + static_cast<size_t>(ax)], vb = p[static_cast<size_t>(b) * 3 + static_cast<size_t>(ax)];
+                         return va < vb || (va == vb && a < b);
+                       });
+      axis[mid] = static_cast<uint8_t>(ax);
+      build(lo, mid);  // recurse on the left half, loop on the right: depth stays logarithmic
+      lo = mid + 1;
+    }
+  }
+  // The nearest reference point to q in [lo, hi): updates (best, best_d2); an exact distance tie goes to the lower index.
+  void nearest(size_t lo, size_t hi, const double* q, uint32_t& best, double& best_d2) const {
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      const uint32_t i = idx[mid];
+      const float* c = p + static_cast<size_t>(i) * 3;
+      double d2 = 0;
+      for (int k = 0; k < 3; ++k) { const double d = q[k] - static_cast<double>(c[k]); d2 += d * d; }
+      if (d2 < best_d2 || (d2 == best_d2 && i < best)) { best_d2 = d2; best = i; }
+      const double diff = q[axis[mid]] - static_cast<double>(c[axis[mid]]);
+      const bool left_first = diff < 0;
+      const size_t near_lo = left_first ? lo : mid + 1, near_hi = left_first ? mid : hi;
+      const size_t far_lo = left_first ? mid + 1 : lo, far_hi = left_first ? hi : mid;
+      nearest(near_lo, near_hi, q, best, best_d2);
+      if (diff * diff > best_d2) return;  // the splitting plane is farther than the best point so far: the far side cannot win
+      lo = far_lo;
+      hi = far_hi;
+    }
+  }
+};
+
+}  // namespace
+
+std::vector<uint32_t> nearest_points(const std::vector<float>& ref_xyz, const std::vector<float>& query_xyz) {
+  if (ref_xyz.size() % 3 != 0 || query_xyz.size() % 3 != 0) throw std::invalid_argument("nearest_points: coordinates must come in triples");
+  const size_t nr = ref_xyz.size() / 3, nq = query_xyz.size() / 3;
+  if (nr == 0 && nq > 0) throw std::invalid_argument("nearest_points: no reference points");
+  if (nr > 0xFFFFFFFFull) throw std::invalid_argument("nearest_points: more than 2^32 reference points");
+  std::vector<uint32_t> out(nq, 0);
+  if (nq == 0) return out;
+  const KdTree tree(ref_xyz.data(), nr);
+  for (size_t i = 0; i < nq; ++i) {
+    const double q[3] = {query_xyz[i * 3], query_xyz[i * 3 + 1], query_xyz[i * 3 + 2]};
+    uint32_t best = 0xFFFFFFFFu;
+    double best_d2 = std::numeric_limits<double>::infinity();
+    tree.nearest(0, nr, q, best, best_d2);
+    out[i] = best;
+  }
+  return out;
+}
+
 
 }  // namespace aic::io

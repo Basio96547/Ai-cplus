@@ -54,7 +54,7 @@ struct PointsLoadOptions {
   uint64_t seed = 1;
   size_t mesh_points = 4096;                // points sampled on .off / .ply meshes before the resampling to `points`
   bool label_column = false;                // segmentation: the labels are a column of the cloud files
-  int label_offset = 0;                     // segmentation: added to every label read from a file
+  int label_offset = 0;                     // segmentation: added to every non-negative label read from a file (negative = ignored stays)
   int classes = 0;                          // segmentation: 0 = largest label + 1
   double test_fraction = 0.2;               // random split (stratified for classification); below 10 clouds nothing is held out
   size_t max_per_class = 0;                 // 0 = all (classification)
@@ -63,6 +63,11 @@ struct PointsLoadOptions {
   int threads = 0;                          // 0 = hardware concurrency, at most 4
   std::function<void(const std::string&)> log;
 };
+
+// A per-point label read from a file, renumbered by label_offset. Negative labels mean "ignored" and are left alone: the offset converts
+// the numbering of the real parts (1-based files: -1), it must not turn an ignore marker (-1) into a real class when it is positive. A real
+// label that the offset pushes below 0 (label 0 of a 1-based file, offset -1) becomes negative, i.e. ignored, as before.
+int32_t apply_label_offset(int32_t label, int offset);
 
 // Throws std::runtime_error with a readable message (the offending file and line / element for a malformed cloud). Up to 20 % of
 // the files may be unreadable (they are skipped and counted in `skipped`, the first few are logged); beyond that it is an error.

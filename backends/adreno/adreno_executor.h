@@ -25,8 +25,17 @@ float half_to_float(uint16_t h);
 
 class AdrenoExecutor {
  public:
+  struct Options {
+    // Frozen weights (Params without a gradient) that are only the right operand of fast-path matmuls (M == 1 or M % 8 == 0, N % 4 == 0)
+    // are stored as fp16: half the memory and bandwidth, which is what decoding a big language model needs. The price is a rounding of
+    // those weights (relative error about 2^-11 = 5e-4 on the products, against 1e-7 for fp32) that depends on the batch size, because
+    // only some batch sizes take the fast path. false keeps every weight in fp32, so the results match the CPU executor to float
+    // rounding at any batch size: for small models (PointNet, classifiers) and wherever the two backends are compared.
+    bool fp16_frozen_weights = true;
+  };
   // `p` must be compiled with a plan aligned for the device: use program_alignment_floats(dev).
-  AdrenoExecutor(Program p, cl::Device& dev);
+  AdrenoExecutor(Program p, cl::Device& dev) : AdrenoExecutor(std::move(p), dev, Options()) {}
+  AdrenoExecutor(Program p, cl::Device& dev, const Options& options);
   ~AdrenoExecutor();
   AdrenoExecutor(const AdrenoExecutor&) = delete;
   AdrenoExecutor& operator=(const AdrenoExecutor&) = delete;

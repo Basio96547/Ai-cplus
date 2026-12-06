@@ -35,7 +35,7 @@ struct PointsSpec {
   std::string resample = "random";  // random | fps (farthest point sampling) when a cloud has more than N points
   size_t mesh_points = 4096;        // surface samples taken on .off / .ply meshes before the resampling
   bool label_column = false;        // segmentation: the labels are the last column of the cloud files
-  int label_offset = 0;             // segmentation: added to the labels read from files (ShapeNet-part .seg files are 1-based: -1)
+  int label_offset = 0;             // segmentation: added to the labels read from files (ShapeNet-part .seg files are 1-based: -1); negative labels (ignored) stay
   int classes = 0;                  // segmentation: 0 = largest label + 1
   double test_fraction = 0.2;       // held-out share when the data has no split of its own (0 = none: metrics on the training set)
   size_t max_per_class = 0, max_clouds = 0;  // caps (0 = all)
@@ -45,6 +45,12 @@ struct PointsSpec {
   std::string size = "full";        // full (the published widths, 3.5 M parameters) | small | tiny
   bool input_transform = true, feature_transform = true;  // the two T-Nets
   double reg_weight = 0.001;        // weight of ||I - A A^T|| (feature transform)
+  // Frozen BatchNorm: the training graph normalises with the running statistics (from `init`; they are not updated and are saved unchanged)
+  // instead of the batch statistics, like torch's model.eval() on the BatchNorm layers. gamma / beta and all weights still train. This is
+  // what fine-tuning pretrained weights with a small batch needs: batch statistics of 2 or 4 clouds are noise, and a batch of 1 is only
+  // possible this way (with batch statistics the FC BatchNorms of the T-Nets and the classification head need at least 2 clouds). Without
+  // `init` the statistics are the initial ones (mean 0, variance 1) and the run warns.
+  bool freeze_bn = false;
   std::string init;                 // start from a checkpoint (safetensors, fxia22 / torch-pointcloud names); empty = random init
   bool reset_head = false;          // with init: keep everything but the last layer (a new number of classes)
   std::map<std::string, std::string> rename;  // checkpoint name -> our name (nn/pointnet.h)
@@ -91,17 +97,23 @@ struct PointsPredictSpec {
   int top_k = 5, batch = 8;
   std::string resample = "random";
   size_t mesh_points = 4096;
-  bool label_column = false;        // segmentation: the inputs carry labels (a column) -> IoU is reported
-  int label_offset = 0;
-  std::string out_dir;              // segmentation: one <name>.seg of predicted labels per cloud
+  bool label_column = false;        // segmentation: the inputs carry labels (a column) -> point accuracy over ALL input points is reported
+  int label_offset = 0;             // added to the non-negative labels of the inputs (1-based labels: -1); negative = ignored
+  std::string out_dir;              // segmentation: one <name>.seg (a label per input point) per cloud; <name> is the file stem, made unique
+                                    // within the run by prefixing parent folder names when stems repeat (a/x.xyz, b/x.xyz -> a_x.seg, b_x.seg)
   uint64_t seed = 1;
 };
 
 struct PointsPrediction {
   std::string input;
   std::vector<std::pair<std::string, double>> top;  // cls: best classes with their softmax probabilities
-  std::vector<int32_t> part;                        // seg: predicted label per (resampled) point
-  std::vector<int> part_counts;                     // seg: points per predicted part
+  // seg: one predicted label per point of the input cloud, in the order of the input (a mesh's points are its vertices). The network sees
+  // `sampled` points (the cloud resampled to the model's N, or the mesh sampled on its surface); the label of every other point is that of
+  // its nearest sampled point (io::nearest_points), so len(part) always equals the number of input points.
+  std::vector<int32_t> part;
+  size_t sampled = 0;                               // seg: how many distinct points were fed to the network (N)
+  std::vector<int> part_counts;                     // seg: points per predicted part (over `part`)
+  std::string seg_file;                             // seg with an out_dir: the .seg file written for this input
   double accuracy = kNaN;                           // seg with labels
 };
 
@@ -137,6 +149,9 @@ struct PointsOptim {
 // train = true: the batch-statistics graph with loss + backward + optimizer; false: the frozen-statistics forward graph.
 using PointsDeviceFactory = std::function<std::unique_ptr<PointsDevice>(const nn::PointNetModel& m, bool train, const PointsOptim& optim)>;
 PointsDeviceFactory cpu_points_device();
+// The OpenCL device of `session` (engine/points_train.cpp; the session must outlive the devices it makes). Weights are kept in fp32, so its
+// logits equal the CPU executor's to float rounding at every batch size.
+PointsDeviceFactory gpu_points_device(Session& session);
 
 PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, Control& control, const PointsDeviceFactory& factory, const std::string& device_name);
 std::vector<PointsPrediction> run_points_predict(const PointsPredictSpec& spec, const EventSink& sink, Control& control, const PointsDeviceFactory& factory);

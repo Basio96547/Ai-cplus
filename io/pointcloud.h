@@ -6,6 +6,9 @@
 //   .xyz .txt .pts .csv   one point per line: x y z [nx ny nz], separated by whitespace, commas or semicolons; blank lines and
 //                         lines starting with '#' or '//' are skipped. With label_column the LAST column of every line is a
 //                         per-point integer label (4 columns: x y z label, 7: x y z nx ny nz label; ShapeNet-part ".txt" style).
+//                         A UTF-8 byte-order mark at the start of any text file (.xyz .txt .pts .csv .off .seg) is skipped; UTF-16 text is
+//                         refused with a message. The decimal point is '.': a line whose blank- or ';'-separated numbers contain
+//                         decimal commas ("0,5 1,25 3,0") is an error naming the token, never read as six numbers.
 //   .seg                  per-point labels only, one integer per line (the ShapeNet-part "points_label/*.seg" files); see load_labels()
 //   .npy                  NumPy array, format versions 1.0 and 2.0, little-endian float32 / float64 (also int32 / int64 / uint8 / int8 /
 //                         int16 / uint16 / uint32 / float16 are converted), C or Fortran order, shape [n, 3|6] (+1 with label_column)
@@ -70,6 +73,11 @@ PointCloud resample(const PointCloud& pc, size_t n, Resample method, uint64_t se
 // Centre on the centroid and scale so the farthest point sits at distance 1 (the usual "unit sphere"). A single point or
 // a cloud whose points all coincide is only centred.
 void normalize_unit_sphere(PointCloud& pc);
+
+// For every point of `query_xyz` (3 floats each) the index of the nearest point of `ref_xyz`: Euclidean distance, the lower index on an
+// exact tie, so the result is deterministic. A k-d tree over the reference points: O((n_ref + n_query) log n_ref) (a million queries against
+// a few thousand points take about a second). Carries the predictions made for a resampled cloud back to every point of the original one.
+std::vector<uint32_t> nearest_points(const std::vector<float>& ref_xyz, const std::vector<float>& query_xyz);
 
 struct Augment {
   int up_axis = 2;                  // 0 x, 1 y, 2 z: the axis the random rotation turns about

@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -308,10 +310,24 @@ EvalOut evaluate_set(PointsDevice& dev, const nn::PointNetModel& m, const std::v
   return out;
 }
 
+// The graph configuration of a spec with placeholder sizes (classes, batch): enough to ask the model what its smallest batch is.
+nn::PointNetConfig probe_config(const PointsSpec& s, int batch) {
+  nn::PointNetConfig c = points_model_config(s.size, s.task == "seg", batch, s.points, 2, s.input_transform, s.feature_transform, s.reg_weight);
+  c.bn = s.freeze_bn ? nn::BnMode::Running : nn::BnMode::Batch;
+  return c;
+}
+
+// 2 when the training graph has batch statistics over a [B,C] tensor (the FC BatchNorms of the T-Nets / the classification head), else 1:
+// a segmentation model without T-Nets, or any model with frozen BatchNorm, trains on single clouds.
+int min_batch_of(const PointsSpec& s) { return probe_config(s, 2).min_batch(); }
+
 void check_spec(const PointsSpec& s) {
   if (s.task != "cls" && s.task != "seg") throw std::runtime_error("task must be cls or seg");
   if (s.points < 16 || s.points > (1 << 16)) throw std::runtime_error("points must be in [16, 65536]");
-  if (s.batch < 2 || s.batch > 1024) throw std::runtime_error("batch must be in [2, 1024] (BatchNorm needs at least two clouds)");
+  const int min_b = min_batch_of(s);
+  if (s.batch < min_b || s.batch > 1024)
+    throw std::runtime_error("batch must be in [" + std::to_string(min_b) + ", 1024]" +
+                             (min_b == 2 ? " (batch statistics of the T-Nets / classification head need at least two clouds; freeze_bn trains with the running statistics instead, a segmentation model without T-Nets accepts a single cloud)" : ""));
   if (s.steps < 0 || s.epochs < 0) throw std::runtime_error("steps and epochs must not be negative");
   if (s.optimizer != "adamw" && s.optimizer != "sgd") throw std::runtime_error("optimizer must be adamw or sgd");
   if (!std::isfinite(s.lr) || s.lr <= 0) throw std::runtime_error("lr must be positive");
@@ -323,7 +339,7 @@ void check_spec(const PointsSpec& s) {
   if (!(s.reg_weight >= 0) || !std::isfinite(s.reg_weight)) throw std::runtime_error("reg_weight must be >= 0");
   if (s.synth_per_class < 2 || s.synth_per_class > 100000) throw std::runtime_error("synthetic clouds per class must be in [2, 100000]");
   if (s.init.empty() && s.reset_head) throw std::runtime_error("reset_head needs init");
-  points_model_config(s.size, s.task == "seg", 2, s.points, 2, s.input_transform, s.feature_transform, s.reg_weight).validate();
+  probe_config(s, std::max(2, min_b)).validate();
 }
 
 // hash of (seed, step) for the augmentation seeds
@@ -399,7 +415,8 @@ PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, 
     lo.log = [&](const std::string& s) { em.log(s); };
     ds = load_points_dataset(spec.data, lo);
   }
-  if (ds.train.size() < 2) throw std::runtime_error("need at least 2 training clouds, found " + std::to_string(ds.train.size()));
+  const int min_b = min_batch_of(spec);
+  if (ds.train.size() < static_cast<size_t>(min_b)) throw std::runtime_error("need at least " + std::to_string(min_b) + " training clouds, found " + std::to_string(ds.train.size()));
   const int K = ds.classes, N = ds.points;
   const int B = static_cast<int>(std::min<size_t>(static_cast<size_t>(spec.batch), ds.train.size()));
   const bool held = !ds.test.empty();
@@ -411,7 +428,8 @@ PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, 
   if (B < spec.batch) em.log(fmt("batch reduced to %d (the training set has %zu clouds)", B, ds.train.size()));
 
   nn::PointNetConfig cfg = points_model_config(spec.size, seg, B, N, K, spec.input_transform, spec.feature_transform, spec.reg_weight);
-  cfg.bn = nn::BnMode::Batch;
+  const bool frozen = spec.freeze_bn;  // training graph on the running statistics: no batch statistics, nothing to fold back
+  cfg.bn = frozen ? nn::BnMode::Running : nn::BnMode::Batch;
   cfg.with_loss = true;
   const nn::PointNetModel train_m = nn::build_pointnet(cfg);
   nn::PointNetConfig ecfg = cfg;
@@ -420,8 +438,9 @@ PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, 
   const nn::PointNetModel eval_m = nn::build_pointnet(ecfg);
   size_t n_params = 0;
   for (const auto& [name, id] : train_m.params) if (train_m.g.node(id).trainable) n_params += static_cast<size_t>(numel_of(train_m.g.node(id).shape));
-  em.log(fmt("PointNet %s (%s): %zu trainable parameters, T-Nets: input %s, feature %s, batch %d, %s %g", seg ? "segmentation" : "classification", spec.size.c_str(), n_params,
-             spec.input_transform ? "on" : "off", spec.feature_transform ? "on" : "off", B, spec.optimizer.c_str(), spec.lr));
+  em.log(fmt("PointNet %s (%s): %zu trainable parameters, T-Nets: input %s, feature %s, batch %d, %s %g, BatchNorm %s", seg ? "segmentation" : "classification", spec.size.c_str(), n_params,
+             spec.input_transform ? "on" : "off", spec.feature_transform ? "on" : "off", B, spec.optimizer.c_str(), spec.lr, frozen ? "frozen (running statistics)" : "batch statistics"));
+  if (frozen && spec.init.empty()) em.log("warning: freeze_bn without init: the running statistics are the initial ones (mean 0, variance 1), so BatchNorm does not normalise anything; freeze_bn is meant for fine-tuning pretrained weights");
 
   nn::PointNetWeights W = initial_weights(train_m, spec, em);
   PointsOptim po;
@@ -498,6 +517,7 @@ PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, 
     train_dev->set_input(train_m.labels, lab);
     const float loss = train_dev->train_step();
     for (const nn::PointNetBn& b : train_m.bns) {  // the host folds the batch statistics into the running statistics
+      if (b.stats < 0) continue;                    // frozen BatchNorm: the running statistics stay what the checkpoint had
       const Tensor st = train_dev->read(b.stats);
       nn::update_running_stats(W.at(b.name + ".running_mean"), W.at(b.name + ".running_var"), st.data(), 0.1f);
     }
@@ -545,7 +565,7 @@ PointsResult run_points_training(const PointsSpec& spec, const EventSink& sink, 
   info.cfg = cfg;
   info.class_names = ds.class_names;
   info.resample = spec.resample;
-  save_points_model(spec.out_dir, train_m, W, info, res.steps_done);
+  save_points_model(spec.out_dir, train_m, W, info, frozen ? 0 : res.steps_done);  // num_batches_tracked counts the batches that updated the statistics
   em.log("model saved to " + spec.out_dir + "/ (model.safetensors in torch state_dict names + pointnet.json)");
   Event done;
   done.kind = Event::Kind::Result;
@@ -561,6 +581,76 @@ PointsResult train_points_cpu(const PointsSpec& spec, const EventSink& sink, Con
 }
 
 // ---- prediction -------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+bool is_mesh_extension(const std::string& path) {
+  const std::string e = lower(fs::path(path).extension().string());
+  return e == ".off" || e == ".ply";
+}
+
+// One output name per input file for the .seg files: the file stem, unless stems repeat (a/x.xyz and b/x.xyz would write the same x.seg and
+// the second would silently replace the first). Then the colliding files get their parent folder names in front, as many as it takes
+// (a_x, b_x); files of the same folder cannot be told apart that way, they get their extension (x_xyz, x_ply); and what still clashes (the
+// same file given twice) is numbered (x_xyz, x_xyz_2). A name that does not collide stays the plain stem, so the usual case writes
+// <stem>.seg. Names are compared case-insensitively: the output folder may sit on a case-insensitive file system (macOS, Windows, a phone's
+// shared storage).
+std::vector<std::string> unique_output_names(const std::vector<std::string>& files) {
+  const size_t n = files.size();
+  std::vector<std::vector<std::string>> cand(n);  // cand[i][d]: the stem with d parent folders in front; the last entry: stem + "_" + extension
+  std::vector<std::string> folder(n);
+  for (size_t i = 0; i < n; ++i) {
+    std::error_code ec;
+    fs::path p = fs::absolute(files[i], ec);
+    if (ec) p = files[i];
+    p = p.lexically_normal();
+    folder[i] = p.parent_path().string();
+    std::string name = p.stem().string();
+    if (name.empty()) name = "cloud";  // a file called ".xyz"
+    cand[i].push_back(name);
+    for (fs::path d = p.parent_path(); d.has_filename() && d != d.parent_path(); d = d.parent_path()) {
+      name = d.filename().string() + "_" + name;
+      cand[i].push_back(name);
+    }
+    std::string ext = lower(p.extension().string());
+    if (!ext.empty()) ext.erase(0, 1);
+    cand[i].push_back(cand[i].front() + (ext.empty() ? "" : "_" + ext));
+  }
+  std::vector<size_t> level(n, 0);
+  auto key = [&](size_t i) { return lower(cand[i][level[i]]); };
+  for (;;) {
+    std::map<std::string, std::vector<size_t>> by;
+    for (size_t i = 0; i < n; ++i) by[key(i)].push_back(i);
+    bool moved = false;
+    for (const auto& kv : by) {
+      const std::vector<size_t>& g = kv.second;
+      if (g.size() < 2) continue;
+      const bool one_folder = std::all_of(g.begin(), g.end(), [&](size_t i) { return folder[i] == folder[g[0]]; });
+      for (size_t i : g) {
+        const size_t last = cand[i].size() - 1;
+        const size_t next = one_folder ? last : std::min(last, level[i] + 1);  // parents cannot separate files of one folder: straight to the extension
+        if (next > level[i]) { level[i] = next; moved = true; }
+      }
+    }
+    if (!moved) break;
+  }
+  std::map<std::string, size_t> count;
+  for (size_t i = 0; i < n; ++i) ++count[key(i)];
+  std::set<std::string> used;
+  for (size_t i = 0; i < n; ++i) if (count[key(i)] == 1) used.insert(key(i));
+  std::vector<std::string> out(n);
+  for (size_t i = 0; i < n; ++i) {
+    std::string name = cand[i][level[i]];
+    if (count[key(i)] > 1) {
+      for (int c = 2; used.count(lower(name)); ++c) name = cand[i][level[i]] + "_" + std::to_string(c);  // the same name again (the same file twice): number it
+      used.insert(lower(name));
+    }
+    out[i] = name;
+  }
+  return out;
+}
+
+}  // namespace
 
 std::vector<PointsPrediction> run_points_predict(const PointsPredictSpec& spec, const EventSink& sink, Control& ctl, const PointsDeviceFactory& factory) {
   const Emit em{sink};
@@ -620,21 +710,36 @@ std::vector<PointsPrediction> run_points_predict(const PointsPredictSpec& spec, 
   const int B = info.cfg.batch;
   std::vector<PointsPrediction> out;
   Tensor pts({B, 3, 1, N});
+  const std::vector<std::string> out_names = unique_output_names(files);
   for (size_t first = 0; first < files.size(); first += static_cast<size_t>(B)) {
     if (ctl.cancelled()) break;
     const size_t valid = std::min<size_t>(static_cast<size_t>(B), files.size() - first);
-    std::vector<io::PointCloud> clouds(valid);
+    std::vector<io::PointCloud> clouds(valid);        // segmentation: the input points the labels are for
+    std::vector<std::vector<float>> sampled(valid);   // segmentation: the points the network saw, in the input's own coordinates
     for (size_t b = 0; b < valid; ++b) {
       io::PointLoadOptions lo;
       lo.mesh_points = spec.mesh_points;
       lo.seed = spec.seed + first + b;
       lo.label_column = seg && spec.label_column;
-      io::PointCloud pc = io::load_point_cloud(files[first + b], lo);
-      pc = io::resample(pc, static_cast<size_t>(N), spec.resample == "fps" ? io::Resample::Farthest : io::Resample::Random, lo.seed);
+      const io::Resample method = spec.resample == "fps" ? io::Resample::Farthest : io::Resample::Random;
+      io::PointCloud mesh_in;           // a mesh sampled on its surface, or a classification input
+      const io::PointCloud* net_src = &mesh_in;  // what is resampled to N
+      if (seg) {
+        // The labels are for the points of the input: a point cloud's own points, a mesh's vertices. A mesh is also sampled on its surface for
+        // the network (the vertices alone cover flat areas badly); a file without faces gives the same points twice.
+        io::PointLoadOptions all = lo;
+        all.mesh_points = 0;
+        clouds[b] = io::load_point_cloud(files[first + b], all);
+        if (is_mesh_extension(files[first + b])) mesh_in = io::load_point_cloud(files[first + b], lo);
+        else net_src = &clouds[b];
+      } else {
+        mesh_in = io::load_point_cloud(files[first + b], lo);
+      }
+      io::PointCloud pc = io::resample(*net_src, static_cast<size_t>(N), method, lo.seed);
+      if (seg) sampled[b] = pc.xyz;
       io::normalize_unit_sphere(pc);
       for (int n = 0; n < N; ++n)
         for (size_t c = 0; c < 3; ++c) pts[(b * 3 + c) * static_cast<size_t>(N) + static_cast<size_t>(n)] = pc.xyz[static_cast<size_t>(n) * 3 + c];
-      clouds[b] = std::move(pc);
     }
     for (size_t b = valid; b < static_cast<size_t>(B); ++b)  // a short last batch repeats the last cloud
       std::copy(pts.data() + (valid - 1) * 3 * static_cast<size_t>(N), pts.data() + valid * 3 * static_cast<size_t>(N), pts.data() + b * 3 * static_cast<size_t>(N));
@@ -663,17 +768,27 @@ std::vector<PointsPrediction> run_points_predict(const PointsPredictSpec& spec, 
           p.top.emplace_back(static_cast<size_t>(k) < info.class_names.size() ? info.class_names[static_cast<size_t>(k)] : "class " + std::to_string(k), pr[static_cast<size_t>(k)]);
         }
       } else {
-        p.part.resize(static_cast<size_t>(N));
-        p.part_counts.assign(static_cast<size_t>(K), 0);
-        int64_t ok = 0, tot = 0;
+        // a label for each of the N points the network saw, then for every input point the label of its nearest sampled point
+        std::vector<int32_t> seen(static_cast<size_t>(N));
         for (int n = 0; n < N; ++n) {
           const float* row = lg.data() + (b * static_cast<size_t>(N) + static_cast<size_t>(n)) * static_cast<size_t>(K);
           int best = 0;
           for (int k = 1; k < K; ++k) if (row[k] > row[best]) best = k;
-          p.part[static_cast<size_t>(n)] = best;
+          seen[static_cast<size_t>(n)] = best;
+        }
+        const io::PointCloud& in = clouds[b];
+        const std::vector<uint32_t> nearest = io::nearest_points(sampled[b], in.xyz);
+        p.sampled = static_cast<size_t>(N);
+        p.part.resize(in.size());
+        p.part_counts.assign(static_cast<size_t>(K), 0);
+        const bool scored = spec.label_column && in.labels.size() == in.size();
+        int64_t ok = 0, tot = 0;
+        for (size_t i = 0; i < in.size(); ++i) {
+          const int32_t best = seen[nearest[i]];
+          p.part[i] = best;
           ++p.part_counts[static_cast<size_t>(best)];
-          if (spec.label_column && !clouds[b].labels.empty()) {
-            const int t = clouds[b].labels[static_cast<size_t>(n)] + spec.label_offset;
+          if (scored) {
+            const int32_t t = apply_label_offset(in.labels[i], spec.label_offset);  // negative = ignored, before and after the offset
             if (t >= 0) { ++tot; ok += t == best; }
           }
         }
@@ -681,7 +796,8 @@ std::vector<PointsPrediction> run_points_predict(const PointsPredictSpec& spec, 
         if (!spec.out_dir.empty()) {
           std::error_code ec;
           fs::create_directories(spec.out_dir, ec);
-          io::write_labels(spec.out_dir + "/" + fs::path(p.input).stem().string() + ".seg", p.part);
+          p.seg_file = spec.out_dir + "/" + out_names[first + b] + ".seg";
+          io::write_labels(p.seg_file, p.part);
         }
       }
       out.push_back(std::move(p));

@@ -125,6 +125,7 @@ std::vector<std::string> read_lines_limited(const std::string& path, const char*
   std::vector<std::string> out;
   std::string line;
   while (std::getline(f, line)) {
+    if (out.empty() && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);  // a UTF-8 byte-order mark (Excel, Notepad) is not part of the first name
     if (out.size() >= (1u << 20)) throw std::runtime_error(path + ": more than 1048576 lines in the " + what);
     out.push_back(line);
   }
@@ -242,7 +243,7 @@ int cmd_make_synthetic(const std::map<std::string, std::string>& kv) {
 
 int cmd_train(const std::map<std::string, std::string>& kv) {
   const Opts o("train-points", kv,
-               {"data", "task", "out", "points", "batch", "steps", "epochs", "size", "optimizer", "lr", "wd", "momentum", "seed", "input-transform", "feature-transform", "reg-weight", "augment",
+               {"data", "task", "out", "points", "batch", "steps", "epochs", "size", "optimizer", "lr", "wd", "momentum", "seed", "input-transform", "feature-transform", "reg-weight", "freeze-bn", "augment",
                 "rotate", "jitter", "jitter-clip", "scale-min", "scale-max", "resample", "mesh-points", "test-fraction", "max-per-class", "max-clouds", "label-column", "label-offset", "classes",
                 "per-class", "noise", "init", "reset-head", "rename", "log", "eval-every", "warmup", "lr-final", "backend", "gpu-share", "slice-ms"});
   PointsSpec s;
@@ -264,6 +265,7 @@ int cmd_train(const std::map<std::string, std::string>& kv) {
   s.input_transform = o.flag("input-transform", true);
   s.feature_transform = o.flag("feature-transform", true);
   s.reg_weight = o.num("reg-weight", s.reg_weight);
+  s.freeze_bn = o.flag("freeze-bn", false);
   s.augment = o.flag("augment", true);
   s.rotate_deg = static_cast<float>(o.num("rotate", s.rotate_deg, 0.0, 360.0));
   s.jitter = static_cast<float>(o.num("jitter", s.jitter, 0.0, 1.0));
@@ -376,11 +378,13 @@ int cmd_predict(const std::map<std::string, std::string>& kv) {
         acc_sum += pr.accuracy;
         ++acc_n;
       }
+      if (!pr.seg_file.empty()) std::printf("   -> %s", pr.seg_file.c_str());
       std::printf("\n");
     }
   }
   if (acc_n > 1) std::printf("mean point accuracy over %zu clouds: %.1f%%\n", acc_n, 100 * acc_sum / static_cast<double>(acc_n));
-  if (!p.out_dir.empty() && !preds.empty() && !preds[0].part.empty()) std::printf("predicted labels written to %s/<name>.seg (one integer per point)\n", p.out_dir.c_str());
+  if (!p.out_dir.empty() && !preds.empty() && !preds[0].part.empty())
+    std::printf("predicted labels written to %s/<name>.seg: one integer per input point, in the order of the input (the network sees at most %zu points per cloud; every other point takes the label of its nearest sampled point)\n", p.out_dir.c_str(), preds[0].sampled);
   std::printf("peak memory: %.0f MB\n", peak_rss_mb());
   return 0;
 }

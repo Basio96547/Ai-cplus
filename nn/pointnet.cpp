@@ -26,8 +26,9 @@ void check_widths(const std::vector<int>& w, const char* what, bool may_be_empty
 
 void PointNetConfig::validate() const {
   if (batch < 1 || batch > 4096) bad("batch must be in [1, 4096]");
-  if (bn == BnMode::Batch && batch < 2) bad("batch statistics need a batch of at least 2 clouds (BatchNorm1d on the FC layers)");
   if (points < 1 || points > (1 << 20)) bad("points must be in [1, 1048576]");
+  if (batch < min_batch()) bad("batch statistics need a batch of at least 2 clouds (BatchNorm1d on the FC layers of the T-Nets / the classification head; a segmentation model without T-Nets can train on single clouds)");
+  if (bn == BnMode::Batch && static_cast<int64_t>(batch) * points < 2) bad("batch statistics need at least 2 values per channel (batch * points >= 2)");
   if (classes < 1 || classes > (1 << 20)) bad("classes must be in [1, 1048576]");
   check_widths(mlp1, "mlp1", false);
   check_widths(mlp2, "mlp2", false);

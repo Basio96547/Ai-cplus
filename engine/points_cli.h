@@ -8,7 +8,7 @@
 //
 //   aic_lora train-points --data DIR|LIST|synthetic [--task cls|seg] [--out points_out] [--points 1024] [--batch 32] [--steps N | --epochs E]
 //                         [--size full|small|tiny] [--optimizer adamw|sgd] [--lr 1e-3] [--wd 1e-4] [--momentum 0.9] [--seed 1]
-//                         [--input-transform 1] [--feature-transform 1] [--reg-weight 0.001] [--augment 1] [--rotate 180] [--jitter 0.01]
+//                         [--input-transform 1] [--feature-transform 1] [--reg-weight 0.001] [--freeze-bn 0] [--augment 1] [--rotate 180] [--jitter 0.01]
 //                         [--jitter-clip 0.05] [--scale-min 0.8] [--scale-max 1.25] [--warmup 0.05] [--lr-final 0.05]
 //                         [--resample random|fps] [--mesh-points 4096] [--test-fraction 0.2] [--max-per-class N] [--max-clouds N]
 //                         [--label-column 0] [--label-offset 0] [--classes K] [--per-class 40] [--noise 0.01]   (the last two: data synthetic)
@@ -19,6 +19,10 @@
 //       "result: ..." line (accuracy, ms_per_step, peak_mb) for scripts. --backend auto (default) uses OpenCL and falls back to the CPU
 //       reference executor without a device; gpu fails with exit code 2 without one. Ctrl-C stops cleanly (exit code 130, nothing saved).
 //       --rename FILE.tsv: lines "checkpoint tensor name<TAB>our name" (`predict-points --inspect 1` lists both sides).
+//       --freeze-bn 1: BatchNorm normalises with the running statistics (from --init) instead of the batch statistics, which are not updated
+//       (torch's model.eval() on the BatchNorm layers; gamma / beta and the weights still train): fine-tuning pretrained weights with a small
+//       batch. Without it batch statistics need --batch >= 2 (T-Nets / classification head); a segmentation model without T-Nets
+//       (--input-transform 0 --feature-transform 0) trains on single clouds either way.
 //       Data layouts (also ModelNet40 and ShapeNet-part): engine/points_data.h. In short:
 //         ModelNet40 (.off meshes)  DIR/<class>/train/*.off + DIR/<class>/test/*.off, or the "normal_resampled" txt layout with
 //                                   <name>_shape_names.txt / _train.txt / _test.txt   -> --task cls --data DIR [--mesh-points 4096]
@@ -28,8 +32,12 @@
 //   aic_lora predict-points (--model DIR | --weights FILE [--config JSON] [--task cls|seg --classes K --size ... --points N])
 //                           --input FILE|DIR[,FILE|DIR...] [--top 5] [--batch 8] [--class-names FILE] [--out DIR (seg: writes .seg files)]
 //                           [--label-column 0] [--label-offset 0] [--rename FILE.tsv] [--inspect 1] [--backend auto|gpu|cpu]
-//       classifies clouds (top-k with probabilities) or labels every point. --inspect 1 lists a checkpoint's tensors and how many of the
+//       classifies clouds (top-k with probabilities) or labels every point: --out DIR writes DIR/<name>.seg with one integer per INPUT point in
+//       the order of the file (the network sees N points; every other point takes the label of its nearest sampled one; a mesh's points are
+//       its vertices). <name> is the file stem, prefixed with parent folder names when two inputs have the same stem (a/x.xyz, b/x.xyz ->
+//       a_x.seg, b_x.seg). With --label-column 1 the point accuracy is over all input points. --inspect 1 lists a checkpoint's tensors and how many of the
 //       model's names they cover (no device needed). --config accepts a hub config.json of torch-pointcloud ("hparams", "classes").
+//       Text clouds may start with a UTF-8 byte-order mark; decimal commas (0,5) and UTF-16 files are errors, not silently misread.
 //       Options must be spelled exactly: an unknown option or a non-numeric value is an error, not ignored.
 #include <map>
 #include <string>

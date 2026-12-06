@@ -65,6 +65,17 @@ struct PointNetConfig {
   float reg_weight = 0.001f;      // weight of the orthogonality regulariser in the loss
   bool with_loss = true;          // false: forward graph without labels / loss (inference); `loss` is then -1
   int global_dim() const { return mlp2.back(); }
+  // True when some BatchNorm acts on a [B,C] tensor (BatchNorm1d on a fully connected layer: the hidden layers of the T-Nets and of the
+  // classification head). Those normalise over the batch dimension alone, so batch statistics need at least two clouds (torch refuses a
+  // single one too). The per-point BatchNorms ([B,C,N]: shared MLPs, the segmentation head) average over batch AND points and are fine with
+  // one cloud.
+  bool has_fc_batchnorm() const {
+    const bool tnets = (input_transform || feature_transform) && !tnet_global.empty();
+    const bool cls_head = task == PointNetTask::Cls && !head.empty();
+    return tnets || cls_head;
+  }
+  // The smallest batch the configuration can use: 2 when it has batch statistics over a [B,C] tensor, else 1.
+  int min_batch() const { return bn == BnMode::Batch && has_fc_batchnorm() ? 2 : 1; }
   // Throws std::invalid_argument with a readable message for an unusable configuration.
   void validate() const;
 };

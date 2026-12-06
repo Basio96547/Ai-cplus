@@ -6,6 +6,7 @@
 #include "core/index_ops.h"
 #include "core/tensor.h"
 #include "core/tensor_ops.h"
+#include "core/xattn.h"
 
 namespace aic {
 
@@ -74,6 +75,7 @@ const char* op_name(Op op) {
     case Op::AttnBidir: return "AttnBidir";
     case Op::CtcLoss: return "CtcLoss";        case Op::CtcLossGrad: return "CtcLossGrad";
     case Op::RnnSeq: return "RnnSeq";          case Op::RnnSeqGrad: return "RnnSeqGrad";
+    AIC_XATTN_OP_CASES return xattn_op_name(op);  // ---- xattn ----
   }
   return "?";
 }

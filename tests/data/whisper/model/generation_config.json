@@ -1,0 +1,34 @@
+{
+ "lang_to_id": {
+  "<|en|>": 91,
+  "<|ar|>": 92
+ },
+ "task_to_id": {
+  "translate": 93,
+  "transcribe": 94
+ },
+ "no_timestamps_token_id": 95,
+ "is_multilingual": true,
+ "decoder_start_token_id": 90,
+ "eos_token_id": 89,
+ "pad_token_id": 89,
+ "suppress_tokens": [
+  1,
+  2,
+  5,
+  8,
+  13,
+  21,
+  34,
+  55,
+  90,
+  91,
+  93,
+  95
+ ],
+ "begin_suppress_tokens": [
+  3,
+  89
+ ],
+ "max_length": 24
+}

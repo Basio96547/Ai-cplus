@@ -28,6 +28,10 @@
 //   aic_lora train-sr | train-denoise | train-seg | apply-sr | apply-denoise | apply-seg   (FSRCNN / ESPCN / DnCNN / U-Net: see engine/imgnet_cli.h)
 //   e5 folders (name contains "e5") get "query: " / "passage: " automatically; --prefix / --query-prefix / --passage-prefix override.
 //
+// Speech recognition (Whisper tiny / base / small, multilingual and .en; see engine/whisper_cli.cpp):
+//   aic_lora transcribe --model DIR (--wav FILE | --tone SECONDS) [--language ar] [--task transcribe|translate] [--max-new N] [--device gpu|cpu]
+//   aic_lora make-tiny-whisper --out DIR        (a small random checkpoint for smoke tests)
+//
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
 #include <chrono>
 #include <cmath>
@@ -52,6 +56,7 @@
 #include "engine/imgnet_cli.h"
 #include "engine/esm_cli.h"
 #include "engine/semantic_memory.h"
+#include "engine/whisper.h"
 #include "io/audio.h"
 #include "io/image.h"
 #include "io/image_decode.h"
@@ -505,6 +510,8 @@ int main(int argc, char** argv) {
   if (argc >= 2 && is_imgnet_command(argv[1])) return imgnet_cli(argc, argv);
   try {
     if (argc >= 2 && engine::is_esm_command(argv[1])) return engine::run_esm_command(argc, argv);  // esm-*: own option parser (engine/esm_cli.h)
+    if (argc >= 2 && (std::string(argv[1]) == "transcribe" || std::string(argv[1]) == "make-tiny-whisper"))  // Whisper speech recognition: engine/whisper_cli.cpp
+      return aic::engine::whisper_cli(std::vector<std::string>(argv + 1, argv + argc), std::cout, std::cerr);
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

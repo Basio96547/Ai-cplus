@@ -20,6 +20,8 @@
 #include "backends/adreno/conv_launch.h"
 #include "core/conv_geom.h"  // node_scratch_floats
 #include "backends/adreno/vision_launch.h"
+#include "backends/adreno/xattn_launch.h"
+#include "core/xattn.h"
 
 namespace aic {
 
@@ -76,6 +78,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
   for (const Node& n : g.nodes())  // the attention kernel keeps one query head and all scores of a row in local memory
     if (n.op == Op::AttnBidir && (n.attr[2] > 128 || n.attr[0] > 1024))
       throw std::runtime_error("gpu attn_bidir: needs head_dim D <= 128 and T <= 1024, got D=" + std::to_string(n.attr[2]) + ", T=" + std::to_string(n.attr[0]));
+  for (const Node& n : g.nodes()) if (is_xattn_op(n.op)) xattn_check_gpu_limits(n);  // ---- xattn ----
   if (sizeof(float) * prog_.plan.arena_floats > dev_.max_alloc_bytes())
     throw std::runtime_error("activation arena of " + std::to_string(sizeof(float) * prog_.plan.arena_floats >> 20) + " MiB exceeds the device's max single allocation of " + std::to_string(dev_.max_alloc_bytes() >> 20) + " MiB: reduce batch*seq");
   arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
@@ -479,6 +482,15 @@ void AdrenoExecutor::run() {
           case Op::AttnGradK: dev_.launch("attn_gk", {R, T, H, KV, D, in(0), in(1), in(2), in(3), in(4), in(5), out}, {grp_kv}, {64}); break;
           default: dev_.launch("attn_gv", {R, T, H, KV, D, in(0), in(1), in(2), in(3), out}, {grp_kv}, {64}); break;
         }
+        break;
+      }
+      AIC_XATTN_OP_CASES {  // ---- xattn ----  (kernels: kernels_xattn_src.cpp, launches: xattn_launch.cpp)
+        cl_mem ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        const double flops = xattn_flops(n);  // not added to batch_flops_: attention runs far below GEMM speed and would skew that estimate
+        int slices = 1;
+        if (pace_on_ && !profile_) slices = std::max(1, std::min(64, static_cast<int>(std::ceil(flops / std::max(1e6, pacing_.slice_ms * 0.5 * gflops_est_ * 1e6 / 8.0)))));
+        launch_xattn_node(dev_, n, ins, out, slices, [this] { maybe_yield(); });
         break;
       }
       default: throw std::logic_error("gpu: unhandled op");

@@ -135,6 +135,8 @@ enum class Op : uint8_t {
   // ---- rnn ---- (one direction of an LSTM / GRU layer over the whole sequence as one node; definitions: core/graph_rnn.h)
   RnnSeq,       // (xp[T*B,G*H], w_hh[G*H,H][, b_hh][, h0][, c0][, mask]) -> P[T*B,(G+3)*H]: states, gates and cell values of every step
   RnnSeqGrad,   // (P, w_hh[, c0][, mask], dP) -> D[(T+1)*B, W2]: gradients of the gate pre-activations and of the initial states
+  // ---- xattn ---- cross-attention family (q and k/v of different lengths, key padding, optional causal): core/xattn.h
+  XAttn, XAttnLse, XAttnRowDot, XAttnGradQ, XAttnGradK, XAttnGradV,
 };
 
 const char* op_name(Op op);
@@ -299,6 +301,9 @@ class Graph {
   int ctc_loss(int log_probs, int targets, int input_lengths, int target_lengths, int blank = 0, int reduction = 1, bool zero_infinity = false);
   // ---- rnn ---- fused LSTM / GRU sequence node, see core/graph_rnn.h (optional inputs: -1 = absent). kind: 0 LSTM, 1 GRU.
   int rnn_seq(int kind, bool reverse, int xp, int w_hh, int b_hh, int h0, int c0, int mask, int T, int B, int H);
+  // ---- xattn ---- softmax(q k^T * scale) v per head with q [B*Tq, H*D], k and v [B*Tk, H*D]; lens [B] (float key counts, -1 = no
+  // padding mask); causal needs Tq == Tk; scale 0 = 1/sqrt(D). Forward + backward on the CPU and OpenCL executors (core/xattn.h).
+  int xattn(int q, int k, int v, int lens, int B, int Tq, int Tk, int H, int D, bool causal = false, float scale = 0.0f);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);

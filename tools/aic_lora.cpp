@@ -63,6 +63,7 @@
 #include "engine/esm_cli.h"
 #include "engine/imgcls_cli.h"
 #include "engine/image_cli.h"
+#include "engine/points_cli.h"
 #include "engine/semantic_memory.h"
 #include "engine/whisper.h"
 #include "io/audio.h"
@@ -510,6 +511,7 @@ void usage() {
                "  aic_lora generate --model DIR --prompt TEXT [--adapter DIR] [--tokens N] [--seq S] [--temp T]\n"
                "  aic_lora embed --model DIR (--text TEXT | --file FILE)   |  memory-add / memory-search / embed-eval (see the header of tools/aic_lora.cpp)\n"
                "  aic_lora train-sr|train-denoise|train-seg|apply-sr|apply-denoise|apply-seg ...   (image networks, see engine/imgnet_cli.h)\n"
+               "  aic_lora make-synthetic-points | train-points | predict-points   (PointNet on 3D point clouds, see engine/points_cli.h)\n"
                "  aic_lora make-tiny --out DIR\n"
                "  aic_lora esm-embed | esm-train-head | esm-predict | esm-score | esm-make-tiny | esm-make-data   (protein / DNA language models; aic_lora esm-help)\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
@@ -541,6 +543,7 @@ int main(int argc, char** argv) {
     if (a.mode == "train-ocr" || a.mode == "predict-ocr") return aic::engine::ocr_cli(a.mode, a.kv);  // text-line OCR (engine/ocr_cli.h)
     if (engine::is_image_command(a.mode)) return engine::run_image_command(a.mode, a.kv);  // CLIP / ViT (engine/image_cli.cpp)
     if (aic::engine::is_graph_command(a.mode)) return aic::engine::graph_cli(a.mode, a.kv);  // gen-graph | train-graph | predict-graph (engine/graph_train_cli.h)
+    if (a.mode == "make-synthetic-points" || a.mode == "train-points" || a.mode == "predict-points") return engine::points_cli(a.mode, a.kv);  // PointNet: engine/points_cli.h
     const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

@@ -1,0 +1,36 @@
+{
+ "batch": 6,
+ "classes": 5,
+ "feature_transform": true,
+ "head": [
+  24,
+  16
+ ],
+ "input_transform": true,
+ "mlp1": [
+  8,
+  8
+ ],
+ "mlp2": [
+  8,
+  16,
+  32
+ ],
+ "points": 24,
+ "reg_weight": 0.05,
+ "seg_head": [
+  24,
+  16,
+  12
+ ],
+ "task": "cls",
+ "tnet_global": [
+  24,
+  16
+ ],
+ "tnet_local": [
+  8,
+  16,
+  32
+ ]
+}

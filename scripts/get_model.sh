@@ -5,6 +5,8 @@
 #   sh scripts/get_model.sh Qwen/Qwen2.5-0.5B        (Arabic-capable; needs tokenizer.json, ~1 GB download)
 #   sh scripts/get_model.sh intfloat/multilingual-e5-small   (sentence embeddings; SentencePiece models have no vocab.json / merges.txt)
 #   sh scripts/get_model.sh openai/whisper-tiny      (speech recognition, ~150 MB; see scripts/whisper_phone.sh)
+#   AIC_MODEL_FILES="config.json model.safetensors" sh scripts/get_model.sh torch-pointcloud/pointnet.modelnet40.jiawei-ren
+#       (repos without a tokenizer: fetch exactly the listed files, no vocab.json / merges.txt / extras probe)
 # Safe to run again after an interrupted download: a file counts as "have" only when its size equals the size the server
 # reports; a shorter (truncated) file is resumed from where it stopped. A download goes to NAME.part until it is complete.
 # HF_ENDPOINT (default https://huggingface.co) can point at a mirror.
@@ -52,10 +54,12 @@ fetch() {
   mv "$part" "$out"
 }
 
-for f in config.json tokenizer.json model.safetensors; do fetch "$f" required; done
-# BPE models (SmolLM2, Qwen) also need these two; Unigram / WordPiece models do not have them
-for f in vocab.json merges.txt; do fetch "$f" optional; done
-# Optional extras some models use (Whisper: generation_config.json carries the language / task tokens and the suppressed tokens;
-# added_tokens.json, tokenizer_config.json, special_tokens_map.json describe the special tokens). Skipped when the repo has none.
-for f in generation_config.json added_tokens.json tokenizer_config.json special_tokens_map.json; do fetch "$f" optional; done
+for f in ${AIC_MODEL_FILES:-config.json tokenizer.json model.safetensors}; do fetch "$f" required; done
+if [ -z "${AIC_MODEL_FILES:-}" ]; then
+  # BPE models (SmolLM2, Qwen) also need these two; Unigram / WordPiece models do not have them
+  for f in vocab.json merges.txt; do fetch "$f" optional; done
+  # Optional extras some models use (Whisper: generation_config.json carries the language / task tokens and the suppressed tokens;
+  # added_tokens.json, tokenizer_config.json, special_tokens_map.json describe the special tokens). Skipped when the repo has none.
+  for f in generation_config.json added_tokens.json tokenizer_config.json special_tokens_map.json; do fetch "$f" optional; done
+fi
 echo "model ready: $DIR"

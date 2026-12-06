@@ -74,7 +74,7 @@ static bool gemv_ok(int64_t M, int64_t N) { return M == 1 && N % 4 == 0; }
 
 size_t AdrenoExecutor::bytes(int node) const { return sizeof(float) * static_cast<size_t>(numel_of(prog_.graph.node(node).shape)); }
 
-AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p)), dev_(dev) {
+AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev, const Options& options) : prog_(std::move(p)), dev_(dev) {
   const Graph& g = prog_.graph;
   for (const Node& n : g.nodes())  // the attention kernel keeps one query head and all scores of a row in local memory
     if (n.op == Op::AttnBidir && (n.attr[2] > 128 || n.attr[0] > 1024))
@@ -84,7 +84,8 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     throw std::runtime_error("activation arena of " + std::to_string(sizeof(float) * prog_.plan.arena_floats >> 20) + " MiB exceeds the device's max single allocation of " + std::to_string(dev_.max_alloc_bytes() >> 20) + " MiB: reduce batch*seq");
   arena_ = dev_.alloc(sizeof(float) * prog_.plan.arena_floats);
   // Frozen weights used only as the right operand of fast-path matmuls are stored as fp16 (as laid out and,
-  // when used as x W^T, transposed). Anything else that touches the weight keeps the fp32 buffer.
+  // when used as x W^T, transposed). Anything else that touches the weight keeps the fp32 buffer; so does everything
+  // when Options::fp16_frozen_weights is off (then no product is a "fast" one: the weight is read as fp32).
   std::vector<char> updated(g.size(), 0), need_f32(g.size(), 0), need_w(g.size(), 0), need_wt(g.size(), 0);
   for (const auto& pg : prog_.param_grads) updated[static_cast<size_t>(pg.first)] = 1;
   for (int i = 0; i < static_cast<int>(g.size()); ++i) {
@@ -92,7 +93,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     for (size_t k = 0; k < n.in.size(); ++k) {
       const size_t src = static_cast<size_t>(n.in[k]);
       if (g.node(n.in[k]).op != Op::Param) continue;
-      const bool fast = n.op == Op::MatMul && k == 1 && !updated[src] && (n.shape[0] % 8 == 0 || gemv_ok(n.shape[0], n.shape[1])) && n.shape[1] % 4 == 0 &&
+      const bool fast = options.fp16_frozen_weights && n.op == Op::MatMul && k == 1 && !updated[src] && (n.shape[0] % 8 == 0 || gemv_ok(n.shape[0], n.shape[1])) && n.shape[1] % 4 == 0 &&
                         !skinny_ok(n.shape[1], g.node(n.in[0]).shape[n.attr[0] ? 0 : 1]);
       if (!fast) need_f32[src] = 1;
       else (n.attr[1] ? need_wt : need_w)[src] = 1;

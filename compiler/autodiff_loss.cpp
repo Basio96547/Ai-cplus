@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "compiler/autodiff_ctc.h"
 #include "core/graph_loss.h"
 #include "core/tensor.h"
 
@@ -72,6 +73,7 @@ void leaf_backward(Graph& g, const Node& n, float gain, const std::vector<char>&
         if (need(1)) emit(Op::DpoLossGrad, 1);
       }
       break;
+    case Op::CtcLoss: ctc_leaf_backward(g, n, gain, needs, accumulate); break;  // ---- ctc ----
     default: bad_loss(n, "cannot be part of a loss expression");
   }
 }
@@ -93,7 +95,7 @@ void loss_root_backward(Graph& g, int root, const std::vector<char>& needs, cons
   if (n.shape != std::vector<int64_t>{1}) throw std::invalid_argument(std::string("autodiff: the loss must be a [1] node, ") + op_name(n.op) + " is not");
   if (n.op == Op::L2Normalize || n.op == Op::SeqLogprob)
     throw std::invalid_argument(std::string("autodiff: ") + op_name(n.op) + " is not a loss: feed it into one");
-  if (!is_loss_family_forward(n.op) && n.op != Op::Add && n.op != Op::Scale && n.op != Op::SoftmaxCE && n.op != Op::Mse)
+  if (!is_loss_family_forward(n.op) && n.op != Op::Add && n.op != Op::Scale && n.op != Op::SoftmaxCE && n.op != Op::Mse && n.op != Op::CtcLoss)
     throw std::invalid_argument(std::string("autodiff: loss must be SoftmaxCE, Mse, a loss-family op, or add / scale of those; got ") + op_name(n.op));
   walk(g, root, 1.0f, needs, accumulate);
 }

@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "core/graph_ctc.h"
 #include "core/tensor.h"
 
 namespace aic {
@@ -84,6 +85,7 @@ ConvGwPlan conv_gw_plan(const ConvGeom& d) {
 }
 
 int64_t node_scratch_floats(const Graph& g, int node) {
+  if (is_ctc_op(g.node(node).op)) return ctc_scratch_floats(g, node);  // ---- ctc ----
   if (g.node(node).op != Op::Conv2dExGradW) return 0;
   return conv_gw_plan(conv_geom(g, node)).scratch_floats;
 }

@@ -129,6 +129,12 @@ enum class Op : uint8_t {
   AttnGradQ,    // (q, k, v, lse, dO, rowdot)
   AttnGradK,    // (q, k, v, lse, dO, rowdot)
   AttnGradV,    // (q, k, lse, dO)
+  // ---- ctc ---- (connectionist temporal classification; definitions and attribute layout: core/graph_ctc.h)
+  CtcLoss,      // log_probs[B,T,C], targets[B,S], input_lengths[B], target_lengths[B] -> [B] per-sample loss, or [1] for mean / sum
+  CtcLossGrad,  // (log_probs, targets, input_lengths, target_lengths[, dy[B]]) -> gradient w.r.t. log_probs
+  // ---- rnn ---- (one direction of an LSTM / GRU layer over the whole sequence as one node; definitions: core/graph_rnn.h)
+  RnnSeq,       // (xp[T*B,G*H], w_hh[G*H,H][, b_hh][, h0][, c0][, mask]) -> P[T*B,(G+3)*H]: states, gates and cell values of every step
+  RnnSeqGrad,   // (P, w_hh[, c0][, mask], dP) -> D[(T+1)*B, W2]: gradients of the gate pre-activations and of the initial states
 };
 
 const char* op_name(Op op);
@@ -288,6 +294,11 @@ class Graph {
   int where(int mask, int a, int b);               // mask: a's shape, or [rows]
   int kv_write(int kcache, int vcache, int k, int v, int pos);
   int attn_decode(int q, int kcache, int vcache, int pos, int dep, int H, int KV, int D);
+  // ---- ctc ---- log_probs[B,T,C] (log_softmax output); targets[B,S] (float class ids, padded), input_lengths[B], target_lengths[B]
+  // must be Inputs. reduction: 0 none -> [B], 1 mean (loss / max(target_len,1), averaged over B, like torch) -> [1], 2 sum -> [1].
+  int ctc_loss(int log_probs, int targets, int input_lengths, int target_lengths, int blank = 0, int reduction = 1, bool zero_infinity = false);
+  // ---- rnn ---- fused LSTM / GRU sequence node, see core/graph_rnn.h (optional inputs: -1 = absent). kind: 0 LSTM, 1 GRU.
+  int rnn_seq(int kind, bool reverse, int xp, int w_hh, int b_hh, int h0, int c0, int mask, int T, int B, int H);
   // --- raw append, used by autodiff for backward-only ops
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, int a0 = 0, int a1 = 0);
   int add_node(Op op, std::vector<int> in, std::vector<int64_t> shape, std::initializer_list<int> attrs, float fattr = 0.0f);

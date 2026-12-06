@@ -4,6 +4,9 @@
 #include "core/tensor_ops.h"
 #include "backends/adreno/index_gpu.h"
 #include "backends/adreno/loss_ops.h"
+#include "backends/adreno/ctc_launch.h"
+#include "backends/adreno/rnn_launch.h"
+#include "core/graph_ctc.h"
 #include "core/graph_loss.h"
 
 #include <algorithm>
@@ -115,6 +118,7 @@ AdrenoExecutor::AdrenoExecutor(Program p, cl::Device& dev) : prog_(std::move(p))
     sr = std::max(sr, vision_scratch_floats(g, n));  // vision ops keep per-channel / per-group statistics between their kernels
     if (n.op == Op::Mse) sr = std::max(sr, static_cast<size_t>(numel_of(g.node(n.in[0]).shape)));
     if (is_loss_family(n.op)) sr = std::max(sr, loss_scratch_floats(g, n));  // ---- loss ----
+    if (is_ctc_op(n.op)) sr = std::max(sr, ctc_shared_scratch(g, n));  // ---- ctc ----
   }
   // Frozen weights used as x W^T ([out][in] layout, e.g. HF checkpoints and the tied embedding) get a
   // [in][out] copy made once at upload time, so those products run on the coalesced 8x4 kernel.
@@ -407,6 +411,20 @@ void AdrenoExecutor::run() {
         cl_mem ins[8] = {};
         for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
         launch_loss_node(dev_, g, n, out, ins, scratch_r_);
+        break;
+      }
+      // ---- ctc ----  (kernels: kernels_ctc_src.cpp, launches: ctc_launch.cpp)
+      case Op::CtcLoss: case Op::CtcLossGrad: {
+        cl_mem ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        launch_ctc_node(dev_, g, n, out, ins, scratch_r_, node_scratch_[static_cast<size_t>(id)]);
+        break;
+      }
+      // ---- rnn ----  (kernels: kernels_rnn_src.cpp, launches: rnn_launch.cpp)
+      case Op::RnnSeq: case Op::RnnSeqGrad: {
+        cl_mem ins[8] = {};
+        for (size_t k = 0; k < n.in.size() && k < 8; ++k) ins[k] = in(static_cast<int>(k));
+        launch_rnn_node(dev_, g, n, out, ins);
         break;
       }
       case Op::Mul: ew("mul", {cnt, in(0), in(1), out}); break;

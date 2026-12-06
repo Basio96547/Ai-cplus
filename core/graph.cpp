@@ -72,6 +72,8 @@ const char* op_name(Op op) {
     case Op::AttnDecode: return "AttnDecode";
     case Op::LayerNorm: return "LayerNorm";    case Op::Gelu: return "Gelu";
     case Op::AttnBidir: return "AttnBidir";
+    case Op::CtcLoss: return "CtcLoss";        case Op::CtcLossGrad: return "CtcLossGrad";
+    case Op::RnnSeq: return "RnnSeq";          case Op::RnnSeqGrad: return "RnnSeqGrad";
   }
   return "?";
 }

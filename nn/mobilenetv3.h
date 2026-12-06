@@ -37,14 +37,19 @@ namespace aic::nn {
 enum class BnMode { Infer, Train };
 enum class Tune { None, Head, All };
 
+// BatchNorm epsilon of the checkpoint's origin: timm's MobileNetV3 uses torch's default 1e-5, torchvision's mobilenet_v3 passes 1e-3.
+// The graph has to be built with the epsilon the weights were trained with (adapt_config_to_checkpoint does that from the file).
+constexpr float kTimmBnEps = 1e-5f;
+constexpr float kTorchvisionBnEps = 1e-3f;
+
 struct MobileNetV3Config {
   std::string arch = "large";      // "large" | "small"
   double channel_multiplier = 1.0; // timm: 1.0 (_100), 0.75 (_075), 0.5 (_050) ... (double: python floats, so 1.3 rounds like timm)
   double depth_multiplier = 1.0;
-  int head_features = 0;           // conv_head width (timm `num_features`): 0 = 1280 (large) / 1024 (small)
+  int head_features = 0;           // conv_head width: 0 = 1280 (large) / 1024 (small). The checkpoint is the authority (adapt_config_to_checkpoint)
   int num_classes = 1000;
   int batch = 1, image = 224, in_chans = 3;
-  float bn_eps = 1e-5f;            // timm default; torchvision's MobileNetV3 uses 1e-3
+  float bn_eps = kTimmBnEps;       // timm default; torchvision's MobileNetV3 uses kTorchvisionBnEps
   BnMode bn = BnMode::Infer;
   Tune tune = Tune::None;
   bool train_bn_affine = true;     // Tune::All + BnMode::Infer: also train BN gamma / beta
@@ -59,7 +64,22 @@ MobileNetV3Config mobilenetv3_config_for(const std::string& timm_name);
 
 // Reads config.json of a timm hub folder (architecture, num_classes, pretrained_cfg.input_size, label_names / label_descriptions).
 // Fills `labels` when the file lists them. Throws a readable error for architectures that are not MobileNetV3 large/small.
+// `num_features` is NOT reliable: timm's older repos write the conv_head width (1280 / 1024), timm 1.0.x writes the trunk width
+// (960 / 576, e.g. mobilenetv3_large_100.ra4_e3600_r224_in1k). A value equal to the trunk width is therefore taken as "not given"
+// (head_features stays 0 = 1280 / 1024); any other value is kept as a hint for config-only use. Weights are what decide:
+// call adapt_config_to_checkpoint with the checkpoint that will be loaded.
 MobileNetV3Config read_mobilenetv3_config(const std::string& model_dir, std::vector<std::string>* labels = nullptr);
+
+// Makes `cfg` fit the checkpoint it will be loaded from, from what the file itself says:
+//   head_features  the conv_head width of the file (timm "conv_head.weight" [H, C, 1, 1], torchvision "classifier.0.weight" [H, C]),
+//                  whatever config.json claims; unchanged when the file has no conv_head (the loader then names the missing tensor)
+//   bn_eps         kTorchvisionBnEps for a file with torchvision tensor names, kTimmBnEps otherwise: the epsilon belongs to the
+//                  framework that trained the weights, and the same running statistics give different outputs under the other one.
+void adapt_config_to_checkpoint(MobileNetV3Config& cfg, const io::SafetensorsFile& file);
+// True for a torchvision state dict ("features.0.0.weight"), false for timm naming ("conv_stem.weight") and anything else.
+bool is_torchvision_checkpoint(const io::SafetensorsFile& file);
+// conv_head width stored in the file (see above), 0 when there is none.
+int checkpoint_head_features(const io::SafetensorsFile& file);
 
 struct BnLayer {
   std::string name;                // e.g. "blocks.2.0.bn1"

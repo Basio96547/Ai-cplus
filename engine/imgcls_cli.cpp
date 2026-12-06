@@ -98,7 +98,7 @@ bool open_device(const Opts& o, Device* d) {
 
 int cmd_train(int argc, char** argv) {
   static const std::set<std::string> known = {"model", "data", "out", "mode", "steps", "batch", "image", "lr", "freeze-bn", "bn-affine", "aug-copies", "augment", "holdout", "weight-decay",
-                                              "label-smoothing", "head-lr", "head-l2", "cache-mb", "threads", "seed", "log", "device", "gpu-share", "slice-ms", "thermal", "temp-soft",
+                                              "label-smoothing", "head-lr", "head-l2", "cache-mb", "fast-jpeg", "threads", "seed", "log", "device", "gpu-share", "slice-ms", "thermal", "temp-soft",
                                               "temp-hard", "cpu-soft", "cpu-hard", "min-duty", "power", "pause-above", "min-battery"};
   const Opts o = parse(argc, argv, known);
   if (!o.has("model")) throw std::runtime_error("--model DIR is required (a timm hub folder, e.g. timm/mobilenetv3_large_100.ra_in1k)");
@@ -124,7 +124,8 @@ int cmd_train(int argc, char** argv) {
   s.head_l2 = o.num("head-l2", 1e-3);
   s.holdout = o.num("holdout", 0.1);
   s.log_every = o.integer("log", 0);
-  s.cache_mb = static_cast<size_t>(std::max(0.0, o.num("cache-mb", 768)));
+  s.cache_mb = static_cast<size_t>(std::max(0.0, o.num("cache-mb", 0)));  // 0 = automatic (kImgCacheMbHead / kImgCacheMbFull)
+  s.fast_jpeg = o.flag("fast-jpeg", false);
   s.threads = o.integer("threads", 0);
   s.seed = static_cast<uint64_t>(o.num("seed", 1));
   s.thermal = o.str("thermal", "auto");
@@ -156,7 +157,7 @@ int cmd_train(int argc, char** argv) {
 }
 
 int cmd_predict(int argc, char** argv) {
-  static const std::set<std::string> known = {"model", "image", "dir", "list", "head", "labels", "topk", "batch", "json", "device", "gpu-share", "slice-ms"};
+  static const std::set<std::string> known = {"model", "image", "dir", "list", "head", "labels", "topk", "batch", "json", "device", "gpu-share", "slice-ms", "fast-jpeg"};
   const Opts o = parse(argc, argv, known);
   if (!o.has("model")) throw std::runtime_error("--model DIR is required");
   ImgPredictSpec p;
@@ -165,6 +166,7 @@ int cmd_predict(int argc, char** argv) {
   p.labels_file = o.str("labels");
   p.topk = o.integer("topk", 5);
   p.batch = o.integer("batch", 8);
+  p.fast_jpeg = o.flag("fast-jpeg", false);
   if (o.has("image")) p.images = o.kv.at("image");
   if (o.has("dir")) { const auto f = list_image_files(o.str("dir")); p.images.insert(p.images.end(), f.begin(), f.end()); }
   if (o.has("list")) {

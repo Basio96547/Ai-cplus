@@ -92,6 +92,12 @@ std::vector<BlockArgs> scale_stage_depth(const std::vector<BlockArgs>& stack, co
 
 bool ends_with(const std::string& s, const std::string& suffix) { return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0; }
 
+// Channels of the trunk's last 1x1 conv (960 / 576 at width 1.0): the `num_features` that timm 1.0.x writes to config.json.
+int trunk_width(const MobileNetV3Config& c) {
+  const BlockArgs last = decode_block(arch_def(c.arch).back().back()).first;
+  return make_divisible(static_cast<double>(last.out_chs) * c.channel_multiplier);
+}
+
 std::string dims(const std::vector<int64_t>& s) {
   std::string r = "[";
   for (size_t i = 0; i < s.size(); ++i) r += (i ? "," : "") + std::to_string(s[i]);
@@ -186,15 +192,17 @@ MobileNetV3Config read_mobilenetv3_config(const std::string& dir, std::vector<st
   const double nc = j.num("num_classes", 0);
   if (nc >= 1 && nc <= 1e6) c.num_classes = static_cast<int>(nc);
   else if (nc != 0) throw std::runtime_error(dir + "/config.json: implausible num_classes");
-  const double nf = j.num("num_features", 0);  // conv_head width, written by timm's push_to_hub
-  if (nf >= 1 && nf <= 65536) c.head_features = static_cast<int>(nf);
-  else if (nf != 0) throw std::runtime_error(dir + "/config.json: implausible num_features");
+  const double nf = j.num("num_features", 0);
+  if (nf != 0 && !(nf >= 1 && nf <= 65536)) throw std::runtime_error(dir + "/config.json: implausible num_features");
   // not written by timm (the registered widths are in the architecture name): used by the width-reduced test models
   const double cm = j.num("channel_multiplier", 0), dm = j.num("depth_multiplier", 0);
   if (cm > 0 && cm <= 4) c.channel_multiplier = cm;
   else if (cm != 0) throw std::runtime_error(dir + "/config.json: implausible channel_multiplier");
   if (dm > 0 && dm <= 4) c.depth_multiplier = dm;
   else if (dm != 0) throw std::runtime_error(dir + "/config.json: implausible depth_multiplier");
+  // num_features is the conv_head width in older timm hub files (1280 / 1024) and the trunk width in timm 1.0.x files (960 / 576):
+  // the trunk width says nothing about the head, which then keeps its default (the loader reads the real width from the weights)
+  if (nf != 0 && static_cast<int>(nf) != trunk_width(c)) c.head_features = static_cast<int>(nf);
   if (pc) {
     const io::Json* is = pc->get("input_size");
     if (is && is->type == io::Json::Type::Arr && is->a.size() == 3 && is->a[1].type == io::Json::Type::Num && is->a[1].n >= 32 && is->a[1].n <= 2048)
@@ -400,10 +408,28 @@ std::string torchvision_to_timm_name(const MobileNetV3Model& m, const std::strin
   return "";
 }
 
+bool is_torchvision_checkpoint(const io::SafetensorsFile& file) { return file.has("features.0.0.weight") && !file.has("conv_stem.weight"); }
+
+int checkpoint_head_features(const io::SafetensorsFile& file) {
+  // timm: conv_head is a 1x1 Conv2d [H, C, 1, 1]; torchvision: classifier.0 is a Linear [H, C] on the pooled vector
+  const bool tv = is_torchvision_checkpoint(file);
+  const auto it = file.tensors().find(tv ? "classifier.0.weight" : "conv_head.weight");
+  if (it == file.tensors().end()) return 0;
+  const std::vector<int64_t>& sh = it->second.shape;
+  if (sh.size() != (tv ? 2u : 4u) || sh[0] < 1 || sh[0] > 65536) return 0;
+  return static_cast<int>(sh[0]);
+}
+
+void adapt_config_to_checkpoint(MobileNetV3Config& cfg, const io::SafetensorsFile& file) {
+  const int h = checkpoint_head_features(file);
+  if (h > 0) cfg.head_features = h;
+  cfg.bn_eps = is_torchvision_checkpoint(file) ? kTorchvisionBnEps : kTimmBnEps;
+}
+
 std::vector<std::string> load_mobilenetv3(const MobileNetV3Model& m, const io::SafetensorsFile& file, const SetParam& set, LoadOptions* opt) {
   const bool skip_head = opt && opt->skip_head;
   // Decide the naming: torchvision files carry "features." tensors, timm files "conv_stem.weight".
-  const bool tv = file.has("features.0.0.weight") && !file.has("conv_stem.weight");
+  const bool tv = is_torchvision_checkpoint(file);
   if (opt) opt->torchvision = tv;
   if (!tv && !file.has("conv_stem.weight"))
     throw std::runtime_error("checkpoint has no conv_stem.weight (timm naming) and no features.0.0.weight (torchvision naming): not a MobileNetV3 checkpoint");
@@ -432,9 +458,14 @@ std::vector<std::string> load_mobilenetv3(const MobileNetV3Model& m, const io::S
     const auto& want = m.g.node(id).shape;
     // torchvision stores conv_head as a Linear [out, in]; the same numbers as the 1x1 conv [out, in, 1, 1]
     const bool lin_vs_conv = tv && name == "conv_head.weight" && ti.shape.size() == 2 && want.size() == 4 && ti.shape[0] == want[0] && ti.shape[1] == want[1];
-    if (ti.shape != want && !lin_vs_conv)
-      throw std::runtime_error("checkpoint tensor " + it->second + " has shape " + dims(ti.shape) + " but the model expects " + dims(want) +
-                               (name == "classifier.weight" || name == "classifier.bias" ? " (a different number of classes? load with a new head instead)" : ""));
+    if (ti.shape != want && !lin_vs_conv) {
+      std::string hint;
+      if (name == "classifier.weight" && ti.shape.size() == 2 && want.size() == 2 && ti.shape[0] == want[0])
+        hint = " (the same number of classes but " + std::to_string(ti.shape[1]) + " input features instead of " + std::to_string(want[1]) + ": a head of another backbone, or a config.json whose num_features is not the conv_head width)";
+      else if (name == "classifier.weight" || name == "classifier.bias")
+        hint = " (a different number of classes? load with a new head instead)";
+      throw std::runtime_error("checkpoint tensor " + it->second + " has shape " + dims(ti.shape) + " but the model expects " + dims(want) + hint);
+    }
     if (ti.dtype != "F32" && ti.dtype != "F16" && ti.dtype != "BF16") throw std::runtime_error("checkpoint tensor " + it->second + " has unsupported dtype " + ti.dtype);
     Tensor t = file.load(it->second);
     if (lin_vs_conv) t = Tensor(want, std::vector<float>(t.data(), t.data() + t.numel()));

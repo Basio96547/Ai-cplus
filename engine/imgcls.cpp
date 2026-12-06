@@ -181,9 +181,27 @@ struct Resolved {
   bool head_in_weights = true;     // `weights` holds a classifier of cfg.num_classes classes that matches the labels
   std::vector<std::string> labels;
   std::string prep_dir;            // folder whose config.json carries pretrained_cfg
+  std::string weights_dir;         // folder of `weights`: the base model (a training run must not write into it)
 };
 
 std::string read_text(const std::string& path) { return io::read_file(path); }
+
+// Class names stored in a folder: imgcls.json "labels" (written by training), else config.json "label_names" (hub files).
+// lenient: a folder that only happens to sit next to a head file may hold unrelated or damaged JSON, which then just means "no names".
+std::vector<std::string> read_label_names(const std::string& dir, bool lenient) {
+  std::vector<std::string> out;
+  auto strings = [&](const io::Json* a) {
+    if (a && a->type == io::Json::Type::Arr) for (const io::Json& v : a->a) if (v.type == io::Json::Type::Str) out.push_back(v.s);
+  };
+  try {
+    if (fs::exists(dir + "/imgcls.json")) strings(io::parse_json(read_text(dir + "/imgcls.json")).get("labels"));
+    if (out.empty() && fs::exists(dir + "/config.json")) strings(io::parse_json(read_text(dir + "/config.json")).get("label_names"));
+  } catch (const std::exception&) {
+    if (!lenient) throw;
+    out.clear();
+  }
+  return out;
+}
 
 // dir is a timm hub folder, or an out_dir of train_image_classifier (model.safetensors, or head.safetensors + imgcls.json -> base model).
 Resolved resolve_model(const std::string& dir, const std::string& head_override) {
@@ -208,7 +226,12 @@ Resolved resolve_model(const std::string& dir, const std::string& head_override)
   r.cfg = nn::read_mobilenetv3_config(fs::exists(dir + "/config.json") ? dir : base, &labels);
   if (r.labels.empty()) r.labels = labels;
   r.weights = base + "/model.safetensors";
+  r.weights_dir = base;
   if (!fs::exists(r.weights)) throw std::runtime_error(r.weights + " not found (a timm hub folder holds config.json and model.safetensors)");
+  {  // what config.json cannot tell: the real conv_head width (num_features is the trunk width in current timm files), the BatchNorm epsilon
+    const io::SafetensorsFile wf(r.weights);
+    nn::adapt_config_to_checkpoint(r.cfg, wf);
+  }
   r.head_in_weights = true;
   std::string head = head_override;
   if (!head.empty() && fs::is_directory(head)) head += "/head.safetensors";
@@ -222,6 +245,9 @@ Resolved resolve_model(const std::string& dir, const std::string& head_override)
     const auto& ws = hf.tensors().at("classifier.weight").shape;
     if (ws.size() != 2 || ws[0] < 1 || ws[0] > 100000) throw std::runtime_error(head + ": classifier.weight must be [classes, features]");
     r.cfg.num_classes = static_cast<int>(ws[0]);
+    // the class names belong to the head: they sit next to it (an out_dir of train_image_classifier), not next to the base model
+    const std::vector<std::string> hl = read_label_names(fs::path(head).parent_path().empty() ? "." : fs::path(head).parent_path().string(), true);
+    if (static_cast<int>(hl.size()) == r.cfg.num_classes) r.labels = hl;
     if (!r.labels.empty() && static_cast<int>(r.labels.size()) != r.cfg.num_classes) r.labels.clear();  // labels of another head
   }
   return r;
@@ -346,8 +372,18 @@ ImgDataset load_image_dataset(const std::string& data) {
 namespace {
 
 // ---- decoding + preprocessing ---------------------------------------------------------------------------------------------------------
-// One image file -> RGB resize x resize square: shorter side to `resize` (Pillow-exact filter), centre crop. A JPEG is decoded at the
-// largest 1/2, 1/4, 1/8 size that still leaves the shorter side >= resize (libjpeg's scaled IDCT, a fraction of the time of a 12 MP decode).
+// torchvision's CenterCrop offset: round-half-even((dim - crop) / 2)
+int center_offset(int dim, int crop) {
+  const int d = dim - crop;
+  const int k = d / 2;
+  return (d & 1) ? (k & 1 ? k + 1 : k) : k;
+}
+
+// One image file -> RGB resize x resize square: shorter side to `resize` (Pillow-exact filter), then the window of that size around the
+// centre. The window is placed so that its own centre crop of prep.size is torchvision's CenterCrop of the whole resized image: the offsets
+// of the two crops add up to round((long - size) / 2) however odd the sizes are (f(a + n) - f(a) lies in [0, n] for the rounding f, so the
+// window always fits). With fast_jpeg a big JPEG is decoded at the largest 1/2, 1/4, 1/8 size that still leaves the shorter side >= resize
+// (libjpeg's scaled IDCT: faster, but a different low-pass filter than timm's full decode).
 io::Image load_square(const std::string& path, const ImgPrep& prep) {
   std::error_code ec;
   const uintmax_t size = fs::file_size(path, ec);
@@ -356,7 +392,7 @@ io::Image load_square(const std::string& path, const ImgPrep& prep) {
   const std::string bytes = io::read_file(path);
   const uint8_t* p = reinterpret_cast<const uint8_t*>(bytes.data());
   io::DecodeImageOptions o;
-  if (io::detect_format(p, bytes.size()) == io::Format::Jpeg) {
+  if (prep.fast_jpeg && io::detect_format(p, bytes.size()) == io::Format::Jpeg) {
     const io::JpegInfo info = io::jpeg_info(p, bytes.size());
     const int mn = std::min(info.width, info.height);
     for (int d : {8, 4, 2}) if ((mn + d - 1) / d >= prep.resize) { o.jpeg_scale_denom = d; break; }
@@ -365,14 +401,7 @@ io::Image load_square(const std::string& path, const ImgPrep& prep) {
   if (img.width > 4 * img.height) img = io::crop(img, (img.width - 4 * img.height) / 2, 0, 4 * img.height, img.height);  // absurd panoramas: the part that survives the centre crop anyway
   else if (img.height > 4 * img.width) img = io::crop(img, 0, (img.height - 4 * img.width) / 2, img.width, 4 * img.width);
   const io::Image r = io::resize_shorter_side(img, prep.resize, prep.filter);
-  return io::center_crop(r, prep.resize);
-}
-
-// torchvision's CenterCrop offset: round-half-even((dim - crop) / 2)
-int center_offset(int dim, int crop) {
-  const int d = dim - crop;
-  const int k = d / 2;
-  return (d & 1) ? (k & 1 ? k + 1 : k) : k;
+  return io::crop(r, square_window_offset(r.width, prep.resize, prep.size), square_window_offset(r.height, prep.resize, prep.size), prep.resize, prep.resize);
 }
 
 // Writes the normalised CHW float crop (x/255 - mean) / std exactly like io::to_tensor, optionally mirrored.
@@ -711,6 +740,30 @@ void split_examples(const ImgDataset& d, const std::vector<char>& ok, double hol
   std::sort(held.begin(), held.end());
 }
 
+// The same folder after symlinks, ".", ".." and trailing slashes. A folder that does not exist yet is compared by its existing part.
+bool same_folder(const std::string& a, const std::string& b) {
+  if (a.empty() || b.empty()) return false;
+  std::error_code e1, e2;
+  const fs::path ca = fs::weakly_canonical(a, e1), cb = fs::weakly_canonical(b, e2);
+  if (!e1 && !e2) {
+    if (ca == cb) return true;
+    std::error_code e3;
+    return fs::exists(ca, e3) && fs::exists(cb, e3) && fs::equivalent(ca, cb, e3) && !e3;  // bind mounts, hard-linked folders
+  }
+  auto plain = [](const std::string& x) { fs::path p = fs::path(x).lexically_normal(); if (!p.has_filename() && p.has_parent_path()) p = p.parent_path(); return p; };
+  return plain(a) == plain(b);
+}
+
+// Training writes config.json (and model.safetensors in Full mode) into out_dir: into the pretrained folder it would replace the very
+// files the next run starts from.
+void refuse_overwriting_the_model(const std::string& out_dir, const std::string& model_dir, const Resolved& base) {
+  const std::string* guarded[] = {&model_dir, &base.weights_dir, &base.prep_dir};
+  for (const std::string* g : guarded)
+    if (same_folder(out_dir, *g))
+      throw std::runtime_error("the output folder " + out_dir + " is the model folder" + (*g == model_dir ? "" : " " + *g + " this run starts from") +
+                               ": training would overwrite its config.json" + (fs::exists(*g + "/model.safetensors") ? " and model.safetensors" : "") + ". Give --out a different folder");
+}
+
 void validate_spec(const ImgClsSpec& sp) {
   if (sp.batch < 1 || sp.batch > 256) throw std::runtime_error("batch must be in [1, 256]");
   if (sp.steps < 0 || sp.steps > 10000000) throw std::runtime_error("steps must be >= 0");
@@ -725,6 +778,15 @@ void validate_spec(const ImgClsSpec& sp) {
 
 }  // namespace
 
+int centre_crop_offset(int dim, int crop) { return center_offset(dim, crop); }
+
+int square_window_offset(int dim, int resize, int size) {
+  if (dim <= resize) return 0;
+  return center_offset(dim, size) - center_offset(resize, size);
+}
+
+size_t image_cache_mb(const ImgClsSpec& sp) { return sp.cache_mb ? sp.cache_mb : (sp.mode == TrainMode::Full ? kImgCacheMbFull : kImgCacheMbHead); }
+
 ImgExecFactory cpu_img_exec_factory() {
   return [](Graph g, int loss, std::vector<int> keep, bool with_backward) -> std::unique_ptr<ImgExec> {
     return std::make_unique<CpuExec>(std::move(g), loss, std::move(keep), with_backward);
@@ -738,6 +800,9 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
   res.out_dir = sp.out_dir;
   res.full = sp.mode == TrainMode::Full;
   const auto t_total = std::chrono::steady_clock::now();
+  // The model first: a missing model folder, or an output folder that would overwrite it, is refused before anything is written.
+  const Resolved base = resolve_model(sp.model_dir, "");
+  refuse_overwriting_the_model(sp.out_dir, sp.model_dir, base);
   // The output folder must be usable now, not after an hour of training.
   const bool out_existed = fs::exists(sp.out_dir);
   {
@@ -753,8 +818,8 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
   struct Cleanup { std::function<void()> f; ~Cleanup() { f(); } } cleanup{drop_empty_out};  // also on exceptions: a refused run leaves no empty folder behind
 
   em.stage("prepare");
-  const Resolved base = resolve_model(sp.model_dir, "");
-  const ImgPrep prep = read_img_prep(base.prep_dir, sp.image);
+  ImgPrep prep = read_img_prep(base.prep_dir, sp.image);
+  prep.fast_jpeg = sp.fast_jpeg;
   ImgDataset data = load_image_dataset(sp.data);
   const int C = static_cast<int>(data.names.size());
   if (data.items.size() < 4) throw std::runtime_error("the data needs at least 4 images");
@@ -771,7 +836,7 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
   em.stage("cache");
   auto t0 = std::chrono::steady_clock::now();
   std::vector<char> decoded;
-  SquareCache cache(data, prep, sp.cache_mb, sp.threads, em, ctl, &decoded);
+  SquareCache cache(data, prep, image_cache_mb(sp), sp.threads, em, ctl, &decoded);
   if (ctl.cancelled()) { res.cancelled = true; drop_empty_out(); em.log("cancelled: nothing saved"); em.stage("done"); return res; }
   {  // images that could not be read are skipped, but every class must keep some: a head with a class that never saw an example is useless
     size_t good = 0;
@@ -1021,7 +1086,18 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
     else params[name] = ex->get_param(id);
   }
   ex.reset();
-  const nn::MobileNetV3Config ecfg = infer_config(tcfg, sp.batch, prep.size, C);
+  nn::MobileNetV3Config ecfg = infer_config(tcfg, sp.batch, prep.size, C);
+  if (tcfg.bn_eps != nn::kTimmBnEps) {
+    // The weights come from a torchvision checkpoint (BatchNorm eps 1e-3). The folder is written as timm (eps 1e-5), and
+    // gamma (x - mean) / sqrt(var + 1e-3) == gamma (x - mean) / sqrt((var + 1e-3 - 1e-5) + 1e-5): the running variances absorb the
+    // difference, so the saved model computes the same function under timm's epsilon, in timm and in this engine alike. The model
+    // that is evaluated below is the one that gets saved.
+    const float shift = tcfg.bn_eps - nn::kTimmBnEps;
+    for (auto& [name, t] : params)
+      if (name.size() > 12 && name.compare(name.size() - 12, 12, ".running_var") == 0)
+        for (size_t i = 0; i < t.numel(); ++i) t[i] += shift;
+    ecfg.bn_eps = nn::kTimmBnEps;
+  }
   const nn::MobileNetV3Model em_model = nn::build_mobilenetv3(ecfg);
   std::unique_ptr<ImgExec> ev = device(em_model.g, em_model.logits, {}, false);
   for (const auto& [name, id] : em_model.params) ev->set_param(id, params.at(name));
@@ -1052,7 +1128,8 @@ std::vector<ImgPrediction> predict_images(const ImgExecFactory& device, const Im
   if (sp.batch < 1 || sp.batch > 256) throw std::runtime_error("batch must be in [1, 256]");
   const auto t_load = std::chrono::steady_clock::now();
   Resolved r = resolve_model(sp.model_dir, sp.head);
-  const ImgPrep prep = read_img_prep(r.prep_dir, sp.image);
+  ImgPrep prep = read_img_prep(r.prep_dir, sp.image);
+  prep.fast_jpeg = sp.fast_jpeg;
   std::vector<std::string> labels = r.labels;
   if (!sp.labels_file.empty()) {
     labels.clear();

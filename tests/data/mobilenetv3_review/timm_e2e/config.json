@@ -1,0 +1,38 @@
+{
+ "architecture": "mobilenetv3_small_100",
+ "num_classes": 10,
+ "num_features": 144,
+ "global_pool": "avg",
+ "channel_multiplier": 0.25,
+ "pretrained_cfg": {
+  "input_size": [
+   3,
+   48,
+   48
+  ],
+  "interpolation": "bicubic",
+  "crop_pct": 0.875,
+  "mean": [
+   0.485,
+   0.456,
+   0.406
+  ],
+  "std": [
+   0.229,
+   0.224,
+   0.225
+  ]
+ },
+ "label_names": [
+  "class_0",
+  "class_1",
+  "class_2",
+  "class_3",
+  "class_4",
+  "class_5",
+  "class_6",
+  "class_7",
+  "class_8",
+  "class_9"
+ ]
+}

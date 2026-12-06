@@ -7,8 +7,20 @@
 // Any of PNG / BMP / PNM / JPEG (EXIF-upright) in any size. Preprocessing follows the checkpoint's own pretrained_cfg (config.json:
 // interpolation, crop_pct, mean, std; ImageNet defaults): shorter side -> floor(size / crop_pct), centre crop. The resized square is
 // cached once as 8-bit pixels (bounded by cache_mb); training draws a random crop + horizontal flip from it, evaluation takes the
-// centre crop. Evaluation and prediction share this path, so the held-out accuracy printed by training is what predict() sees (it
-// can differ from torchvision's Resize + CenterCrop by one pixel of crop offset for some photo sizes).
+// centre crop. Evaluation and prediction share this path, so the held-out accuracy printed by training is what predict() sees.
+//
+// How close that is to timm's / torchvision's Resize + CenterCrop (checked against both, on PNG and JPEG photos of odd sizes):
+//   * the centre crop lands on exactly torchvision's pixels (offset round-half-even((resized - size) / 2)); the square that is
+//     cached is positioned so that its own centre crop is that window, for every photo size.
+//   * a JPEG is decoded in full, like Pillow does: results agree with timm to float rounding (~1e-6 in probability).
+//     `fast_jpeg` decodes a big JPEG at 1/2, 1/4 or 1/8 size instead (libjpeg's scaled IDCT, then the same resize). Measured on a PC
+//     with a 12 MP photo: ~0.2 s and ~100 MB of transient memory per decode thread in full, ~0.07 s and ~20 MB reduced. It is a
+//     different low-pass filter, so probabilities move by up to a few 1e-2 against timm (2.5e-2 on the review photos).
+//   * the only deliberate deviation: a photo wider (or taller) than 4:1 is cut to its central 4:1 band before the resize, so that a
+//     panorama cannot exhaust memory; the centre crop never reaches the cut-off part, but the resize phase shifts by a fraction of a pixel.
+//   * BatchNorm epsilon follows the weights: torchvision-named checkpoints (eps 1e-3) are run with 1e-3, timm ones with 1e-5. A fine-tuned
+//     torchvision model is saved in timm naming with its running variances shifted by (1e-3 - 1e-5), which is the same function under
+//     timm's epsilon (and exactly what timm would compute), so every saved folder is plain timm.
 //
 // Two ways to train (TrainMode):
 //   HeadOnly  the frozen backbone runs once per image (forward only, small memory), its 1280-d (Large) / 1024-d (Small) pre-logits
@@ -16,14 +28,18 @@
 //             Seconds to minutes on a phone. `aug_copies` > 1 adds randomly cropped / flipped copies of the training images.
 //   Full      every weight trains (AdamW, cosine schedule) at the given batch size. BatchNorm is either frozen (inference form with the
 //             pretrained running statistics: the right choice for batch 4..16) or uses batch statistics with the running statistics
-//             updated on the host (nn/batchnorm_stats.h). Large at batch 8 / 224 px plans 415 MB of activations.
+//             updated on the host (nn/batchnorm_stats.h). Large at batch 8 / 224 px plans 415 MB of activations; with the default
+//             image cache the whole process peaks around 0.9 GB (see kImgCacheMbFull).
 //
+// The output folder must not be the model folder (or the base model an out_dir was trained from): training would overwrite the
+// pretrained config.json / model.safetensors, and the result is refused up front.
 // Output folder (out_dir):
 //   head.safetensors   classifier.weight [classes, features], classifier.bias  (timm tensor names: loads into timm's Linear)
 //   model.safetensors  Full mode only: the complete fine-tuned checkpoint in timm naming (float32, BatchNorm statistics included)
 //   config.json        hub-style timm config (architecture, num_classes, num_features, pretrained_cfg, label_names)
 //   imgcls.json        what was run: base model, mode, labels, accuracy, preprocessing
-// predict() accepts either the base model folder (its own 1000-class head) or such an out_dir.
+// predict() accepts either the base model folder (its own 1000-class head) or such an out_dir. A head given on its own (--head DIR,
+// or DIR/head.safetensors) brings its class names along (DIR/imgcls.json, else DIR/config.json label_names).
 #include <functional>
 #include <memory>
 #include <string>
@@ -64,6 +80,12 @@ ImgExecFactory gpu_img_exec_factory(Session& session); // engine/imgcls_gpu.cpp
 // ---- training -----------------------------------------------------------------------------------------------------------------------
 enum class TrainMode { HeadOnly, Full };
 
+// Default image cache budgets (cache_mb = 0). The cache is resident next to the training program, so the budget is what is left of
+// the memory plan: Full mode keeps Large at batch 8 / 224 px (415 MB of activations, ~510 MB process on the CPU executor) at about
+// 0.9 GB with 4096+ photos; head-only needs only a forward pass, so it can cache more.
+constexpr size_t kImgCacheMbHead = 512;
+constexpr size_t kImgCacheMbFull = 384;
+
 struct ImgClsSpec {
   std::string model_dir;            // timm hub folder: config.json + model.safetensors (or a previous out_dir)
   std::string data;                 // TSV "path<TAB>label" or a folder of class sub-folders
@@ -82,7 +104,9 @@ struct ImgClsSpec {
   double head_lr = 0.05, head_l2 = 1e-3;  // HeadOnly fit
   double holdout = 0.1;             // fraction held out for the accuracy report when there are at least 20 images
   int log_every = 0;                // 0: steps / 10
-  size_t cache_mb = 768;            // 8-bit square image cache; beyond this images are decoded again every time they are used
+  size_t cache_mb = 0;              // 8-bit square image cache; beyond this images are decoded again every time they are used.
+                                    // 0 = automatic: kImgCacheMbHead / kImgCacheMbFull, chosen so that the process peak stays well under 1.5 GB
+  bool fast_jpeg = false;           // decode big JPEGs at reduced size (faster, not timm-exact; see above)
   int threads = 0;                  // decoding threads for the cache (0 = min(4, hardware))
   uint64_t seed = 1;
   // thermal / power policy as in TrainSpec
@@ -120,6 +144,7 @@ struct ImgPredictSpec {
   int topk = 5;
   int batch = 8;                    // images per device run
   int image = 0;
+  bool fast_jpeg = false;           // decode big JPEGs at reduced size (faster, not timm-exact)
 };
 struct ImgPrediction { std::string path; std::vector<ClassScore> top; std::string error; };  // top: best first (softmax probabilities); error: the image could not be read (top is empty)
 struct ImgPredictStats { double ms_per_image = kNaN, load_s = kNaN; int classes = 0; std::string device; };
@@ -137,10 +162,20 @@ ImgDataset load_image_dataset(const std::string& data);
 // Image files (png / jpg / bmp / pnm by extension) under a folder, recursively, sorted; hidden files skipped. Throws when the folder is missing.
 std::vector<std::string> list_image_files(const std::string& dir);
 
+// torchvision's CenterCrop offset: round-half-even((dim - crop) / 2).
+int centre_crop_offset(int dim, int crop);
+// Where the resize x resize window cached for a photo starts along an axis whose resized length is `dim` (>= resize): chosen so that
+// its own centre crop of `size` is the centre crop of the whole resized photo, i.e. centre_crop_offset(dim, size) minus the offset
+// centre_crop_offset(resize, size) of the second crop. Always inside [0, dim - resize].
+int square_window_offset(int dim, int resize, int size);
+// The cache budget in MB a training run uses: spec.cache_mb, or the automatic kImgCacheMbHead / kImgCacheMbFull for 0.
+size_t image_cache_mb(const ImgClsSpec& spec);
+
 // Preprocessing taken from a model folder's config.json (pretrained_cfg).
 struct ImgPrep {
   int size = 224, resize = 256;
   io::Filter filter = io::Filter::Bicubic;  // timm's mobilenetv3 evaluates with bicubic
+  bool fast_jpeg = false;                   // reduced-size JPEG decode (see the top of this file); set by the caller, not read from config.json
   float mean[3] = {0.485f, 0.456f, 0.406f}, stdv[3] = {0.229f, 0.224f, 0.225f};
 };
 ImgPrep read_img_prep(const std::string& model_dir, int image_override);

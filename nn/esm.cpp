@@ -184,19 +184,23 @@ EsmWeights::EsmWeights(const std::string& path, const EsmConfig& cfg) : st_(path
     if (!st_.has(pn)) fail(path + " has no " + pn + " although position_embedding_type is absolute");
     tables_.positions = param("embeddings.position_embeddings.weight", {cfg.max_pos, cfg.hidden});
   }
-  // The rotary frequencies are recomputed from rope_theta. Old checkpoints also store them (sometimes rounded to fp16):
-  // HF would then use the stored values, so a deviating table is refused instead of silently giving other angles.
+  // The rotary frequencies are recomputed from rope_theta (transformers >= 5 does the same). Old checkpoints also store them, rounded
+  // to fp16 (facebook/esm2_*: 0.316162 for 0.316228) or bf16: that is a rounding of the same table, accepted and reported through
+  // rotary_stored_deviation(). A deviation beyond what 16-bit rounding explains is another rotary base: refused.
   if (cfg.rotary) {
     const int half = cfg.head_dim() / 2;
+    constexpr double kRoundingTolerance = 2.5e-3;  // bf16 round-to-nearest is at most 2^-9 = 1.95e-3 relative, fp16 4.9e-4
     for (const auto& [name, info] : st_.tensors()) {
       if (!ends_with(name, "rotary_embeddings.inv_freq") && !ends_with(name, "rotary_emb.inv_freq")) continue;
       if (info.shape.size() != 1 || info.shape[0] != half) fail(name + " has shape " + shape_text(info.shape) + ", expected [" + std::to_string(half) + "]");
       const Tensor f = st_.load(name);
       for (int i = 0; i < half; ++i) {
         const double want = std::pow(static_cast<double>(cfg.rope_theta), -2.0 * i / cfg.head_dim());
-        if (!(std::fabs(f[static_cast<size_t>(i)] - want) <= 1e-5 * want))
+        const double dev = std::fabs(f[static_cast<size_t>(i)] - want) / want;
+        if (!(dev <= kRoundingTolerance))
           fail(name + " holds non-standard rotary frequencies (entry " + std::to_string(i) + " is " + std::to_string(f[static_cast<size_t>(i)]) + ", rope_theta " + std::to_string(cfg.rope_theta) +
-               " gives " + std::to_string(want) + "); refusing to compute other angles than the checkpoint was trained with");
+               " gives " + std::to_string(want) + ", more than 16-bit rounding explains); refusing to compute other angles than the checkpoint was trained with");
+        rotary_dev_ = std::max(rotary_dev_, dev);
       }
     }
   }

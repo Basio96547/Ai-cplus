@@ -75,6 +75,18 @@ static Errors check_alone(const Fixture& fx, const nn::EsmWeights& w, bool with_
   return e;
 }
 
+// float -> nearest fp16 -> float (what a checkpoint saved from a half-precision module holds)
+static float fp16_round(float x) {
+  if (x == 0.0f || !std::isfinite(x)) return x;
+  int e;
+  const float m = std::frexp(std::fabs(x), &e);  // x = m * 2^e, m in [0.5, 1)
+  const int ulp_exp = std::max(e - 11, -24);      // 11 significant bits; subnormals below 2^-14
+  const double ulp = std::ldexp(1.0, ulp_exp);
+  const double r = std::nearbyint(std::fabs(static_cast<double>(x)) / ulp) * ulp;
+  (void)m;
+  return static_cast<float>(x < 0 ? -r : r);
+}
+
 int main() {
   const double tol = 2e-4;  // HF runs in float32, this executor accumulates in double: the gap is float32 round-off, ~1e-6 at these sizes
 
@@ -254,17 +266,33 @@ int main() {
     check(pooled_of(tmp + "/wb.safetensors") < tol, "LayerNorm weight/bias names load");
     rewrite(tmp + "/per_layer.safetensors", [](const std::string& n) { return n == "esm.encoder.layer.*.attention.self.rotary_embeddings.inv_freq" ? "esm.encoder.layer.0.attention.self.rotary_embeddings.inv_freq" : n; });
     check(pooled_of(tmp + "/per_layer.safetensors") < tol, "stored rotary inv_freq that equals the formula is accepted (also per-layer names)");
-    // an fp16-rounded inv_freq (what some community checkpoints contain) would change the angles: refuse it
+    // the real facebook/esm2_* checkpoints store inv_freq rounded to fp16 (0.316162 for 0.316228): accepted, the angles still come from
+    // rope_theta (transformers >= 5), and the deviation is reported
     {
       std::vector<std::pair<std::string, Tensor>> out;
       for (const auto& [name, info] : st.tensors()) {
         Tensor t = st.load(name);
-        if (name.find("inv_freq") != std::string::npos) for (size_t i = 0; i < t.numel(); ++i) t[i] *= 1.0005f;
+        if (name.find("inv_freq") != std::string::npos) for (size_t i = 0; i < t.numel(); ++i) t[i] = fp16_round(t[i]);
         out.emplace_back(name, std::move(t));
       }
       io::write_safetensors(tmp + "/fp16like.safetensors", out);
     }
-    check(throws([&] { nn::EsmWeights w(tmp + "/fp16like.safetensors", fx.cfg); }), "rotary frequencies that deviate from rope_theta are refused");
+    check(pooled_of(tmp + "/fp16like.safetensors") < tol, "inv_freq stored rounded to fp16 (real ESM-2 checkpoints) is accepted and gives the same embeddings");
+    {
+      const nn::EsmWeights w(tmp + "/fp16like.safetensors", fx.cfg);
+      check(w.rotary_stored_deviation() > 0 && w.rotary_stored_deviation() < 5e-4, "the deviation of the stored frequencies from rope_theta is reported (fp16 rounding)");
+    }
+    // a deviation that 16-bit rounding cannot explain is another rotary base: refuse it
+    {
+      std::vector<std::pair<std::string, Tensor>> out;
+      for (const auto& [name, info] : st.tensors()) {
+        Tensor t = st.load(name);
+        if (name.find("inv_freq") != std::string::npos) for (size_t i = 0; i < t.numel(); ++i) t[i] *= 1.01f;
+        out.emplace_back(name, std::move(t));
+      }
+      io::write_safetensors(tmp + "/otherbase.safetensors", out);
+    }
+    check(throws([&] { nn::EsmWeights w(tmp + "/otherbase.safetensors", fx.cfg); }), "rotary frequencies that deviate from rope_theta by more than 16-bit rounding are refused");
     rewrite(tmp + "/noword.safetensors", [](const std::string& n) { return n.find("word_embeddings") != std::string::npos ? std::string() : n; });
     check(throws([&] { nn::EsmWeights w(tmp + "/noword.safetensors", fx.cfg); }), "a checkpoint without the word table is refused");
     rewrite(tmp + "/nolayer.safetensors", [](const std::string& n) { return n.find("encoder.layer.1.attention.self.key") != std::string::npos ? std::string() : n; });

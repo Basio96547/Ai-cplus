@@ -96,12 +96,17 @@ class EsmWeights {
   void check(const std::string& graph_name, const std::vector<int64_t>& shape) const;
   const EsmHostTables& tables() const { return tables_; }
   const std::string& prefix() const { return prefix_; }
+  // Largest relative deviation of the rotary frequencies STORED in the checkpoint from the ones rope_theta gives (0 when it stores none).
+  // Old checkpoints keep them rounded to fp16 / bf16 (up to about 2.5e-3 relative); the angles are always computed from rope_theta,
+  // as transformers >= 5 does. A larger deviation is a different rotary base and is refused.
+  double rotary_stored_deviation() const { return rotary_dev_; }
  private:
   std::string resolve(const std::string& graph_name, const std::vector<int64_t>& shape) const;
   io::SafetensorsFile st_;
   EsmConfig cfg_;
   std::string prefix_;
   bool has_lm_head_ = false, decoder_stored_ = false;
+  double rotary_dev_ = 0;
   EsmHostTables tables_;
 };
 

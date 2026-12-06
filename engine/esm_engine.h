@@ -98,6 +98,8 @@ class EsmEngine {
   const io::EsmTokenizer& tokenizer() const;
   const EsmOptions& options() const;
   int dim() const;
+  // Largest relative deviation of the rotary frequencies stored in the checkpoint from rope_theta's (16-bit rounding in old checkpoints; 0 if none stored).
+  double rotary_stored_deviation() const;
   int max_tokens() const;        // effective row limit
   bool has_lm_head() const;
   // Identifies cached embeddings and trained heads: what the numbers depend on, never where the folder is. Layers x hidden, the row

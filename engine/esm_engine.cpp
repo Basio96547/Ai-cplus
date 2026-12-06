@@ -341,6 +341,7 @@ const nn::EsmConfig& EsmEngine::config() const { return p_->cfg; }
 const io::EsmTokenizer& EsmEngine::tokenizer() const { return p_->tok; }
 const EsmOptions& EsmEngine::options() const { return p_->opt; }
 int EsmEngine::dim() const { return p_->cfg.hidden; }
+double EsmEngine::rotary_stored_deviation() const { return p_->weights->rotary_stored_deviation(); }
 int EsmEngine::max_tokens() const { return p_->max_tokens; }
 bool EsmEngine::has_lm_head() const { return p_->weights->has_lm_head(); }
 const EsmEngine::Stats& EsmEngine::stats() const { return p_->stats; }

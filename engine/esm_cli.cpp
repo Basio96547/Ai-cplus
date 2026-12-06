@@ -184,6 +184,9 @@ void open_engine(const Opts& o, Device& d) {
   std::printf("model: %s  (%d layers, hidden %d, %d heads, vocab %d, %s positions, up to %d tokens per row)\n", dir.c_str(), c.layers, c.hidden, c.heads, c.vocab,
               c.rotary ? "rotary" : "learned absolute", d.engine->max_tokens());
   std::printf("device: %s\n", d.backend.c_str());
+  if (d.engine->rotary_stored_deviation() > 0)
+    std::printf("note: the checkpoint stores its rotary frequencies rounded to 16 bits (largest relative difference %.1e); the angles are computed from rope_theta, as transformers >= 5 does\n",
+                d.engine->rotary_stored_deviation());
 }
 
 std::string cli_tag(const Opts& o, const EsmEngine& e) { return e.tag() + "|pool=" + o.str("pool", "mean"); }

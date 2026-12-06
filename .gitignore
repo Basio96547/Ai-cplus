@@ -2,3 +2,6 @@ build/
 out/
 *.o
 __pycache__/
+# default output folders of the image-network trainers (aic_lora train-sr / train-denoise / train-seg, scripts/imgnets_phone.sh)
+imgnet_out/
+imgnets_out/

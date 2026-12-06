@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "backends/adreno/adreno_executor.h"
+#include "engine/audio_cli.h"
 #include "engine/embed.h"
 #include "engine/engine.h"
 #include "engine/imgnet_cli.h"
@@ -506,6 +507,7 @@ int main(int argc, char** argv) {
     if (a.mode == "thermal") return cmd_thermal();
     if (a.mode == "power") return cmd_power();
     if (a.mode == "tokenize") return cmd_tokenize(a);
+    if (int rc = 0; audio_cli(a.mode, a.kv, &rc, open_gpu_audio_backend)) return rc;  // train-audio / predict-audio / embed-audio / make-synthetic-audio (engine/audio_cli.h)
     if (a.mode == "imgprep") return cmd_imgprep(a);
     if (a.mode == "melspec") return cmd_melspec(a);
     if (a.mode == "train-ocr" || a.mode == "predict-ocr") return aic::engine::ocr_cli(a.mode, a.kv);  // text-line OCR (engine/ocr_cli.h)

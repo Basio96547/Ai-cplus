@@ -1,0 +1,1 @@
+{"arch": "small", "channel_multiplier": 0.25, "head": 32, "classes": 10, "image": 48, "batch": 2, "eps": 0.001}

@@ -17,6 +17,7 @@
 //   aic_lora profile  --model DIR [--rank R] [--batch B] [--seq S] [--forward]   (per-op GPU time of one step)
 //   aic_lora make-tiny --out DIR        (writes a small random model for smoke tests)
 //   aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32   (PNG / BMP / PNM photo -> float32 tensor)
+//   aic_lora imgcls-train / imgcls-predict   MobileNetV3 image classifier: fine-tune on your photos, classify (options in engine/imgcls_cli.h)
 //
 // Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
 //   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
@@ -55,6 +56,7 @@
 #include "engine/engine.h"
 #include "engine/imgnet_cli.h"
 #include "engine/esm_cli.h"
+#include "engine/imgcls_cli.h"
 #include "engine/semantic_memory.h"
 #include "engine/whisper.h"
 #include "io/audio.h"
@@ -501,7 +503,8 @@ void usage() {
                "  aic_lora make-tiny --out DIR\n"
                "  aic_lora esm-embed | esm-train-head | esm-predict | esm-score | esm-make-tiny | esm-make-data   (protein / DNA language models; aic_lora esm-help)\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
-               "  aic_lora train-ocr / predict-ocr   text-line OCR (CRNN + CTC), see engine/ocr_cli.h\n");
+               "  aic_lora train-ocr / predict-ocr   text-line OCR (CRNN + CTC), see engine/ocr_cli.h\n"
+               "  aic_lora imgcls-train --model DIR --data TSV|FOLDER [--out DIR] [--mode head|full]  |  imgcls-predict --model DIR --image FILE ...  (see engine/imgcls_cli.h)\n");
 }
 
 }  // namespace
@@ -512,6 +515,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && engine::is_esm_command(argv[1])) return engine::run_esm_command(argc, argv);  // esm-*: own option parser (engine/esm_cli.h)
     if (argc >= 2 && (std::string(argv[1]) == "transcribe" || std::string(argv[1]) == "make-tiny-whisper"))  // Whisper speech recognition: engine/whisper_cli.cpp
       return aic::engine::whisper_cli(std::vector<std::string>(argv + 1, argv + argc), std::cout, std::cerr);
+    if (argc >= 2 && std::string(argv[1]).rfind("imgcls-", 0) == 0) return engine::imgcls_cli(argc, argv);  // imgcls-train / imgcls-predict (engine/imgcls_cli.h)
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

@@ -1,0 +1,37 @@
+{
+  "architecture": "mobilenetv3_large_100",
+  "num_classes": 1000,
+  "num_features": 1280,
+  "pretrained_cfg": {
+    "tag": "miil_in21k_ft_in1k",
+    "custom_load": false,
+    "input_size": [
+      3,
+      224,
+      224
+    ],
+    "fixed_input_size": false,
+    "interpolation": "bilinear",
+    "crop_pct": 0.875,
+    "crop_mode": "center",
+    "mean": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "std": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "num_classes": 1000,
+    "pool_size": [
+      7,
+      7
+    ],
+    "first_conv": "conv_stem",
+    "classifier": "classifier",
+    "origin_url": "https://github.com/Alibaba-MIIL/ImageNet21K",
+    "paper_ids": "arXiv:2104.10972v4"
+  }
+}

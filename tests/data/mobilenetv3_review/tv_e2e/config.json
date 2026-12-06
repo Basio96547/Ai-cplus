@@ -1,0 +1,25 @@
+{
+ "architecture": "mobilenetv3_small_100",
+ "num_classes": 10,
+ "num_features": 32,
+ "channel_multiplier": 0.25,
+ "pretrained_cfg": {
+  "input_size": [
+   3,
+   48,
+   48
+  ],
+  "interpolation": "bilinear",
+  "crop_pct": 0.875,
+  "mean": [
+   0.485,
+   0.456,
+   0.406
+  ],
+  "std": [
+   0.229,
+   0.224,
+   0.225
+  ]
+ }
+}

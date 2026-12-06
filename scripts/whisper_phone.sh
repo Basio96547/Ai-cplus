@@ -8,7 +8,8 @@
 #   sh scripts/whisper_phone.sh recording.wav --language ar            force a language (code or name); --task translate -> English
 #   MODEL=openai/whisper-base sh scripts/whisper_phone.sh recording.wav     base / small / their .en versions work the same way
 #   TONE_S=30 sh scripts/whisper_phone.sh                 length of the synthetic tone in seconds
-# Any further option goes to `aic_lora transcribe` (--max-new N, --device cpu, --json FILE, --gpu-share F ...).
+# Any further option goes to `aic_lora transcribe` (--max-new N, --device cpu, --json FILE, --gpu-share F ...); like with aic.sh, a relative
+# path in those options is relative to the repository root.
 #
 # Input: a WAV file (PCM 8 / 16 / 24 / 32 bit, float, A-law / mu-law; any rate, any channel count: it is mixed down and resampled to
 # 16 kHz). Audio longer than 30 s is cut into consecutive 30 s windows that are decoded one after the other with NO overlap, so a word
@@ -19,11 +20,14 @@
 #
 # Only scripts/get_model.sh and scripts/aic.sh are used (aic.sh builds the tool on first use, which takes a few minutes).
 set -e
-cd "$(dirname "$0")/.."
 MODEL="${MODEL:-openai/whisper-tiny}"
 WAV=""
-if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then WAV="$1"; shift; fi
-if [ -n "$WAV" ] && [ ! -f "$WAV" ]; then echo "no such file: $WAV" >&2; exit 1; fi
+if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
+  WAV="$1"; shift
+  if [ ! -f "$WAV" ]; then echo "no such file: $WAV" >&2; exit 1; fi
+  case "$WAV" in /*) ;; *) WAV="$PWD/$WAV" ;; esac   # the tools below run from the repository root
+fi
+cd "$(dirname "$0")/.."
 
 sh scripts/get_model.sh "$MODEL"
 DIR="models/$(basename "$MODEL")"

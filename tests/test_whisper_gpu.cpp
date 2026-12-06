@@ -792,14 +792,16 @@ static int child_main(const std::string& kind, const std::string& size) {
   if (!sz || (kind != "cpu" && kind != "gpu")) { std::fprintf(stderr, "bad child arguments\n"); return 3; }
   std::unique_ptr<cl::Device> dev;
   if (kind == "gpu") dev = std::make_unique<cl::Device>();
-  const nn::WhisperConfig c = size_config(*sz);
+  nn::WhisperConfig c = size_config(*sz);
+  if (const char* src = std::getenv("AIC_WHISPER_SRC")) { c.max_source = std::atoi(src); nn::validate_whisper_config(c); }  // experiments: another number of encoder frames (the GPU GEMM fast path needs a multiple of 8)
   const int ctx = 32;
   double t0 = now_ms();
   Pipe p(c, ctx, dev.get(), random_loader(5));
   const double load_ms = now_ms() - t0;
-  Tensor mel({1, 80, 3000});
+  const int frames = c.mel_frames();
+  Tensor mel({1, 80, frames});
   for (int r = 0; r < 80; ++r)
-    for (int t = 0; t < 3000; ++t) mel[static_cast<size_t>(r) * 3000 + t] = 0.8f * std::sin(0.013f * static_cast<float>(r * 7 + 1) * static_cast<float>(t % 400)) - 0.2f;
+    for (int t = 0; t < frames; ++t) mel[static_cast<size_t>(r) * static_cast<size_t>(frames) + static_cast<size_t>(t)] = 0.8f * std::sin(0.013f * static_cast<float>(r * 7 + 1) * static_cast<float>(t % 400)) - 0.2f;
   t0 = now_ms();
   Tensor h = p.encode(mel);
   const double enc_first = now_ms() - t0;

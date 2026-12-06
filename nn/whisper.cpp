@@ -61,8 +61,9 @@ WhisperConfig parse_whisper_config(const std::string& text) {
   c.dec_layers = json_int(j, "decoder_layers", 0, true);
   c.enc_heads = json_int(j, "encoder_attention_heads", 0, true);
   c.dec_heads = json_int(j, "decoder_attention_heads", 0, true);
-  c.enc_ffn = json_int(j, "encoder_ffn_dim", 4 * c.d_model);
-  c.dec_ffn = json_int(j, "decoder_ffn_dim", 4 * c.d_model);
+  const int default_ffn = static_cast<int>(std::min<int64_t>(4 * static_cast<int64_t>(c.d_model), 1 << 30));  // no int overflow for an absurd d_model: validate_whisper_config refuses it below
+  c.enc_ffn = json_int(j, "encoder_ffn_dim", default_ffn);
+  c.dec_ffn = json_int(j, "decoder_ffn_dim", default_ffn);
   c.max_source = json_int(j, "max_source_positions", 1500);
   c.max_target = json_int(j, "max_target_positions", 448);
   if (const io::Json* t = j.get("tie_word_embeddings"); t && t->type == io::Json::Type::Bool) c.tie_embeddings = t->b;

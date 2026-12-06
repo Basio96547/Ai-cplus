@@ -72,6 +72,7 @@ static void test_edge_lists() {
   for (int i = 0; i < 6; ++i) ok = ok && std::fabs(e.weight[static_cast<size_t>(i)] - want[i]) < 1e-6;
   check(ok, "gcn_edges: data self loop replaced by one loop per node, duplicates keep their multiplicity, deg^-1/2 weights");
   {  // improved: loops of nodes WITHOUT a data self loop weigh 2, the data self loop of node 2 keeps its own weight 1
+     // (the documented A + 2I; torch_geometric 2.3 - 2.8 does this only for weighted edges, see the version note in nn/gnn.h)
     const EdgeList imp = gcn_edges(3, src, dst, nullptr, true);
     const double deg[3] = {2.0, 4.0, 2.0};  // node 0: loop 2; node 1: two edges 0->1 + loop 2; node 2: edge 1->2 + data loop 1
     const double w[6] = {1 / std::sqrt(deg[0] * deg[1]), 1 / std::sqrt(deg[1] * deg[2]), 1 / std::sqrt(deg[0] * deg[1]), 2 / deg[0], 2 / deg[1], 1 / deg[2]};

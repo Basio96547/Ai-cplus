@@ -5,13 +5,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <queue>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
 
 #include "core/index_ops.h"
+#include "nn/line_source.h"
 
 namespace aic::nn::gnn {
 
@@ -23,8 +26,9 @@ void need(bool ok, const std::string& m) { if (!ok) fail(m); }
 
 constexpr int64_t kMaxNodes = int64_t{1} << 24, kMaxFeatures = int64_t{1} << 16, kMaxClasses = int64_t{1} << 20, kMaxGraphs = int64_t{1} << 22;
 
-std::vector<std::string_view> tokens(std::string_view line) {
-  std::vector<std::string_view> t;
+// Splits `line` at blanks into `t` (cleared first; the caller reuses one vector for every line of a file).
+void tokens(std::string_view line, std::vector<std::string_view>& t) {
+  t.clear();
   size_t i = 0;
   auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
   while (i < line.size()) {
@@ -33,7 +37,6 @@ std::vector<std::string_view> tokens(std::string_view line) {
     while (i < line.size() && !space(line[i])) ++i;
     if (i > b) t.push_back(line.substr(b, i - b));
   }
-  return t;
 }
 
 // A token quoted in an error message is cut to 40 bytes: a hostile file must not make the message as large as the file.
@@ -66,6 +69,27 @@ const char* split_name(Split s) { return s == Split::Train ? "train" : s == Spli
 int64_t GraphSet::total_nodes() const { int64_t t = 0; for (const auto& g : graphs) t += g.n; return t; }
 int64_t GraphSet::total_edges() const { int64_t t = 0; for (const auto& g : graphs) t += static_cast<int64_t>(g.src.size()); return t; }
 
+uint64_t heap_block_bytes(uint64_t payload) {
+  if (payload == 0) return 0;  // an empty vector owns no block
+#if defined(__GLIBC__)
+  constexpr uint64_t kChunkHeader = 8;
+#else
+  constexpr uint64_t kChunkHeader = 16;
+#endif
+  return std::max<uint64_t>(32, (payload + kChunkHeader + 15) / 16 * 16);
+}
+
+uint64_t graph_host_bytes(const SmallGraph& g) {
+  return heap_block_bytes(static_cast<uint64_t>(g.x.capacity()) * sizeof(float)) + heap_block_bytes(static_cast<uint64_t>(g.src.capacity()) * sizeof(int32_t)) +
+         heap_block_bytes(static_cast<uint64_t>(g.dst.capacity()) * sizeof(int32_t));
+}
+
+uint64_t GraphSet::host_bytes() const {
+  uint64_t t = heap_block_bytes(static_cast<uint64_t>(graphs.capacity()) * sizeof(SmallGraph));
+  for (const SmallGraph& g : graphs) t += graph_host_bytes(g);
+  return t;
+}
+
 void GraphSet::validate() const {
   need(features >= 1 && features <= kMaxFeatures, "graphset: feature count " + std::to_string(features) + " is outside [1, 2^16]");
   need(classes >= 1 && classes <= kMaxClasses, "graphset: class count " + std::to_string(classes) + " is outside [1, 2^20]");
@@ -73,30 +97,90 @@ void GraphSet::validate() const {
   int64_t nodes = 0, edges = 0;
   for (size_t i = 0; i < graphs.size(); ++i) {
     const SmallGraph& g = graphs[i];
-    const std::string who = "graphset: graph " + std::to_string(i);
-    need(g.n >= 1, who + " has no nodes");
-    need(g.x.size() == static_cast<size_t>(g.n) * static_cast<size_t>(features), who + " has " + std::to_string(g.x.size()) + " feature values, expected n*F");
-    need(g.label >= -1 && g.label < classes, who + ": label " + std::to_string(g.label) + " is outside [0, " + std::to_string(classes) + ") and not -1");
-    for (float v : g.x) need(std::isfinite(v), who + ": non-finite feature value");
+    // the messages are built only when a check fails: this loop runs over millions of small graphs
+    auto who = [&] { return "graphset: graph " + std::to_string(i); };
+    if (g.n < 1) fail(who() + " has no nodes");
+    if (g.x.size() != static_cast<size_t>(g.n) * static_cast<size_t>(features)) fail(who() + " has " + std::to_string(g.x.size()) + " feature values, expected n*F");
+    if (g.label < -1 || g.label >= classes) fail(who() + ": label " + std::to_string(g.label) + " is outside [0, " + std::to_string(classes) + ") and not -1");
+    for (float v : g.x) if (!std::isfinite(v)) fail(who() + ": non-finite feature value");
     check_edges(g.n, g.src, g.dst);
     nodes += g.n; edges += static_cast<int64_t>(g.src.size());
-    need(nodes <= kMaxNodes && edges <= kMaxNodes, "graphset: more than 2^24 nodes or edges in total");
+    if (nodes > kMaxNodes || edges > kMaxNodes) fail("graphset: more than 2^24 nodes or edges in total");
   }
 }
 
-GraphSet parse_graphset(const std::string& text) {
+namespace {
+
+// How many lines of a text start with the record letter 'g' and a blank: the number of graphs the file declares (the first token of
+// every other line is "aic-graphset", "features", "x", "e" or a comment). A hint for sizing the record array exactly, so that
+// the array is allocated once (a vector that grows by doubling would hold, for a moment, two arrays of up to twice the final
+// size). Wrong only for a file that the parser rejects anyway.
+class GraphCounter {
+ public:
+  void feed(const char* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+      const char c = p[i];
+      if (c == '\n') { state_ = 0; continue; }
+      if (state_ == 0) {
+        if (c == ' ' || c == '\t' || c == '\r') continue;
+        state_ = c == 'g' ? 1 : 2;
+      } else if (state_ == 1) {
+        if (c == ' ' || c == '\t') ++count;
+        state_ = 2;
+      }
+    }
+  }
+  uint64_t count = 0;
+
+ private:
+  int state_ = 0;  // 0: before the first non-blank of a line, 1: after a 'g' at the line start, 2: the rest of the line
+};
+
+uint64_t count_graphs(const std::string& text) {
+  GraphCounter c;
+  c.feed(text.data(), text.size());
+  return c.count;
+}
+
+uint64_t count_graphs_in_file(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return 0;  // the real open reports the error
+  std::vector<char> buf(size_t{1} << 20);
+  GraphCounter c;
+  while (f) {
+    f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    c.feed(buf.data(), static_cast<size_t>(f.gcount()));
+  }
+  return c.count;
+}
+
+[[noreturn]] void too_large(uint64_t bytes, uint64_t limit, int64_t graphs, int64_t nodes, int64_t edges) {
+  char b[256];
+  std::snprintf(b, sizeof b, "graphset: the graphs read so far (%lld graphs, %lld nodes, %lld edges) already need %.1f MB of host memory, more than the limit of %.1f MB",
+                static_cast<long long>(graphs), static_cast<long long>(nodes), static_cast<long long>(edges), static_cast<double>(bytes) / 1048576.0, static_cast<double>(limit) / 1048576.0);
+  throw DataTooLarge(b, bytes, graphs, nodes, edges);
+}
+
+GraphSet parse_lines(LineSource& src, uint64_t graph_hint, uint64_t max_host_bytes) {
   GraphSet s;
   bool have_magic = false, have_header = false;
   int64_t want_x = 0, want_e = 0, total_nodes = 0, total_edges = 0;
-  size_t line_no = 0, pos = 0;
-  while (pos < text.size()) {
-    size_t eol = text.find('\n', pos);
-    if (eol == std::string::npos) eol = text.size();
-    std::string_view line(text.data() + pos, eol - pos);
-    pos = eol + 1;
+  size_t line_no = 0;
+  uint64_t records_bytes = 0, blocks_done = 0;  // host bytes: the record array, and the buffers of the finished graphs
+  std::vector<std::string_view> tk;
+  std::string_view line;
+  auto check_limit = [&](uint64_t current_blocks) {
+    if (max_host_bytes == 0) return;
+    const uint64_t now = records_bytes + blocks_done + current_blocks;
+    if (now > max_host_bytes) too_large(now, max_host_bytes, static_cast<int64_t>(s.graphs.size()), total_nodes, total_edges);
+  };
+  for (;;) {
+    const int got = src.next(line, kMaxLineBytes);
+    if (got == 0) break;
     ++line_no;
+    if (got < 0) fail_line(line_no, "the line is longer than " + std::to_string(kMaxLineBytes >> 20) + " MiB");
     if (const size_t h = line.find('#'); h != std::string_view::npos) line = line.substr(0, h);
-    const std::vector<std::string_view> tk = tokens(line);
+    tokens(line, tk);
     if (tk.empty()) continue;
     if (!have_magic) {
       if (tk.size() != 2 || tk[0] != "aic-graphset" || tk[1] != "1") fail_line(line_no, "expected the header 'aic-graphset 1'");
@@ -107,6 +191,11 @@ GraphSet parse_graphset(const std::string& text) {
       s.classes = to_int(tk[3], line_no, "class count");
       if (s.features < 1 || s.features > kMaxFeatures || s.classes < 1 || s.classes > kMaxClasses) fail_line(line_no, "F or C is outside [1, 2^16] / [1, 2^20]");
       have_header = true;
+      // the record array, sized once from the number of graph lines the file really has
+      const uint64_t graphs = std::min<uint64_t>(graph_hint, static_cast<uint64_t>(kMaxGraphs));
+      records_bytes = heap_block_bytes(graphs * sizeof(SmallGraph));
+      check_limit(0);
+      s.graphs.reserve(static_cast<size_t>(graphs));
     } else if (tk[0] == "g") {
       if (want_x || want_e) fail_line(line_no, "a new graph starts before the previous one is complete");
       if (tk.size() != 5) fail_line(line_no, "a graph line is 'g <label> <split> <n> <m>'");
@@ -127,13 +216,23 @@ GraphSet parse_graphset(const std::string& text) {
       if (g.n > kMaxNodes || want_e > kMaxNodes || total_nodes + g.n > kMaxNodes || total_edges + want_e > kMaxNodes) fail_line(line_no, "node or edge totals exceed 2^24");
       total_nodes += g.n; total_edges += want_e;
       want_x = g.n;
+      // Exact buffers (no regrowth, no slack) as far as the rest of the file can fill them: a value needs 2 bytes of text ("0 "),
+      // an edge line 6 ("e 0 1\n"). The numbers in the g line alone never size anything.
+      const uint64_t total = src.total_bytes(), used = src.consumed_bytes();
+      const uint64_t left = total > used ? total - used : 0;
+      g.x.reserve(static_cast<size_t>(std::min<uint64_t>(static_cast<uint64_t>(g.n) * static_cast<uint64_t>(s.features), left / 2)));
+      g.src.reserve(static_cast<size_t>(std::min<uint64_t>(static_cast<uint64_t>(want_e), left / 6)));
+      g.dst.reserve(static_cast<size_t>(std::min<uint64_t>(static_cast<uint64_t>(want_e), left / 6)));
       s.graphs.push_back(std::move(g));
+      check_limit(graph_host_bytes(s.graphs.back()));
     } else if (tk[0] == "x") {
       if (s.graphs.empty() || want_x == 0) fail_line(line_no, "unexpected node feature line (expected 'g ...' first, or the edge lines)");
       if (tk.size() != 1 + static_cast<size_t>(s.features)) fail_line(line_no, "a node line needs exactly F = " + std::to_string(s.features) + " feature values");
       SmallGraph& g = s.graphs.back();
       for (size_t f = 1; f < tk.size(); ++f) g.x.push_back(to_float(tk[f], line_no));
       --want_x;
+      if (want_x == 0 && want_e == 0) blocks_done += graph_host_bytes(g);
+      else check_limit(graph_host_bytes(g));
     } else if (tk[0] == "e") {
       if (s.graphs.empty() || want_x != 0 || want_e == 0) fail_line(line_no, "unexpected edge line (expected after all node lines of a graph, and not more than announced)");
       if (tk.size() != 3) fail_line(line_no, "an edge line is 'e <src> <dst>'");
@@ -143,6 +242,8 @@ GraphSet parse_graphset(const std::string& text) {
       g.src.push_back(static_cast<int32_t>(a));
       g.dst.push_back(static_cast<int32_t>(b));
       --want_e;
+      if (want_e == 0) blocks_done += graph_host_bytes(g);
+      else check_limit(graph_host_bytes(g));
     } else {
       fail_line(line_no, "unknown record '" + clip(tk[0]) + "' (expected g, x or e)");
     }
@@ -150,16 +251,21 @@ GraphSet parse_graphset(const std::string& text) {
   if (!have_magic) fail("graphset: empty file");
   if (!have_header) fail("graphset: the 'features <F> classes <C>' line is missing");
   if (want_x || want_e) fail("graphset: the file ends inside the last graph (" + std::to_string(want_x) + " node lines and " + std::to_string(want_e) + " edge lines missing)");
+  check_limit(0);
   s.validate();
   return s;
 }
 
-GraphSet load_graphset(const std::string& path) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) fail("cannot open graph set file " + path);
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return parse_graphset(ss.str());
+}  // namespace
+
+GraphSet parse_graphset(const std::string& text, uint64_t max_host_bytes) {
+  StringLines src(text);
+  return parse_lines(src, count_graphs(text), max_host_bytes);
+}
+
+GraphSet load_graphset(const std::string& path, uint64_t max_host_bytes) {
+  FileLines src(path, "graphset");
+  return parse_lines(src, count_graphs_in_file(path), max_host_bytes);
 }
 
 std::string to_text(const GraphSet& s) {
@@ -189,6 +295,7 @@ GraphSet make_cycles_vs_trees(const CyclesTrees& o) {
   GraphSet s;
   s.features = 2;
   s.classes = 2;
+  s.graphs.reserve(static_cast<size_t>(o.graphs));
   for (int64_t k = 0; k < o.graphs; ++k) {
     SmallGraph g;
     g.n = o.min_nodes + static_cast<int64_t>(rng.below(static_cast<uint64_t>(o.max_nodes - o.min_nodes + 1)));
@@ -207,6 +314,58 @@ GraphSet make_cycles_vs_trees(const CyclesTrees& o) {
     else for (int64_t i = 1; i < g.n; ++i) link(i, static_cast<int64_t>(rng.below(static_cast<uint64_t>(i))));
     g.x.resize(static_cast<size_t>(g.n) * 2);
     for (int64_t i = 0; i < g.n; ++i) { g.x[static_cast<size_t>(2 * i)] = 1.0f; g.x[static_cast<size_t>(2 * i + 1)] = static_cast<float>(deg[static_cast<size_t>(i)]) / 4.0f; }
+    const double u = rng.uniform();
+    g.split = u < o.train_frac ? Split::Train : u < o.train_frac + o.val_frac ? Split::Val : Split::Test;
+    s.graphs.push_back(std::move(g));
+  }
+  for (size_t i = s.graphs.size(); i > 1; --i) std::swap(s.graphs[i - 1], s.graphs[rng.below(i)]);
+  s.validate();
+  return s;
+}
+
+GraphSet make_agreement_graphs(const AgreementGraphs& o) {
+  need(o.graphs >= 1 && o.graphs <= 1000000, "make_agreement_graphs: graphs must be in [1, 1e6]");
+  need(o.min_nodes >= 4 && o.max_nodes >= o.min_nodes && o.max_nodes <= 4096, "make_agreement_graphs: node counts must satisfy 4 <= min <= max <= 4096");
+  need(o.avg_degree >= 0.5 && o.avg_degree <= 64, "make_agreement_graphs: avg_degree must be in [0.5, 64]");
+  need(o.train_frac >= 0 && o.val_frac >= 0 && o.train_frac + o.val_frac <= 1.0, "make_agreement_graphs: split fractions must be >= 0 and sum to at most 1");
+  Rng rng(o.seed * 0x9E3779B97F4A7C15ull + 0xA6EE3E47ull);
+  GraphSet s;
+  s.features = 2;
+  s.classes = 2;
+  s.graphs.reserve(static_cast<size_t>(o.graphs));
+  for (int64_t k = 0; k < o.graphs; ++k) {
+    SmallGraph g;
+    g.n = o.min_nodes + static_cast<int64_t>(rng.below(static_cast<uint64_t>(o.max_nodes - o.min_nodes + 1)));
+    g.label = (k % 2 == 0) ? 1 : 0;  // balanced, order shuffled below
+    const size_t n = static_cast<size_t>(g.n);
+    std::vector<uint8_t> colour(n);
+    std::vector<int32_t> members[2];
+    for (size_t i = 0; i < n; ++i) colour[i] = static_cast<uint8_t>(rng.below(2));
+    for (int c = 0; c < 2; ++c) {  // both colours at least twice, so that every node has a partner of either kind
+      for (;;) {
+        size_t have = 0;
+        for (size_t i = 0; i < n; ++i) have += colour[i] == c;
+        if (have >= 2) break;
+        colour[rng.below(n)] = static_cast<uint8_t>(c);
+      }
+    }
+    for (size_t i = 0; i < n; ++i) members[colour[i]].push_back(static_cast<int32_t>(i));
+    const size_t want = std::max<size_t>(1, static_cast<size_t>(std::llround(static_cast<double>(n) * o.avg_degree / 2.0)));
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(want * 2);
+    for (size_t attempts = 0, made = 0; made < want && attempts < 40 * want; ++attempts) {
+      const int32_t u = static_cast<int32_t>(rng.below(n));
+      const std::vector<int32_t>& pool = members[g.label == 1 ? colour[static_cast<size_t>(u)] : 1 - colour[static_cast<size_t>(u)]];
+      const int32_t v = pool[rng.below(pool.size())];
+      if (v == u) continue;
+      const uint64_t key = static_cast<uint64_t>(std::min(u, v)) * n + static_cast<uint64_t>(std::max(u, v));
+      if (!seen.insert(key).second) continue;
+      g.src.push_back(u); g.dst.push_back(v);
+      g.src.push_back(v); g.dst.push_back(u);
+      ++made;
+    }
+    g.x.assign(n * 2, 0.0f);
+    for (size_t i = 0; i < n; ++i) g.x[2 * i + colour[i]] = 1.0f;
     const double u = rng.uniform();
     g.split = u < o.train_frac ? Split::Train : u < o.train_frac + o.val_frac ? Split::Val : Split::Test;
     s.graphs.push_back(std::move(g));
@@ -412,14 +571,18 @@ BatchPlan plan_batches(const GraphSet& s, Kind kind, int64_t batch_graphs) {
   need(!s.graphs.empty(), "the graph set is empty");
   BatchPlan p;
   p.graphs = std::min<int64_t>(batch_graphs, static_cast<int64_t>(s.graphs.size()));
-  std::vector<int64_t> nodes, edges;
+  // the sums of the `graphs` largest node counts and edge counts, kept in two small min-heaps (no per-graph copy of the sizes: the set
+  // can hold millions of graphs)
+  using MinHeap = std::priority_queue<int64_t, std::vector<int64_t>, std::greater<int64_t>>;
+  MinHeap nodes, edges;
   for (const SmallGraph& g : s.graphs) {
-    nodes.push_back(g.n);
-    edges.push_back(static_cast<int64_t>(g.src.size()));
+    nodes.push(g.n);
+    if (static_cast<int64_t>(nodes.size()) > p.graphs) nodes.pop();
+    edges.push(static_cast<int64_t>(g.src.size()));
+    if (static_cast<int64_t>(edges.size()) > p.graphs) edges.pop();
   }
-  std::sort(nodes.rbegin(), nodes.rend());
-  std::sort(edges.rbegin(), edges.rend());
-  for (int64_t i = 0; i < p.graphs; ++i) { p.node_cap += nodes[static_cast<size_t>(i)]; p.edge_cap += edges[static_cast<size_t>(i)]; }
+  for (; !nodes.empty(); nodes.pop()) p.node_cap += nodes.top();
+  for (; !edges.empty(); edges.pop()) p.edge_cap += edges.top();
   // GCN / GAT add one self loop to EVERY row of the batch (padding rows included, see assemble_batch), so they need node_cap more
   // entries than the data edges. The node-largest and the edge-largest graphs of a set can differ (a big graph without edges next
   // to small dense ones), hence the two sums are taken separately.

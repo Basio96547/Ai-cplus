@@ -117,7 +117,7 @@ static void test_semantics() {
     float sum0 = v[0] + v[2], sum1 = v[1] + v[3];
     check(std::fabs(sum0 - 1) < 1e-6 && std::fabs(sum1 - 1) < 1e-6, "segment_softmax: every non-empty segment sums to 1");
   }
-  {  // segment_max: empty segment -> 0, negative maxima, ties give the gradient to the FIRST maximal entry
+  {  // segment_max: empty segment -> 0, negative maxima, entries that tie for the maximum share the gradient evenly
     Graph g;
     const int s = g.param({5, 2}, "s"), seg = g.input({5}, "seg");
     const int y = g.segment_max(s, seg, 3);
@@ -132,11 +132,11 @@ static void test_semantics() {
     check(std::equal(want, want + 6, ex.value(y)), "segment_max: max per segment and column, empty segment gives 0, padding ignored");
     int gn = ex.program().param_grads[0].second;
     const float* d = ex.value(gn);
-    // dy = 2 * y / 6; column 1 of segment 0 has a tie between entries 0 and 1 (value 4): entry 0 wins
-    const float expect_d[] = {0, 2.0f * 4 / 6, 2.0f * -1 / 6, 0, 0, 0, 2.0f * 2 / 6, 2.0f * 2 / 6, 0, 0};
+    // dy = 2 * y / 6; column 1 of segment 0 has a tie between entries 0 and 1 (value 4): each gets half of it
+    const float expect_d[] = {0, 2.0f * 4 / 6 / 2, 2.0f * -1 / 6, 2.0f * 4 / 6 / 2, 0, 0, 2.0f * 2 / 6, 2.0f * 2 / 6, 0, 0};
     bool ok = true;
     for (int i = 0; i < 10; ++i) ok = ok && std::fabs(d[i] - expect_d[i]) < 1e-6;
-    check(ok, "segment_max backward: gradient goes to the first maximal entry only, none to padding or other entries");
+    check(ok, "segment_max backward: tied maxima share the gradient evenly (torch amax), none goes to padding or to entries below the maximum");
   }
   {  // masked_fill / where, full and row masks, -inf value
     Graph g;

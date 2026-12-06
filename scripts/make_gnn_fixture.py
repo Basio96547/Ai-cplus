@@ -8,15 +8,23 @@ writes tests/data/gnn/manifest.json + golden.bin (float32, well below 3 MB). tes
 tests/test_gnn_gpu.cpp (OpenCL executor) load them; the C++ side needs no Python.
 
 torch_geometric is NOT installed in the reference environment, so the three layers are written here from the published
-formulas AND from the torch_geometric 2.5 source as the author knows it. What is mirrored, line by line:
+formulas AND from the torch_geometric source (gcn_norm / add_remaining_self_loops as of releases up to 2.2, see the version note
+below). What is mirrored, line by line:
 
-  * GCNConv.forward / gcn_norm / add_remaining_self_loops: fill_value 2 when `improved`; the data's self loops are DROPPED and
+  * GCNConv.forward / gcn_norm / add_remaining_self_loops: fill_value 2 when `improved` (VERSION NOTE: torch_geometric <= 2.2 builds the
+    unit edge weights BEFORE add_remaining_self_loops, so improved=True gives diagonal weight 2 for plain edge lists too; in 2.3 - 2.8
+    gcn_norm calls add_remaining_self_loops with edge_weight=None first, which ignores fill_value, so GCNConv(improved=True) on a plain
+    edge_index silently behaves like improved=False there. Weighted edges and SparseTensor input give 2 in every version. The goldens
+    below follow the documented definition and the pre-2.3 / weighted behaviour; parity with a current PyG for the plain-edge_index
+    improved=True case was never claimed and does not hold -- nn/gnn.h says the same); the data's self loops are DROPPED and
     one loop per node appended, whose weight is the weight of the last data self loop at that node if there is one (the
     `loop_attr[edge_index[0][inv_mask]] = edge_attr[inv_mask]` assignment) else fill_value; deg = scatter-sum of the edge weights
     at the destination; deg^-1/2 with inf -> 0; norm = dis[row] * w * dis[col]; propagate: msg = norm * (x W^T)[row], sum at
     col, then + bias. normalize=False skips gcn_norm entirely (no self loops, raw weights).
   * SAGEConv.forward: out = lin_l(aggr_{j->i} x_j) + lin_r(x_i) (+ F.normalize); aggr mean = scatter-sum / clamp(count, 1)
-    over the edges (duplicates count twice), max = scatter_reduce amax with include_self=False (empty -> 0); lin_l has the
+    over the edges (duplicates count twice), max = scatter_reduce amax (empty -> 0; ties share the gradient evenly, tests/gnn_tie_case.h and
+    scripts/make_gnn_tie_ref.py pin that; torch's zero-start include_self=False form miscounts a maximum of exactly 0, see
+    scripts/make_index_golden.py); lin_l has the
     bias, lin_r none; self loops in the data are ordinary edges (SAGEConv adds none).
   * GATConv.forward / edge_update: h = x lin.weight^T viewed [N,H,C]; alpha_src = (h * att_src).sum(-1), alpha_dst likewise;
     with add_self_loops remove_self_loops THEN add_self_loops (one loop per node); alpha_edge = leaky_relu(alpha_src[j] +

@@ -13,7 +13,9 @@ Every case is   y = op(x ...)   followed by   loss = mean((y - target)^2)   exac
 Conventions that PyTorch has no direct equivalent for are written out explicitly here:
   * ids < 0 are padding: gather gives a zero row, scatter / segment ops skip the entry.
   * a segment whose scores are all -inf (fully masked) gets softmax 0, not NaN.
-  * segment_max of an empty segment is 0; its gradient goes to the FIRST maximal entry (lowest entry id).
+  * segment_max of an empty segment is 0. Its gradient is torch's own scatter_reduce("amax") gradient: entries that tie for the
+    maximum of a (segment, column) share it EVENLY (dy / number of tied entries), the convention PyG's max aggregation inherits.
+    The random cases have no ties; the "ties" cases at the end of the file (quantised values, a heavy segment) pin the convention.
 The reference for each op is torch's own primitive (index_select / index_add / scatter_reduce / softmax) where one
 exists; the explicit torch loops below are cross-checked against it inside this script (see self_check()).
 
@@ -99,7 +101,7 @@ def t_segsoftmax(x, seg, n):
 
 
 def segmax_arg(src, seg, n):
-    """First (lowest entry id) maximal entry of each (segment, column); -1 for empty segments."""
+    """First (lowest entry id) maximal entry of each (segment, column); -1 for empty segments (used for the VALUES only)."""
     s, sg = src.detach().numpy(), seg.numpy()
     arg = -np.ones((n, s.shape[1]), dtype=np.int64)
     for e in range(s.shape[0]):
@@ -112,6 +114,19 @@ def segmax_arg(src, seg, n):
 
 
 def t_segmax(src, seg, n):
+    """torch's own amax scatter_reduce: ties share the gradient evenly, an empty segment gives 0, padding (id < 0) is skipped.
+
+    The accumulator starts at -inf with include_self=True. (With the zero start and include_self=False that PyG's scatter uses, torch
+    counts the zero start as one more tied entry whenever the maximum is exactly 0 and hands each real entry dy / (ties + 1): a torch
+    quirk that this reference deliberately does not reproduce.)"""
+    ok = seg >= 0
+    F = src.shape[1]
+    y = torch.full((n, F), float("-inf")).scatter_reduce(0, seg[ok][:, None].expand(-1, F), src[ok], "amax", include_self=True)
+    return torch.where(torch.isinf(y), torch.zeros_like(y), y)
+
+
+def t_segmax_values(src, seg, n):
+    """The same values from the explicit first-argmax loop (cross-check of t_segmax, which has no loop)."""
     arg = segmax_arg(src, seg, n)
     cols = torch.arange(src.shape[1])[None, :].expand(n, -1)
     return src[arg.clamp(min=0), cols] * (arg >= 0).to(src.dtype)
@@ -133,8 +148,14 @@ def self_check():
             if len(sel):
                 assert torch.allclose(y[sel, h], torch.softmax(x[sel, h], 0))
     # max against scatter_reduce(amax)
-    ref = torch.zeros(n, F).scatter_reduce(0, seg[ok][:, None].expand(-1, F), x[ok], "amax", include_self=False)
+    ref = torch.zeros(n, F).scatter_reduce(0, seg[ok][:, None].expand(-1, F), x[ok], "amax", include_self=False)  # values only
     assert torch.allclose(t_segmax(x, seg, n), ref)
+    assert torch.equal(t_segmax(x, seg, n), t_segmax_values(x, seg, n))
+    # ties share the gradient evenly: two equal maxima in one column get half of dy each, a lone third entry gets nothing
+    for top in (3.0, 0.0, -2.0):  # including a maximum of exactly 0, where torch's zero-start variant miscounts
+        xt = torch.tensor([[top - 1.0], [top], [top], [top - 2.0]], requires_grad=True)
+        t_segmax(xt, torch.tensor([0, 0, 0, 0]), 2).sum().backward()
+        assert torch.equal(xt.grad, torch.tensor([[0.0], [0.5], [0.5], [0.0]])), top
     # gather / scatter against index_select / index_add_
     idx = torch.randint(0, n, (E,), generator=g)
     table = torch.randn(n, F, generator=g)
@@ -285,6 +306,23 @@ def main():
         out.case(f"hub {op} E{E} n{n} F{F}", "hub_" + op, {"E": E, "n": n, "F": F, "hub": hub, "stride": stride},
                  {"y": ys if op == "segment_softmax" else yv, "dx_s": dx.numpy().reshape(-1)[::stride]},
                  hub_degree=int((rows == hub).sum()))
+
+    # ---------------- segment_max with ties: the gradient of a tie is shared evenly (torch scatter_reduce amax) ----------------
+    # quantised values make ties in most (segment, column) pairs; the last case has one segment of 2000 entries (longer than the
+    # 256-entry chunk of the OpenCL kernels, so a tie that straddles several chunks is merged) and one empty segment.
+    for (E, F, n, pad, levels, heavy) in [(40, 6, 7, 0, 3, 0), (60, 5, 9, 1, 2, 0), (24, 1, 3, 0, 4, 0), (2300, 3, 5, 1, 4, 1)]:
+        src = (rng.integers(0, levels, (E, F)) * 0.5 - 0.5).astype(np.float32)
+        seg = rng.integers(0, n - 1, E).astype(np.float32)  # segment n-1 stays empty
+        if heavy:
+            seg[:2000] = 0.0
+        if pad:
+            seg[::5] = -1
+        t = rand32(rng, n, F)
+        st = f64(src).requires_grad_()
+        y = t_segmax(st, torch.from_numpy(seg.astype(np.int64)), n)
+        (dsrc,) = loss_and_grads(y, f64(t), [st])
+        out.case(f"segment_max ties E{E} F{F} n{n}{' pad' if pad else ''}", "segment_max", {"E": E, "F": F, "n": n},
+                 {"src": src, "seg": seg, "target": t, "y": y.detach(), "dsrc": dsrc})
 
     data = np.concatenate(out.chunks)
     here = os.path.dirname(os.path.abspath(__file__))

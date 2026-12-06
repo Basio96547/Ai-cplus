@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -186,9 +187,10 @@ GraphMemory estimate_node_training(gnn::GnnConfig cfg, int64_t nodes, int64_t ed
   cfg.task = gnn::Task::Node;
   cfg.nodes = nodes;
   cfg.edge_cap = gnn::edge_capacity(cfg.kind, nodes, edges);
-  // the same host accounting as run_node: features, the file's edge arrays, the model's edge list (src, dst, weight), the labels
-  // and the three split masks (4 + 3 bytes per node) and the float label tensor handed to the program (4 bytes per node)
-  const double host = static_cast<double>(nodes) * (static_cast<double>(cfg.in_dim) * 4.0 + 11.0) + static_cast<double>(edges) * 8.0 + static_cast<double>(cfg.edge_cap) * 12.0;
+  // the same host accounting as run_node: features, the model's edge list (src, dst, weight; the file's own edge arrays are released
+  // before the programs are made), the labels and the three split masks (4 + 3 bytes per node) and the float label tensor handed to
+  // the program (4 bytes per node)
+  const double host = static_cast<double>(nodes) * (static_cast<double>(cfg.in_dim) * 4.0 + 11.0) + static_cast<double>(cfg.edge_cap) * 12.0;
   return estimate_training_memory(cfg, cfg.dropout > 0 || cfg.attn_dropout > 0, 16, host, cpu_kernels);
 }
 
@@ -267,12 +269,55 @@ Prog instantiate(GraphBackend& be, Planned&& p) {
   return r;
 }
 
-void check_budget(const GraphMemory& train, const GraphMemory& eval, int64_t limit_mb, int64_t nodes, int64_t edges, const char* what) {
+// `at_least`: the plan is what the file header alone proves (the nodes and their features, no edge yet): the real need is larger.
+void check_budget(const GraphMemory& train, const GraphMemory& eval, int64_t limit_mb, int64_t nodes, int64_t edges, const char* what, bool at_least = false) {
   const GraphMemory sum = combined(train, eval);
-  if (sum.total_mb() > static_cast<double>(limit_mb))
-    fail(fmt("graph too large for the memory budget: %s needs about %.0f MB (activations and gradients %.0f, input and weight buffers %.0f, optimizer state %.0f, host copy of the data %.0f, step scratch %.0f, process %.0f) "
-             "for %lld nodes and %lld edges, the limit is %lld MB. Reduce hidden / heads / layers, use a smaller graph, or raise the limit (--memory-mb)",
-             what, sum.total_mb(), sum.arena_mb, sum.io_mb, sum.state_mb, sum.host_mb, sum.scratch_mb, sum.base_mb, static_cast<long long>(nodes), static_cast<long long>(edges), static_cast<long long>(limit_mb)));
+  if (sum.total_mb() > static_cast<double>(limit_mb)) {
+    const std::string size = at_least ? fmt("%lld nodes (counted from the file header alone, the edges come on top)", static_cast<long long>(nodes))
+                                      : fmt("%lld nodes and %lld edges", static_cast<long long>(nodes), static_cast<long long>(edges));
+    fail(fmt("graph too large for the memory budget: %s needs %s %.0f MB (activations and gradients %.0f, input and weight buffers %.0f, optimizer state %.0f, host copy of the data %.0f, step scratch %.0f, process %.0f) "
+             "for %s, the limit is %lld MB. Reduce hidden / heads / layers, use a smaller graph, or raise the limit (--memory-mb)",
+             what, at_least ? "at least" : "about", sum.total_mb(), sum.arena_mb, sum.io_mb, sum.state_mb, sum.host_mb, sum.scratch_mb, sum.base_mb, size.c_str(), static_cast<long long>(limit_mb)));
+  }
+}
+
+// What the header of an "aic-graph" file already proves, checked before a byte of the data is parsed: the nodes with their features
+// (the dominant term of a wide graph), the labels and masks, and the Input / Param buffers of the programs for `cfg.nodes` rows
+// with an edge list of the smallest possible size. The real need only grows with the edges, so a graph refused here is refused
+// for good; one that passes is checked again with the real edge count after the file is read.
+void refuse_from_header(GraphBackend& be, gnn::GnnConfig cfg, bool training, double host_bytes, int64_t limit_mb, const char* what) {
+  cfg.edge_cap = gnn::edge_capacity(cfg.kind, cfg.nodes, 0);
+  Planned a = plan_program(be, cfg, training, host_bytes);
+  if (training) {
+    Planned b = plan_program(be, cfg, false, 0);
+    check_budget(a.mem, b.mem, limit_mb, cfg.nodes, 0, what, true);
+  } else {
+    check_budget(a.mem, GraphMemory{}, limit_mb, cfg.nodes, 0, what, true);
+  }
+}
+
+// The budget left for a graph set once the process itself is counted: the loader stops reading as soon as the graphs alone exceed it.
+uint64_t host_limit_bytes(int64_t memory_mb) {
+  const double left = static_cast<double>(memory_mb) - kProcessBaseMB;
+  return static_cast<uint64_t>(std::max(1.0, left) * kMB);
+}
+
+// The machine (or a ulimit) has less memory than the budget the caller allowed: the plan said yes, the allocator said no.
+std::string out_of_memory_message(int64_t limit_mb, const char* what) {
+  return fmt("out of memory during %s: the process could not allocate what the plan asked for although it fits the memory budget (%lld MB). The budget is larger than the memory this machine can give "
+             "the process: lower it (--memory-mb), use a smaller graph, or reduce hidden / heads / layers",
+             what, static_cast<long long>(limit_mb));
+}
+
+// A graph set that does not fit: the same refusal as check_budget, from the numbers the loader had when it stopped.
+[[noreturn]] void refuse_set(const gnn::DataTooLarge& e, int64_t limit_mb) {
+  if (e.graphs == 0)  // refused before the first graph: the records of the graphs the file lists are what does not fit
+    fail(fmt("graph too large for the memory budget: the records of the graphs in the file alone need %.0f MB of host memory plus %.0f MB for the process, the limit is %lld MB. "
+             "Use a smaller set of graphs, or raise the limit (--memory-mb)",
+             static_cast<double>(e.bytes) / kMB, kProcessBaseMB, static_cast<long long>(limit_mb)));
+  fail(fmt("graph too large for the memory budget: the graph set alone needs at least %.0f MB of host memory (%lld graphs, %lld nodes and %lld edges were read before the limit was hit) plus %.0f MB for the process, "
+           "the limit is %lld MB. Use a smaller set of graphs, or raise the limit (--memory-mb)",
+           static_cast<double>(e.bytes) / kMB, static_cast<long long>(e.graphs), static_cast<long long>(e.nodes), static_cast<long long>(e.edges), kProcessBaseMB, static_cast<long long>(limit_mb)));
 }
 
 void bind_inputs(GraphExec& ex, const std::vector<std::pair<int, Tensor>>& v) { for (const auto& [n, t] : v) ex.set_input(n, t); }
@@ -433,6 +478,7 @@ gnn::GnnConfig base_config(const GraphTrainSpec& s) {
   c.pool = gnn::parse_pool(s.pool);
   c.decoder = gnn::parse_decoder(s.decoder);
   c.decoder_hidden = s.decoder_hidden;
+  c.row_normalize = s.row_normalize && c.task != gnn::Task::Graph;  // node / link features only
   return c;
 }
 
@@ -458,10 +504,17 @@ void save_best(const GraphTrainSpec& spec, const gnn::GnnConfig& cfg, Prog& trai
 // ---- node classification ----------------------------------------------------------------------------------------------
 GraphTrainResult run_node(GraphBackend& be, const GraphTrainSpec& spec, const Emit& em, Control& control) {
   GraphTrainResult r;
+  // The header alone gives the size of the features: a graph that cannot fit the budget is refused before the file is parsed
+  const nn::GraphHeader hd = nn::read_graph_header(spec.data);
+  need(hd.num_features >= 1, "the graph file has no node features (features 0): the GNN layers need at least one input feature per node");
+  need(hd.num_classes >= 2, "the graph file declares fewer than 2 classes: node classification needs at least 2");
+  need(hd.num_nodes >= 1, "the graph file has no nodes");
+  gnn::GnnConfig cfg = base_config(spec);
+  cfg.nodes = hd.num_nodes;
+  cfg.in_dim = hd.num_features;
+  cfg.out_dim = hd.num_classes;
+  refuse_from_header(be, cfg, true, static_cast<double>(hd.num_nodes) * (static_cast<double>(hd.num_features) * 4.0 + 11.0), spec.memory_mb, "training");
   nn::GraphData d = nn::load_graph(spec.data);
-  need(d.num_features >= 1, "the graph file has no node features (features 0): the GNN layers need at least one input feature per node");
-  need(d.num_classes >= 2, "the graph file declares fewer than 2 classes: node classification needs at least 2");
-  need(d.num_nodes >= 1, "the graph file has no nodes");
   if (spec.row_normalize) gnn::row_normalize_features(d);
   if (gnn::ensure_split(d, spec.train_frac, spec.val_frac, spec.seed)) em.log("the file carries no train / val / test flags: seeded random split of the labelled nodes");
   int64_t n_tr = 0, n_va = 0, n_te = 0;
@@ -470,21 +523,20 @@ GraphTrainResult run_node(GraphBackend& be, const GraphTrainSpec& spec, const Em
   r.split_counts.push_back(split_line("labelled nodes", n_tr, n_va, n_te));
   em.log(r.split_counts.back());
 
-  gnn::GnnConfig cfg = base_config(spec);
-  cfg.nodes = d.num_nodes;
-  cfg.in_dim = d.num_features;
-  cfg.out_dim = d.num_classes;
-  const gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, d.src, d.dst);
+  const int64_t file_edges = d.num_edges();
+  gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, d.src, d.dst);
   cfg.edge_cap = std::max<int64_t>(el.size(), 1);  // the full-batch edge list is fixed: no padding needed
-  // host side while the programs are being filled: the feature matrix, the file's edge arrays and the model's edge list (src, dst, weight)
-  const double host = static_cast<double>(d.x.size()) * 4.0 + static_cast<double>(d.src.size()) * 8.0 + static_cast<double>(el.size()) * 12.0 + static_cast<double>(d.num_nodes) * 11.0;
+  d.src = {}; d.dst = {};                          // the model's edge list carries the edges from here on
+  // host side while the programs are being filled: the feature matrix, the model's edge list (src, dst, weight) and the per-node
+  // labels, masks and the float label tensor
+  const double host = static_cast<double>(d.x.capacity()) * 4.0 + static_cast<double>(el.size()) * 12.0 + static_cast<double>(d.num_nodes) * 11.0;
   Planned ptrain = plan_program(be, cfg, true, host), peval = plan_program(be, cfg, false, 0);
   r.memory = combined(ptrain.mem, peval.mem);
-  r.nodes = d.num_nodes; r.edges = d.num_edges(); r.params = count_params(ptrain.model);
+  r.nodes = d.num_nodes; r.edges = file_edges; r.params = count_params(ptrain.model);
   em.log(fmt("%s on %lld nodes, %lld edges (%lld message entries), %lld features, %lld classes, %lld parameters; planned memory %.1f MB (activations %.1f, buffers %.1f, optimizer %.1f, host %.1f, step scratch %.1f, process %.1f)",
-             spec.model.c_str(), static_cast<long long>(d.num_nodes), static_cast<long long>(d.num_edges()), static_cast<long long>(el.size()), static_cast<long long>(d.num_features),
+             spec.model.c_str(), static_cast<long long>(d.num_nodes), static_cast<long long>(file_edges), static_cast<long long>(el.size()), static_cast<long long>(d.num_features),
              static_cast<long long>(d.num_classes), static_cast<long long>(r.params), r.memory.total_mb(), r.memory.arena_mb, r.memory.io_mb, r.memory.state_mb, r.memory.host_mb, r.memory.scratch_mb, r.memory.base_mb));
-  check_budget(ptrain.mem, peval.mem, spec.memory_mb, d.num_nodes, d.num_edges(), "training");
+  check_budget(ptrain.mem, peval.mem, spec.memory_mb, d.num_nodes, file_edges, "training");
   if (spec.dry_run) { r.dry_run = true; return r; }
 
   Prog train = instantiate(be, std::move(ptrain)), eval = instantiate(be, std::move(peval));
@@ -499,6 +551,7 @@ GraphTrainResult run_node(GraphBackend& be, const GraphTrainSpec& spec, const Em
     bind_inputs(*p->ex, gnn::edge_bindings(p->model.edges, el));
   }
   x = Tensor();  // the executors hold the features now
+  el = gnn::EdgeList{};
   release_free_heap();
   train.ex->set_input(train.model.labels, labels_train);
   em.stage("train");
@@ -527,9 +580,26 @@ GraphTrainResult run_node(GraphBackend& be, const GraphTrainSpec& spec, const Em
 }
 
 // ---- graph classification ---------------------------------------------------------------------------------------------
+// Host memory of a graph-classification run on top of the graphs themselves: the id lists of the three splits, the shuffled copy of
+// the training ids of an epoch, the logits and labels an evaluation collects for its largest split, and the temporary copies of one
+// batch (feature tensor, edge lists, the id and weight tensors handed to the executor) that are alive while it is bound.
+double graph_run_host_bytes(size_t n_tr, size_t n_va, size_t n_te, int64_t classes, int64_t features, const gnn::BatchPlan& plan) {
+  const double ids = 4.0 * static_cast<double>(n_tr + n_va + n_te) + 4.0 * static_cast<double>(n_tr);
+  const double eval = static_cast<double>(std::max({n_tr, n_va, n_te})) * (static_cast<double>(classes) * 4.0 + 4.0);
+  const double batch = static_cast<double>(plan.node_cap) * (static_cast<double>(features) * 4.0 + 8.0) + static_cast<double>(plan.edge_cap) * 32.0 + static_cast<double>(plan.graphs) * 8.0;
+  return ids + eval + batch;
+}
+
 GraphTrainResult run_graph(GraphBackend& be, const GraphTrainSpec& spec, const Emit& em, Control& control) {
   GraphTrainResult r;
-  gnn::GraphSet set = gnn::load_graphset(spec.data);
+  // The set is read as a stream and the read stops the moment the graphs alone no longer fit the budget
+  gnn::GraphSet set;
+  try {
+    set = gnn::load_graphset(spec.data, host_limit_bytes(spec.memory_mb));
+  } catch (const gnn::DataTooLarge& e) {
+    refuse_set(e, spec.memory_mb);
+  }
+  release_free_heap();
   need(set.classes >= 2, "the graph set declares fewer than 2 classes");
   bool any_flag = false;
   for (const auto& g : set.graphs) any_flag = any_flag || g.split != gnn::Split::None;
@@ -542,7 +612,13 @@ GraphTrainResult run_graph(GraphBackend& be, const GraphTrainSpec& spec, const E
     }
     em.log("the file carries no train / val / test flags: seeded random split of the graphs");
   }
+  size_t n_tr = 0, n_va = 0, n_te = 0;
+  for (const auto& g : set.graphs) {
+    if (g.label < 0) continue;
+    n_tr += g.split == gnn::Split::Train; n_va += g.split == gnn::Split::Val; n_te += g.split == gnn::Split::Test;
+  }
   std::vector<int32_t> tr_ids, va_ids, te_ids;
+  tr_ids.reserve(n_tr); va_ids.reserve(n_va); te_ids.reserve(n_te);
   for (size_t i = 0; i < set.graphs.size(); ++i) {
     const auto& g = set.graphs[i];
     if (g.label < 0) continue;
@@ -557,7 +633,7 @@ GraphTrainResult run_graph(GraphBackend& be, const GraphTrainSpec& spec, const E
   gnn::GnnConfig cfg = base_config(spec);
   const gnn::BatchPlan plan = gnn::plan_batches(set, cfg.kind, spec.batch_graphs);
   cfg.nodes = plan.node_cap; cfg.edge_cap = plan.edge_cap; cfg.graphs = plan.graphs; cfg.in_dim = set.features; cfg.out_dim = set.classes;
-  const double host = static_cast<double>(set.total_nodes()) * static_cast<double>(set.features) * 4.0 + static_cast<double>(set.total_edges()) * 8.0;
+  const double host = static_cast<double>(set.host_bytes()) + graph_run_host_bytes(n_tr, n_va, n_te, set.classes, set.features, plan);
   Planned ptrain = plan_program(be, cfg, true, host), peval = plan_program(be, cfg, false, 0);
   r.memory = combined(ptrain.mem, peval.mem);
   r.nodes = set.total_nodes(); r.edges = set.total_edges(); r.graphs = static_cast<int64_t>(set.graphs.size()); r.params = count_params(ptrain.model);
@@ -596,6 +672,8 @@ GraphTrainResult run_graph(GraphBackend& be, const GraphTrainSpec& spec, const E
   auto metrics_of = [&](const std::vector<int32_t>& ids) {
     std::vector<float> logits;
     std::vector<int32_t> labels;
+    logits.reserve(ids.size() * static_cast<size_t>(set.classes));
+    labels.reserve(ids.size());
     for (size_t s = 0; s < ids.size(); s += static_cast<size_t>(plan.graphs)) {
       const std::vector<int32_t> chunk(ids.begin() + static_cast<long>(s), ids.begin() + static_cast<long>(std::min(ids.size(), s + static_cast<size_t>(plan.graphs))));
       bind_batch(eval, gnn::assemble_batch(set, chunk, cfg, plan));
@@ -638,35 +716,59 @@ PairBatch make_pairs(const std::vector<gnn::NodePair>& pos, const std::vector<gn
 
 GraphTrainResult run_link(GraphBackend& be, const GraphTrainSpec& spec, const Emit& em, Control& control) {
   GraphTrainResult r;
+  const nn::GraphHeader hd = nn::read_graph_header(spec.data);
+  need(hd.num_features >= 1, "the graph file has no node features (features 0): the GNN layers need at least one input feature per node");
+  need(hd.num_nodes >= 4, "link prediction needs at least 4 nodes");
+  gnn::GnnConfig cfg = base_config(spec);
+  cfg.nodes = hd.num_nodes; cfg.in_dim = hd.num_features; cfg.out_dim = spec.embed;
+  {  // refused from the header when even the features and the smallest edge list do not fit (two pairs: the least a program can have)
+    gnn::GnnConfig lb = cfg;
+    lb.pairs = 2;
+    refuse_from_header(be, lb, true, static_cast<double>(hd.num_nodes) * (static_cast<double>(hd.num_features) * 4.0 + 7.0), spec.memory_mb, "training");
+  }
   nn::GraphData d = nn::load_graph(spec.data);
-  need(d.num_features >= 1, "the graph file has no node features (features 0): the GNN layers need at least one input feature per node");
-  need(d.num_nodes >= 4, "link prediction needs at least 4 nodes");
   if (spec.row_normalize) gnn::row_normalize_features(d);
   const gnn::LinkSplit sp = gnn::split_links(d.num_nodes, d.src, d.dst, spec.link_val, spec.link_test, spec.link_disjoint, spec.seed);
   r.split_counts.push_back(fmt("undirected edges: %lld message, %lld supervised, %lld val, %lld test (negatives: 1 per positive)", static_cast<long long>(sp.msg_pos.size()),
                               static_cast<long long>(sp.train_pos.size()), static_cast<long long>(sp.val_pos.size()), static_cast<long long>(sp.test_pos.size())));
   em.log(r.split_counts.back());
-  std::vector<int32_t> msrc, mdst;
-  gnn::pairs_to_edges(sp.msg_pos, msrc, mdst);
+  if (sp.val_pos.empty()) em.log("no validation edges (--link-val 0): the best epoch is chosen by the training loss");
+  if (sp.test_pos.empty()) em.log("no test edges (--link-test 0): no test metrics are reported");
 
-  gnn::GnnConfig cfg = base_config(spec);
-  cfg.nodes = d.num_nodes; cfg.in_dim = d.num_features; cfg.out_dim = spec.embed;
-  const gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, msrc, mdst);
+  const int64_t file_edges = d.num_edges();
+  gnn::EdgeList el;
+  {
+    std::vector<int32_t> msrc, mdst;
+    gnn::pairs_to_edges(sp.msg_pos, msrc, mdst);
+    d.src = {}; d.dst = {};  // the split keeps every pair it needs
+    el = gnn::model_edges(cfg, d.num_nodes, msrc, mdst);
+  }
   cfg.edge_cap = std::max<int64_t>(el.size(), 1);
   const int64_t train_pairs = static_cast<int64_t>(2 * sp.train_pos.size());
-  const int64_t eval_pairs = static_cast<int64_t>(2 * std::max(sp.val_pos.size(), sp.test_pos.size()));
+  // the evaluation program scores one split at a time; a split that is empty (val or test 0) needs no pairs, but a program has >= 1
+  const int64_t eval_pairs = std::max<int64_t>(2, static_cast<int64_t>(2 * std::max(sp.val_pos.size(), sp.test_pos.size())));
   gnn::GnnConfig tcfg = cfg, ecfg = cfg;
   tcfg.pairs = train_pairs; ecfg.pairs = eval_pairs;
-  const double host = static_cast<double>(d.x.size()) * 4.0 + static_cast<double>(d.src.size() + msrc.size()) * 8.0 + static_cast<double>(el.size()) * 12.0;
+  // Host side. What lives through the whole run is the split: the sorted keys of every edge (8 bytes) and the positive pairs of the
+  // four splits and the fixed negatives (8 bytes each). While the programs are filled the features, the model's edge list and the
+  // node arrays of the file are alive on top; during an epoch instead a fresh set of negatives (pairs, plus the hash set that draws
+  // them: ~48 bytes per entry with its buckets) and the three pair tensors handed to the program (12 bytes per entry). The two
+  // phases never overlap (the file data is released before the first epoch), so the larger one counts.
+  const double split_bytes = static_cast<double>(sp.known.size()) * 8.0 +
+                             static_cast<double>(sp.msg_pos.size() + sp.train_pos.size() + sp.val_pos.size() + sp.test_pos.size() + sp.val_neg.size() + sp.test_neg.size()) * 8.0;
+  const double fill_bytes = static_cast<double>(d.x.capacity()) * 4.0 + static_cast<double>(el.size()) * 12.0 + static_cast<double>(d.num_nodes) * 7.0;
+  const double epoch_bytes = static_cast<double>(sp.train_pos.size()) * (8.0 + 48.0) + static_cast<double>(train_pairs) * 12.0;
+  const double host = split_bytes + std::max(fill_bytes, epoch_bytes);
   Planned ptrain = plan_program(be, tcfg, true, host), peval = plan_program(be, ecfg, false, 0);
   r.memory = combined(ptrain.mem, peval.mem);
-  r.nodes = d.num_nodes; r.edges = d.num_edges(); r.params = count_params(ptrain.model);
+  r.nodes = d.num_nodes; r.edges = file_edges; r.params = count_params(ptrain.model);
   em.log(fmt("%s link prediction (%s decoder) on %lld nodes, %lld edges, %lld features, embedding %d, %lld parameters; planned memory %.1f MB",
-             spec.model.c_str(), spec.decoder.c_str(), static_cast<long long>(d.num_nodes), static_cast<long long>(d.num_edges()), static_cast<long long>(d.num_features), spec.embed,
+             spec.model.c_str(), spec.decoder.c_str(), static_cast<long long>(d.num_nodes), static_cast<long long>(file_edges), static_cast<long long>(d.num_features), spec.embed,
              static_cast<long long>(r.params), r.memory.total_mb()));
-  check_budget(ptrain.mem, peval.mem, spec.memory_mb, d.num_nodes, d.num_edges(), "training");
+  check_budget(ptrain.mem, peval.mem, spec.memory_mb, d.num_nodes, file_edges, "training");
   if (spec.dry_run) { r.dry_run = true; return r; }
 
+  const int64_t num_nodes = d.num_nodes;
   Prog train = instantiate(be, std::move(ptrain)), eval = instantiate(be, std::move(peval));
   set_weights(train, gnn::init_weights(train.model, spec.seed));
   train.ex->set_adamw(adamw_of(spec));
@@ -676,19 +778,25 @@ GraphTrainResult run_link(GraphBackend& be, const GraphTrainSpec& spec, const Em
     bind_inputs(*p->ex, gnn::edge_bindings(p->model.edges, el));
   }
   x = Tensor();  // the executors hold the features now
+  el = gnn::EdgeList{};
+  d = nn::GraphData{};  // nothing of the file is needed any more: the split holds the pairs
   release_free_heap();
   const uint64_t seed = spec.seed;
+  double last_loss = kNaN;  // training loss of the latest epoch: what selects the best epoch when there are no validation edges
   auto train_epoch = [&](int epoch) {
     gnn::Rng rng(seed * 0xA24BAED4963EE407ull + static_cast<uint64_t>(epoch));
-    const std::vector<gnn::NodePair> neg = gnn::sample_negatives(d.num_nodes, sp.known, {}, sp.train_pos.size(), rng);
+    const std::vector<gnn::NodePair> neg = gnn::sample_negatives(num_nodes, sp.known, {}, sp.train_pos.size(), rng);
     const PairBatch b = make_pairs(sp.train_pos, neg, train_pairs);
     train.ex->set_input(train.model.pair_src, b.src);
     train.ex->set_input(train.model.pair_dst, b.dst);
     train.ex->set_input(train.model.targets, b.target);
     bind_dropout(train, seed, static_cast<uint64_t>(epoch));
-    return static_cast<double>(train.ex->train_step());
+    last_loss = static_cast<double>(train.ex->train_step());
+    return last_loss;
   };
+  // An empty split (--link-val 0 / --link-test 0) has no metrics: they stay NaN.
   auto score_split = [&](const std::vector<gnn::NodePair>& pos, const std::vector<gnn::NodePair>& neg, double* auc, double* ap, double* loss) {
+    if (pos.empty()) { *auc = kNaN; if (ap) *ap = kNaN; *loss = kNaN; return; }
     const PairBatch b = make_pairs(pos, neg, eval_pairs);
     eval.ex->set_input(eval.model.pair_src, b.src);
     eval.ex->set_input(eval.model.pair_dst, b.dst);
@@ -708,7 +816,7 @@ GraphTrainResult run_link(GraphBackend& be, const GraphTrainSpec& spec, const Em
     double ap_val = 0;
     score_split(sp.val_pos, sp.val_neg, &e.val_auc, &ap_val, &e.val_loss);
     score_split(sp.test_pos, sp.test_neg, &e.test_auc, &e.test_ap, &e.test_loss);
-    e.score = e.val_auc;
+    e.score = sp.val_pos.empty() ? -last_loss : e.val_auc;  // no validation edges: fall back to the training loss, as node / graph do
     return e;
   };
   em.stage("train");
@@ -736,10 +844,17 @@ GraphTrainResult train_graph_model_on(GraphBackend& be, const GraphTrainSpec& sp
   const gnn::Task task = gnn::parse_task(spec.task);
   const auto t0 = Clock::now();
   GraphTrainResult r;
-  switch (task) {
-    case gnn::Task::Node: r = run_node(be, spec, em, control); break;
-    case gnn::Task::Graph: r = run_graph(be, spec, em, control); break;
-    case gnn::Task::Link: r = run_link(be, spec, em, control); break;
+  if (spec.gcn_improved && spec.model == "gcn")
+    em.log("note: gcn-improved puts weight 2 on the self loops (A + 2I, the documented definition). torch_geometric 2.3 - 2.8 applies that only when the edges carry weights: "
+           "GCNConv(improved=True) on a plain edge_index silently uses weight-1 loops there (releases up to 2.2 and weighted edges follow the definition)");
+  try {
+    switch (task) {
+      case gnn::Task::Node: r = run_node(be, spec, em, control); break;
+      case gnn::Task::Graph: r = run_graph(be, spec, em, control); break;
+      case gnn::Task::Link: r = run_link(be, spec, em, control); break;
+    }
+  } catch (const std::bad_alloc&) {
+    fail(out_of_memory_message(spec.memory_mb, "training"));
   }
   r.task = spec.task; r.model = spec.model; r.backend = be.name();
   if (r.cancelled) em.log("cancelled: nothing saved");
@@ -804,7 +919,7 @@ GraphPredictResult predict_graph_model(Session* session, const GraphPredictSpec&
   return predict_graph_model_on(*be, spec, sink, control);
 }
 
-GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
+static GraphPredictResult predict_impl(GraphBackend& be_ref, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
   (void)control;
   const Emit em{sink};
   need(!spec.model_dir.empty() && !spec.data.empty(), "predict needs a model directory and a data file");
@@ -817,20 +932,33 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
   const auto t0 = Clock::now();
   std::string tsv;
 
+  // Row normalisation is part of what the model learned: use what it was trained with unless the caller forces it.
+  const bool row_norm = spec.row_normalize < 0 ? cfg.row_normalize : spec.row_normalize != 0;
+  if (cfg.task != gnn::Task::Graph && spec.row_normalize >= 0 && (spec.row_normalize != 0) != cfg.row_normalize)
+    em.log(fmt("warning: the model was trained %s row-normalised features, but row normalisation is forced %s here: the predictions are not what the model learned",
+               cfg.row_normalize ? "with" : "without", row_norm ? "on" : "off"));
+
   if (cfg.task == gnn::Task::Node) {
+    const nn::GraphHeader hd = nn::read_graph_header(spec.data);
+    need(hd.num_features == cfg.in_dim, fmt("feature dimension mismatch: the model was trained on %lld features per node, the data has %lld", static_cast<long long>(cfg.in_dim), static_cast<long long>(hd.num_features)));
+    if (hd.num_classes > cfg.out_dim) fail(fmt("the data declares %lld classes but the model predicts %lld", static_cast<long long>(hd.num_classes), static_cast<long long>(cfg.out_dim)));
+    cfg.nodes = hd.num_nodes;
+    refuse_from_header(*be, cfg, false, static_cast<double>(hd.num_nodes) * (static_cast<double>(hd.num_features) * 4.0 + 7.0), spec.memory_mb, "inference");
     nn::GraphData d = nn::load_graph(spec.data);
-    need(d.num_features == cfg.in_dim, fmt("feature dimension mismatch: the model was trained on %lld features per node, the data has %lld", static_cast<long long>(cfg.in_dim), static_cast<long long>(d.num_features)));
-    if (d.num_classes > cfg.out_dim) fail(fmt("the data declares %lld classes but the model predicts %lld", static_cast<long long>(d.num_classes), static_cast<long long>(cfg.out_dim)));
-    if (spec.row_normalize) gnn::row_normalize_features(d);
+    if (row_norm) gnn::row_normalize_features(d);
     cfg.nodes = d.num_nodes;
-    const gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, d.src, d.dst);
+    gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, d.src, d.dst);
     cfg.edge_cap = std::max<int64_t>(el.size(), 1);
-    Planned pe = plan_program(*be, cfg, false, static_cast<double>(d.x.size()) * 4.0);
-    check_budget(pe.mem, GraphMemory{}, spec.memory_mb, d.num_nodes, d.num_edges(), "inference");
+    const int64_t file_edges = d.num_edges();
+    d.src = {}; d.dst = {};  // the model's edge list carries the edges from here on
+    Planned pe = plan_program(*be, cfg, false, static_cast<double>(d.x.capacity()) * 4.0 + static_cast<double>(el.size()) * 12.0 + static_cast<double>(d.num_nodes) * 7.0);
+    check_budget(pe.mem, GraphMemory{}, spec.memory_mb, d.num_nodes, file_edges, "inference");
     Prog p = instantiate(*be, std::move(pe));
     load_weights_into(p, spec.model_dir);
     p.ex->set_input(p.model.x, features_tensor(d));
     bind_inputs(*p.ex, gnn::edge_bindings(p.model.edges, el));
+    el = gnn::EdgeList{};
+    release_free_heap();
     p.ex->run();
     const Tensor logits = p.ex->read(p.model.out);
     const int64_t C = cfg.out_dim;
@@ -852,13 +980,22 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
     res.accuracy = tlab ? static_cast<double>(thit) / static_cast<double>(tlab) : lab ? static_cast<double>(hit) / static_cast<double>(lab) : kNaN;
     em.log(fmt("predicted %lld nodes", static_cast<long long>(d.num_nodes)));
   } else if (cfg.task == gnn::Task::Graph) {
-    gnn::GraphSet set = gnn::load_graphset(spec.data);
+    gnn::GraphSet set;
+    try {
+      set = gnn::load_graphset(spec.data, host_limit_bytes(spec.memory_mb));
+    } catch (const gnn::DataTooLarge& e) {
+      refuse_set(e, spec.memory_mb);
+    }
+    release_free_heap();
     need(set.features == cfg.in_dim, fmt("feature dimension mismatch: the model was trained on %lld features per node, the graphs have %lld", static_cast<long long>(cfg.in_dim), static_cast<long long>(set.features)));
     if (set.classes > cfg.out_dim) fail(fmt("the data declares %lld classes but the model predicts %lld", static_cast<long long>(set.classes), static_cast<long long>(cfg.out_dim)));
     const gnn::BatchPlan plan = gnn::plan_batches(set, cfg.kind, spec.batch_graphs);
     cfg.nodes = plan.node_cap; cfg.edge_cap = plan.edge_cap; cfg.graphs = plan.graphs;
-    Planned pe = plan_program(*be, cfg, false, 0);
+    // the graphs, one batch of temporary copies, the class per graph and the text of the output file (about 24 bytes per graph)
+    const double host = static_cast<double>(set.host_bytes()) + graph_run_host_bytes(0, 0, 0, set.classes, set.features, plan) + static_cast<double>(set.graphs.size()) * (4.0 + (spec.out_file.empty() ? 0.0 : 48.0));
+    Planned pe = plan_program(*be, cfg, false, host);
     check_budget(pe.mem, GraphMemory{}, spec.memory_mb, plan.node_cap, plan.edge_cap, "inference");
+    res.predicted.reserve(set.graphs.size());
     Prog p = instantiate(*be, std::move(pe));
     load_weights_into(p, spec.model_dir);
     const int64_t C = cfg.out_dim;
@@ -879,7 +1016,7 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
         res.predicted.push_back(static_cast<int32_t>(best));
         const int32_t y = set.graphs[static_cast<size_t>(ids[k])].label;
         if (y >= 0) { ++lab; hit += best == y; }
-        tsv += fmt("%d\t%lld\t%.4f\t%s\n", ids[k], static_cast<long long>(best), softmax_row(row, C)[static_cast<size_t>(best)], y >= 0 ? std::to_string(y).c_str() : "-");
+        if (!spec.out_file.empty()) tsv += fmt("%d\t%lld\t%.4f\t%s\n", ids[k], static_cast<long long>(best), softmax_row(row, C)[static_cast<size_t>(best)], y >= 0 ? std::to_string(y).c_str() : "-");
       }
     }
     res.count = static_cast<int64_t>(set.graphs.size());
@@ -888,9 +1025,15 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
     if (lab) em.log(fmt("accuracy on the %lld labelled graphs: %.4f", static_cast<long long>(lab), res.accuracy));
     em.log(fmt("predicted %lld graphs", static_cast<long long>(res.count)));
   } else {  // link
+    const nn::GraphHeader hd = nn::read_graph_header(spec.data);
+    need(hd.num_features == cfg.in_dim, fmt("feature dimension mismatch: the model was trained on %lld features per node, the data has %lld", static_cast<long long>(cfg.in_dim), static_cast<long long>(hd.num_features)));
+    {
+      gnn::GnnConfig lb = cfg;
+      lb.nodes = hd.num_nodes; lb.pairs = 1;
+      refuse_from_header(*be, lb, false, static_cast<double>(hd.num_nodes) * (static_cast<double>(hd.num_features) * 4.0 + 7.0), spec.memory_mb, "inference");
+    }
     nn::GraphData d = nn::load_graph(spec.data);
-    need(d.num_features == cfg.in_dim, fmt("feature dimension mismatch: the model was trained on %lld features per node, the data has %lld", static_cast<long long>(cfg.in_dim), static_cast<long long>(d.num_features)));
-    if (spec.row_normalize) gnn::row_normalize_features(d);
+    if (row_norm) gnn::row_normalize_features(d);
     need(!spec.pairs_file.empty() || spec.node >= 0, "link prediction needs --pairs FILE (lines 'u v') or --node N (ranks the nodes N is not yet linked to)");
     // message passing over every known edge (made symmetric, like in training)
     std::vector<uint64_t> known;
@@ -927,15 +1070,22 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
       need(!cand.empty(), "node " + std::to_string(spec.node) + " is already linked to every other node");
     }
     cfg.nodes = d.num_nodes;
-    const gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, msrc, mdst);
+    gnn::EdgeList el = gnn::model_edges(cfg, d.num_nodes, msrc, mdst);
     cfg.edge_cap = std::max<int64_t>(el.size(), 1);
     cfg.pairs = static_cast<int64_t>(std::min<size_t>(cand.size(), 16384));
-    Planned pe = plan_program(*be, cfg, false, static_cast<double>(d.x.size()) * 4.0);
+    // the features, the file's edges, the known keys, the message edges and the model's edge list, the candidate pairs (8 bytes) with
+    // their probabilities, order and the per-chunk pair tensors
+    const double host = static_cast<double>(d.x.capacity()) * 4.0 + static_cast<double>(d.src.capacity() + d.dst.capacity() + msrc.capacity() + mdst.capacity()) * 4.0 + static_cast<double>(el.size()) * 12.0 +
+                        static_cast<double>(d.num_nodes) * 7.0 + static_cast<double>(known.capacity() + kp.capacity()) * 8.0 + static_cast<double>(cand.size()) * (8.0 + 4.0 + 8.0) + static_cast<double>(cfg.pairs) * 24.0;
+    Planned pe = plan_program(*be, cfg, false, host);
     check_budget(pe.mem, GraphMemory{}, spec.memory_mb, d.num_nodes, d.num_edges(), "inference");
     Prog p = instantiate(*be, std::move(pe));
     load_weights_into(p, spec.model_dir);
     p.ex->set_input(p.model.x, features_tensor(d));
     bind_inputs(*p.ex, gnn::edge_bindings(p.model.edges, el));
+    el = gnn::EdgeList{};
+    msrc = {}; mdst = {};
+    release_free_heap();
     std::vector<float> probs;
     for (size_t s = 0; s < cand.size(); s += static_cast<size_t>(cfg.pairs)) {
       const std::vector<gnn::NodePair> chunk(cand.begin() + static_cast<long>(s), cand.begin() + static_cast<long>(std::min(cand.size(), s + static_cast<size_t>(cfg.pairs))));
@@ -967,6 +1117,14 @@ GraphPredictResult predict_graph_model_on(GraphBackend& be_ref, const GraphPredi
   res.ms = ms_since(t0);
   if (!spec.out_file.empty()) { write_text(spec.out_file, tsv); em.log("wrote " + spec.out_file); }
   return res;
+}
+
+GraphPredictResult predict_graph_model_on(GraphBackend& be, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
+  try {
+    return predict_impl(be, spec, sink, control);
+  } catch (const std::bad_alloc&) {
+    fail(out_of_memory_message(spec.memory_mb, "prediction"));
+  }
 }
 
 }  // namespace aic::engine

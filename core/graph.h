@@ -81,7 +81,7 @@ enum class Op : uint8_t {
   Where,        // mask, a, b -> mask ? a : b; attrs: a0 = inner (mask[i / inner])
   // index backward-only ops
   SegmentSoftmaxGrad, // (y, dy, seg); attrs: a0 = n_seg
-  SegmentMaxGrad,     // (src, seg, dy) -> [E,F]: dy of a segment goes to its first maximal entry; attrs: a0 = n_seg
+  SegmentMaxGrad,     // (src, seg, dy) -> [E,F]: dy of a (segment, column) is split evenly among the entries that attain its maximum (torch amax); attrs: a0 = n_seg
   MaskKeep,           // (mask, dy): dy where mask != 0 (a1 = 1) or where mask == 0 (a1 = 0), else 0; attrs: a0 = inner
   SoftmaxCE,    // logits[B,C], labels[B] (float class ids) -> scalar mean loss
   Mse,          // pred, target -> scalar

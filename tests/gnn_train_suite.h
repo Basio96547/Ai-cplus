@@ -6,7 +6,9 @@
 // What is checked, with data made on the fly by the generators of nn/graph_data and nn/gnn_data (deterministic in their seeds):
 //   node classification   planted partition (stochastic block model) for GCN / SAGE / GAT on 3 datasets each, against the same
 //                         graphs without edges (the graph must help), early stopping, seeded split, predict == training eval
-//   graph classification  rings vs trees, batching with offsets (a graph's prediction must not depend on its batch-mates)
+//   graph classification  rings vs trees, batching with offsets (a graph's prediction must not depend on its batch-mates). NOTE: the degree
+//                         feature of rings vs trees separates the classes without any edge, so it does not prove message passing; the
+//                         edge-only task (agreement of neighbour colours) with its no-edge baseline is in tests/test_gnn_robust.cpp
 //   link prediction       AUC / AP far above 0.5 on a community graph, ~0.5 on a graph whose edges carry no signal (so the
 //                         held-out edges cannot leak into message passing), dot and MLP decoders, supervision-only edges
 //   determinism           same seed -> bit-identical weights and metrics (also with dropout), another seed -> different weights

@@ -18,9 +18,16 @@
 //    edge weight (1 without edge_weight) is kept instead (add_remaining_self_loops); deg[i] = sum of the weights of the
 //    edges INTO i; norm_ji = deg[j]^-1/2 * w_ji * deg[i]^-1/2 with deg 0 -> 0 (so an isolated node without a self loop
 //    outputs only the bias). Multi-edges keep their multiplicity. normalize = false: raw edge weights, no self loops.
+//    VERSION NOTE (improved): the diagonal weight 2 of `improved` is the documented definition (A + 2I) and what torch_geometric
+//    <= 2.2 computes, what every version computes when the edges carry weights, and what its SparseTensor path computes. In
+//    torch_geometric 2.3 - 2.8 (sources read, not executed here) gcn_norm calls add_remaining_self_loops BEFORE it creates the unit
+//    weights, and add_remaining_self_loops ignores fill_value without weights: GCNConv(improved=True) on a plain edge_index then
+//    gives weight-1 loops, i.e. the same as improved=False. This implementation always follows the definition; to match a current
+//    PyG GCNConv(improved=True) without edge weights, train with improved = false.
 //  SAGEConv(in, out, aggr = mean | max, root_weight, normalize, bias):
 //    out[i] = lin_l(aggr_{j->i} x[j]) + lin_r(x[i]) (lin_l has the bias, lin_r none); an empty neighbourhood aggregates to 0
-//    (mean and max); duplicate edges count twice in the mean; self loops in the data are ordinary edges; normalize applies
+//    (mean and max); neighbours that tie for the max of a feature share its gradient EVENLY (torch scatter_reduce "amax", as PyG's
+//    max aggregation; not "the first one gets it all"); duplicate edges count twice in the mean; self loops in the data are ordinary edges; normalize applies
 //    F.normalize (L2, eps 1e-12) to the output. lin_l / lin_r use the torch.nn.Linear init (uniform +-1/sqrt(in)).
 //    For the mean the layer is evaluated as W (mean x) or mean (W x) -- whichever has the smaller edge tensor; both are the
 //    same function (the bias is added once after the aggregation).
@@ -193,6 +200,10 @@ struct GnnConfig {
   Decoder decoder = Decoder::Dot;
   int64_t decoder_hidden = 32;
   float label_smoothing = 0.0f;   // node / graph cross entropy
+  // Preprocessing of the node features that the model was trained with and so expects at prediction time (node / link tasks):
+  // every feature row divided by its sum. Not part of the graph the builders make, but stored with the model (gnn_config.json), so
+  // that predicting with a model never depends on remembering a flag.
+  bool row_normalize = false;
 };
 
 struct DropoutInput { int node = -1; std::vector<int64_t> shape; float rate = 0.0f; };

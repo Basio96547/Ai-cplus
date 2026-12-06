@@ -14,9 +14,14 @@
 //                                        for an undirected graph)
 //
 // The loader is strict about the order (g, then n x-lines, then m e-lines) and never allocates in proportion to numbers that the
-// text merely claims: storage grows with the lines actually read. Limits: F <= 2^16, C <= 2^20, graphs <= 2^22, nodes in all
-// graphs <= 2^24, edges in all graphs <= 2^24. Every error is a std::runtime_error naming the line.
+// text merely claims: storage grows with the lines actually read (a graph's buffers are sized from its g line only as far as the
+// rest of the file could hold them). The file is STREAMED (nn/line_source.h), never read into one string, and the graphs are stored
+// with exact capacities, so the memory of a loaded set is GraphSet::host_bytes() plus one line, and a caller can bound it: the
+// `max_host_bytes` argument stops the parse with DataTooLarge as soon as the graphs read so far need more. Limits: F <= 2^16,
+// C <= 2^20, graphs <= 2^22, nodes in all graphs <= 2^24, edges in all graphs <= 2^24, a line <= 16 MiB. Every error is a
+// std::runtime_error naming the line.
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,10 +46,27 @@ struct GraphSet {
   std::vector<SmallGraph> graphs;
   int64_t total_nodes() const;
   int64_t total_edges() const;
+  // Bytes this set occupies on the heap: the record array (capacity, not size) plus the three buffers of every graph with the
+  // allocator's own bookkeeping (see graph_host_bytes). What the memory planner of engine/graph_train counts for the data.
+  uint64_t host_bytes() const;
   void validate() const;  // throws std::runtime_error (sizes, labels, edge ids)
 };
-GraphSet parse_graphset(const std::string& text);
-GraphSet load_graphset(const std::string& path);
+// Heap bytes of one graph's buffers (x, src, dst; capacities, not sizes) without its SmallGraph record, and of one heap block of
+// `payload` bytes (glibc: 8 bytes of chunk header, 16-byte granularity, 32-byte minimum chunk; other allocators are within the same
+// order, the model keeps 16 bytes of header off glibc so that the estimate errs on the large side).
+uint64_t heap_block_bytes(uint64_t payload);
+uint64_t graph_host_bytes(const SmallGraph& g);
+
+// Thrown by the loaders when `max_host_bytes` is exceeded: what was read so far already needs `bytes`.
+struct DataTooLarge : std::runtime_error {
+  DataTooLarge(const std::string& what, uint64_t bytes, int64_t graphs, int64_t nodes, int64_t edges)
+      : std::runtime_error(what), bytes(bytes), graphs(graphs), nodes(nodes), edges(edges) {}
+  uint64_t bytes;
+  int64_t graphs, nodes, edges;
+};
+// max_host_bytes 0 = no limit.
+GraphSet parse_graphset(const std::string& text, uint64_t max_host_bytes = 0);
+GraphSet load_graphset(const std::string& path, uint64_t max_host_bytes = 0);
 std::string to_text(const GraphSet& s);  // inverse of parse_graphset (round-trips exactly)
 
 // Random graphs of two kinds, 50 / 50: class 1 = a ring (cycle) of n nodes, class 0 = a random tree on n nodes (random recursive
@@ -58,6 +80,23 @@ struct CyclesTrees {
   uint64_t seed = 1;
 };
 GraphSet make_cycles_vs_trees(const CyclesTrees& o);
+// NOTE: the degree feature alone separates these classes (all degrees are 2 on a ring, a tree has leaves and hubs): a model that
+// ignores the edges but sees [1, degree / 4] scores ~0.97, so this set does not prove that message passing works. Use
+// make_agreement_graphs for that.
+
+// Graph classification that NEEDS the edges. Every node has a random colour (one-hot, 2 features, each colour with probability 1/2
+// independently of the label); class 1 joins only nodes of the SAME colour ("agreeing" graph), class 0 only nodes of DIFFERENT
+// colours. Node counts and the average degree are the same for both classes, and the node features of the two classes are drawn
+// from the same distribution, so with the edges removed no model can beat 0.5 -- the label is a property of how the neighbours'
+// features relate to a node's own. Undirected (both directions listed), splits random per graph.
+struct AgreementGraphs {
+  int64_t graphs = 200;
+  int min_nodes = 10, max_nodes = 20;
+  double avg_degree = 3.0;  // undirected edges per node = avg_degree / 2, no self loops, no duplicates
+  double train_frac = 0.6, val_frac = 0.2;
+  uint64_t seed = 1;
+};
+GraphSet make_agreement_graphs(const AgreementGraphs& o);
 
 // Citation-like graph (Cora-sized by default): `classes` blocks, sparse binary bag-of-words features (each node draws
 // `words_per_node` words, a `topic_purity` share of them from its class's own slice of the vocabulary), undirected edges with

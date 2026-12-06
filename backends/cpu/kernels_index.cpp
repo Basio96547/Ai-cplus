@@ -102,14 +102,24 @@ void segment_max(const float* src, const float* seg, float* out, int64_t E, int6
     }
 }
 
+// Every entry that attains the maximum of its (segment, column) gets dy / (number of entries that attain it): torch scatter_reduce
+// "amax" (and PyG's max aggregation, which uses it) splits the gradient of a tie evenly instead of crowning one entry. A NaN maximum
+// equals no entry, so it passes no gradient (the same as torch).
 void segment_max_grad(const float* src, const float* seg, const float* dy, float* dsrc, int64_t E, int64_t F, int64_t n_seg) {
   const std::vector<int32_t> arg = segment_argmax(src, seg, E, F, n_seg, "segment_max_grad");
-  for (int64_t i = 0; i < E * F; ++i) dsrc[i] = 0.0f;
-  for (int64_t s = 0; s < n_seg; ++s)
-    for (int64_t f = 0; f < F; ++f) {
-      const int32_t a = arg[static_cast<size_t>(s * F + f)];
-      if (a >= 0) dsrc[static_cast<int64_t>(a) * F + f] = dy[s * F + f];
-    }
+  const auto top = [&](int64_t s, int64_t f) { return src[static_cast<int64_t>(arg[static_cast<size_t>(s * F + f)]) * F + f]; };
+  std::vector<int32_t> ties(static_cast<size_t>(n_seg * F), 0);
+  for (int64_t e = 0; e < E; ++e) {
+    const int64_t s = seg[e] < 0.0f ? -1 : static_cast<int64_t>(seg[e]);
+    if (s < 0) continue;
+    for (int64_t f = 0; f < F; ++f)
+      if (src[e * F + f] == top(s, f)) ++ties[static_cast<size_t>(s * F + f)];
+  }
+  for (int64_t e = 0; e < E; ++e) {
+    const int64_t s = seg[e] < 0.0f ? -1 : static_cast<int64_t>(seg[e]);
+    for (int64_t f = 0; f < F; ++f)
+      dsrc[e * F + f] = s >= 0 && src[e * F + f] == top(s, f) ? dy[s * F + f] / static_cast<float>(ties[static_cast<size_t>(s * F + f)]) : 0.0f;
+  }
 }
 
 void masked_fill(const float* x, const float* mask, float value, float* y, int64_t n, int64_t inner) {

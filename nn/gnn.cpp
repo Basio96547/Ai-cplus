@@ -93,7 +93,7 @@ EdgeList gcn_edges(int64_t n, const std::vector<int32_t>& src, const std::vector
   w.reserve(E + static_cast<size_t>(n));
   if (add_self_loops) {
     // add_remaining_self_loops: every data self loop is dropped, one loop per node is appended, weighted by the weight of the
-    // last self loop the node had in the data, else by fill_value (2 when improved).
+    // last self loop the node had in the data, else by fill_value (2 when improved; see the version note in nn/gnn.h).
     std::vector<double> loop(static_cast<size_t>(n), improved ? 2.0 : 1.0);
     for (size_t e = 0; e < E; ++e) if (src[e] == dst[e]) loop[static_cast<size_t>(src[e])] = weight(e);
     for (size_t e = 0; e < E; ++e) if (src[e] != dst[e]) { out.src.push_back(src[e]); out.dst.push_back(dst[e]); w.push_back(weight(e)); }
@@ -544,7 +544,8 @@ void save_gnn(const std::string& dir, const GnnConfig& c, const std::vector<std:
     << "  \"gcn_improved\": " << (c.gcn_improved ? 1 : 0) << ",\n  \"gcn_self_loops\": " << (c.gcn_self_loops ? 1 : 0) << ",\n  \"gcn_normalize\": " << (c.gcn_normalize ? 1 : 0) << ",\n"
     << "  \"sage_aggr\": \"" << (c.sage_max ? "max" : "mean") << "\",\n  \"sage_root\": " << (c.sage_root ? 1 : 0) << ",\n  \"sage_normalize\": " << (c.sage_normalize ? 1 : 0) << ",\n"
     << "  \"negative_slope\": " << c.negative_slope << ",\n  \"gat_self_loops\": " << (c.gat_self_loops ? 1 : 0) << ",\n"
-    << "  \"pool\": \"" << pool_name(c.pool) << "\",\n  \"decoder\": \"" << decoder_name(c.decoder) << "\",\n  \"decoder_hidden\": " << c.decoder_hidden << "\n}\n";
+    << "  \"pool\": \"" << pool_name(c.pool) << "\",\n  \"decoder\": \"" << decoder_name(c.decoder) << "\",\n  \"decoder_hidden\": " << c.decoder_hidden << ",\n"
+    << "  \"row_normalize\": " << (c.row_normalize ? 1 : 0) << "\n}\n";
   if (!f) fail("failed writing " + dir + "/gnn_config.json");
 }
 
@@ -589,6 +590,8 @@ GnnConfig load_gnn_config(const std::string& dir) {
   c.pool = parse_pool(str("pool"));
   c.decoder = parse_decoder(str("decoder"));
   c.decoder_hidden = num("decoder_hidden", 1, 65536);
+  // absent in models saved before the flag existed: those were trained without it being recorded, 0 is what the old CLI default was
+  if (j.get("row_normalize")) c.row_normalize = num("row_normalize", 0, 1) != 0;
   return c;
 }
 

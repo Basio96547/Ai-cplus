@@ -1,6 +1,6 @@
 {
 "note": "see scripts/make_index_golden.py",
-"floats": 530378,
+"floats": 547940,
 "cases": [
 {
 "name": "gather_rows N1 E5 F1",
@@ -1362,6 +1362,130 @@
 ]
 },
 "hub_degree": 101174
+},
+{
+"name": "segment_max ties E40 F6 n7",
+"op": "segment_max",
+"dims": {
+"E": 40,
+"F": 6,
+"n": 7
+},
+"arrays": {
+"src": [
+530378,
+240
+],
+"seg": [
+530618,
+40
+],
+"target": [
+530658,
+42
+],
+"y": [
+530700,
+42
+],
+"dsrc": [
+530742,
+240
+]
+}
+},
+{
+"name": "segment_max ties E60 F5 n9 pad",
+"op": "segment_max",
+"dims": {
+"E": 60,
+"F": 5,
+"n": 9
+},
+"arrays": {
+"src": [
+530982,
+300
+],
+"seg": [
+531282,
+60
+],
+"target": [
+531342,
+45
+],
+"y": [
+531387,
+45
+],
+"dsrc": [
+531432,
+300
+]
+}
+},
+{
+"name": "segment_max ties E24 F1 n3",
+"op": "segment_max",
+"dims": {
+"E": 24,
+"F": 1,
+"n": 3
+},
+"arrays": {
+"src": [
+531732,
+24
+],
+"seg": [
+531756,
+24
+],
+"target": [
+531780,
+3
+],
+"y": [
+531783,
+3
+],
+"dsrc": [
+531786,
+24
+]
+}
+},
+{
+"name": "segment_max ties E2300 F3 n5 pad",
+"op": "segment_max",
+"dims": {
+"E": 2300,
+"F": 3,
+"n": 5
+},
+"arrays": {
+"src": [
+531810,
+6900
+],
+"seg": [
+538710,
+2300
+],
+"target": [
+541010,
+15
+],
+"y": [
+541025,
+15
+],
+"dsrc": [
+541040,
+6900
+]
+}
 }
 ]
 }

@@ -15,7 +15,12 @@
 // (the index ops use no atomics; CPU and OpenCL results agree to float rounding).
 //
 // Memory: before anything is allocated the planned footprint (planner arena + Input / Param buffers + optimizer state + the host
-// copy of the data) is compared with `memory_mb`; a graph that does not fit is refused with a readable std::runtime_error.
+// copy of the data) is compared with `memory_mb`; a graph that does not fit is refused with a readable std::runtime_error. The data
+// files are streamed, never read into one string, and the budget is checked as early as the data allows: a node / link graph is
+// refused from its header line alone (the features are N * F * 4 bytes, three times over in training), a graph set stops being read
+// the moment the graphs read so far exceed the budget, and the planned host memory counts what the loaders and the loop really keep
+// (capacities, per-graph buffers with the allocator's bookkeeping, split lists, one epoch of sampled negatives, one batch of copies).
+// A std::bad_alloc that still happens (a budget above the memory the machine has) becomes a readable error.
 // Outputs: <out_dir>/gnn_model.safetensors + gnn_config.json (nn/gnn.h save_gnn), loadable by predict_graph_model.
 #include <cstdint>
 #include <functional>
@@ -107,7 +112,7 @@ struct GraphTrainSpec {
   int embed = 16;                     // link prediction: node embedding size
   std::string sage_aggr = "mean";     // mean | max
   bool sage_root = true, sage_normalize = false;
-  bool gcn_improved = false;
+  bool gcn_improved = false;          // self loops of weight 2 (A + 2I); torch_geometric 2.3 - 2.8 only does that with edge weights, see nn/gnn.h
   std::string pool = "mean";          // graph classification readout: mean | max | sum | meanmax
   std::string decoder = "dot";        // link prediction: dot | mlp
   int decoder_hidden = 32;
@@ -124,7 +129,7 @@ struct GraphTrainSpec {
   double train_frac = 0.6, val_frac = 0.2;              // node / graph tasks when the file carries no split (rest = test)
   double link_val = 0.1, link_test = 0.2;               // link prediction: held-out fractions of the undirected edges
   double link_disjoint = 0.0;                           // share of the training edges used for the loss only, not for messages
-  bool row_normalize = false;                           // divide every feature row by its sum (node / link)
+  bool row_normalize = false;                           // divide every feature row by its sum (node / link); stored with the model, predict-graph applies it by itself
   uint64_t seed = 1;
   // execution
   int64_t memory_mb = 1024;           // refuse graphs whose planned footprint exceeds this
@@ -160,7 +165,9 @@ struct GraphPredictSpec {
   int64_t node = -1;
   int top_k = 10;
   int batch_graphs = 32;
-  bool row_normalize = false;
+  // Row-normalised features (node / link): -1 = as the model was trained (gnn_config.json records it), 0 / 1 = force. A forced value
+  // that contradicts the model is applied and reported in the log: the predictions are then not what the model learned.
+  int row_normalize = -1;
   int64_t memory_mb = 1024;
 };
 struct GraphPredictResult {

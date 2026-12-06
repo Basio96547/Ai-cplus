@@ -147,6 +147,22 @@ int cmd_gen(const Opts& o) {
     text = nn::gnn::to_text(s);
     std::snprintf(b, sizeof b, "graphs=%lld nodes=%lld edges=%lld features=%lld classes=%lld", static_cast<long long>(s.graphs.size()), static_cast<long long>(s.total_nodes()),
                   static_cast<long long>(s.total_edges()), static_cast<long long>(s.features), static_cast<long long>(s.classes));
+  } else if (kind == "agreement") {
+    nn::gnn::AgreementGraphs a;
+    a.graphs = o.integer("graphs", 200, 2, 1 << 20);
+    a.min_nodes = static_cast<int>(o.integer("min-nodes", 10, 4, 100000));
+    a.max_nodes = static_cast<int>(o.integer("max-nodes", 20, 4, 100000));
+    a.avg_degree = o.num("degree", 3.0, 0.5, 64.0);
+    a.train_frac = o.num("train-frac", 0.6, 0.0, 1.0);
+    a.val_frac = o.num("val-frac", 0.2, 0.0, 1.0);
+    a.seed = seed;
+    o.reject_unknown();
+    if (a.min_nodes > a.max_nodes) fail("--min-nodes must not exceed --max-nodes");
+    if (a.train_frac + a.val_frac > 1.0) fail("--train-frac + --val-frac must not exceed 1");
+    const nn::gnn::GraphSet s = nn::gnn::make_agreement_graphs(a);
+    text = nn::gnn::to_text(s);
+    std::snprintf(b, sizeof b, "graphs=%lld nodes=%lld edges=%lld features=%lld classes=%lld", static_cast<long long>(s.graphs.size()), static_cast<long long>(s.total_nodes()),
+                  static_cast<long long>(s.total_edges()), static_cast<long long>(s.features), static_cast<long long>(s.classes));
   } else if (kind == "citation" || kind == "planted") {
     nn::GraphData g;
     if (kind == "citation") {
@@ -187,7 +203,7 @@ int cmd_gen(const Opts& o) {
     std::snprintf(b, sizeof b, "nodes=%lld edges=%lld features=%lld classes=%lld", static_cast<long long>(g.num_nodes), static_cast<long long>(g.num_edges()),
                   static_cast<long long>(g.num_features), static_cast<long long>(g.num_classes));
   } else {
-    fail("--kind must be citation, planted or cycles, got '" + kind + "'");
+    fail("--kind must be citation, planted, cycles or agreement, got '" + kind + "'");
   }
   summary = b;
   std::ofstream f(out, std::ios::binary);
@@ -279,7 +295,7 @@ int cmd_predict(const Opts& o) {
   p.node = o.integer("node", -1, -1, int64_t{1} << 40);
   p.top_k = static_cast<int>(o.integer("top-k", 10, 1, 1000000));
   p.batch_graphs = static_cast<int>(o.integer("batch-graphs", 32, 1, 1 << 20));
-  p.row_normalize = o.flag("row-normalize", false);
+  p.row_normalize = o.has("row-normalize") ? (o.flag("row-normalize", false) ? 1 : 0) : -1;  // absent: as the model was trained
   p.memory_mb = o.integer("memory-mb", 1024, 1, int64_t{1} << 30);
   Session session;
   std::string note;

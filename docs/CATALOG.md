@@ -10,12 +10,12 @@
 | الكتلة | المحتوى | الحالة |
 |---|---|---|
 | **A. مفكك Llama** | RMSNorm، RoPE، GQA، SwiGLU، LoRA، KV-cache | ✅ |
-| **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🔧 الارتداد للتدريب (SimCSE / رأس لكل توكن) |
+| **B. مُرمِّز BERT** | انتباه ثنائي الاتجاه، LayerNorm بانحياز، GELU، تضمين مواضع، biases | ✅ استدلال (العمليات الثلاث + `nn/bert` + `Embedder` على Adreno، مطابقة لـ transformers بخطأ ≤ 1e-6 على نموذج عشوائي)؛ 🟡 التدريب: ارتداد LayerNorm وGELU والانتباه الثنائي (CPU وOpenCL) + `nn/bert_train` (مجموعات جزئية، LoRA على q/v) + `train-encoder` (تصنيف/NER/تضمين تقابلي) + `scripts/encoder_train_phone.sh`؛ مطابق لـ PyTorch على الحاسوب، لم يُجرَّب على الهاتف |
 | **C. شبكات التفاف** | conv سريع (im2col+GEMM)، Depthwise، BatchNorm/GroupNorm، متوسط عام، ReLU6/Hardswish | 🟡 عائلة conv (conv2d بكل خياراته، conv1d، conv_transpose، SAME) أمامي وخلفي على CPU وOpenCL ومطابقة لـ PyTorch (58 حالة)؛ وعمليات الموتّرات (بث، اختزال، permute، concat، slice)؛ **كل اختبارات GPU نجحت على Adreno 830** (conv، تجميع، BatchNorm/GroupNorm، تكبير، pixel_shuffle، فهرسة، خسائر، موتّرات؛ 313 حالة golden و372 تدرجاً مقابل PyTorch بخطأ ≤3e-5، وتدريب CNN كامل يخفض الخسارة 0.939→0.0001)؛ ينقص قياس السرعة على Adreno (النوى بلا ضبط) |
-| **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | ✅ استدلال: عملية الانتباه المتقاطع (CPU وOpenCL، أمامي وخلفي) + `nn/whisper` + `aic_lora transcribe`، مطابقة لـ transformers بأوزان عشوائية؛ 🔧 الضبط الدقيق (LayerNorm وGELU بلا ارتداد في هذه القاعدة) |
-| **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🔧 (يتبع B وC) |
+| **D. مرمِّز–مفكك** | انتباه متقاطع، انحياز مواضع نسبي، conv1d (صوت) | ✅ استدلال: عملية الانتباه المتقاطع (CPU وOpenCL، أمامي وخلفي) + `nn/whisper` + `aic_lora transcribe`، مطابقة لـ transformers بأوزان عشوائية؛ الضبط الدقيق ممكن الآن من حيث العمليات (ارتداد LayerNorm وGELU موجود)، ولا مُدرَّب جاهز بعد |
+| **E. ViT/CLIP** | patch-embed، انتباه ثنائي، LayerNorm، GELU | 🟡 `nn/vit` و`nn/clip` + `aic_lora clip-*` (فهرسة صور وبحث نصي وتصنيف بلا أمثلة) + `scripts/clip_phone.sh`؛ المُرمِّز مطابق لـ CLIPTokenizerFast، والنماذج مطابقة لـ transformers بأوزان عشوائية؛ لم تُجرَّب على الهاتف |
 | **F. UNet/Diffusion** | conv + GroupNorm + انتباه + تضمين خطوة الزمن | 🔧⛔ ثقيل (سقف 1 GiB للذاكرة المفردة) |
-| **G. رسوم** | gather/scatter وضرب متناثر | 🔧 |
+| **G. رسوم** | gather/scatter وضرب متناثر | 🟡 `nn/gnn` (GCN/GraphSAGE/GAT/تجميع/توقع روابط) + `train-graph` + `scripts/gnn_phone.sh`؛ مطابق لـ PyG بأوزان عشوائية؛ لم يُجرَّب على الهاتف |
 | **H. منطق على المضيف** | RL على شبكات صغيرة، تعلّم نشط، منهج، FedAvg، إعادة تشغيل | 🟡 كود مضيف فوق الموجود |
 
 ## 1. النصوص
@@ -24,7 +24,7 @@
 |---|---|---|---|
 | تصنيف نص (مشاعر/نية/سبام) | Qwen3-0.6B + رأس تصنيف | A | ✅ `train --data` + `predict` |
 | | MiniLM (L6/L12)، e5-small | B | ✅ e5-small بأوزانه الحقيقية على الهاتف (`embed-eval`، Adreno): أقرب جار 92.6% عربي مواضيع (299 مثالاً، 4 أصناف) و90.8% عربي مشاعر (271، 3 أصناف) و97.0% إنجليزي مواضيع؛ 112–133 نصاً/ث، ذروة الذاكرة ≈405 MB. MiniLM لم يُجرَّب بعد |
-| استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🔧 |
+| استخراج كيانات (NER) | MiniLM، MARBERT (للعربية) | B (+رأس لكل توكن) | 🟡 `aic_lora train-encoder --task ner` (رأس لكل توكن)، مُتحقَّق على الحاسوب؛ لم يُجرَّب بأوزان MiniLM/MARBERT الحقيقية |
 | إجابة أسئلة | Qwen3 توليدي؛ MiniLM/MARBERT (استخراجي) | A ✅ / B 🔧 | 🟡 |
 | بحث دلالي (Embeddings) | multilingual-e5-small (عربي وإنجليزي؛ جدول كلماته يُقلَّم) | B | ✅ `aic_embedder_*` و`aic_memory_*` في الواجهة C + أوامر `embed` / `memory-add` / `memory-search`؛ على الهاتف (Adreno 830) بأوزان e5 الحقيقية: `memory-add` (6 نصوص في 0.26 ث) ثم `memory-search` من الملف المحفوظ يرجع الجواب الصحيح أولاً بالعربية (سؤال العاصمة 0.894 مقابل 0.809، سؤال القهوة 0.852 مقابل 0.774)؛ 216–300 ms للاستعلام الأول بما فيه تجميع النوى |
 | نماذج لغوية ومحادثة | Qwen3-0.6B (نموذج اللغة الوحيد في الخطة) | A | 🟡 البنية مطابقة لـ transformers بأوزان عشوائية (q_norm/k_norm وhead_dim صريح، على CPU وGPU، مع LoRA)؛ لم يُجرَّب بأوزان Qwen3 الحقيقية |
@@ -35,15 +35,15 @@
 
 | المهمة | نماذج صغيرة | الكتلة | الحالة |
 |---|---|---|---|
-| تصنيف | MobileNetV3 (Large للدقة، Small للخفة) | C | 🔧 |
+| تصنيف | MobileNetV3 (Large للدقة، Small للخفة) | C | 🟡 `imgcls-train` / `imgcls-predict` (رأس فقط أو ضبط كامل) + `scripts/mobilenetv3_phone.sh`؛ مطابق لـ timm وtorchvision بخطأ ≤ 3e-6 بأوزان عشوائية؛ لم يُجرَّب بأوزان حقيقية ولا على الهاتف |
 | كشف أجسام | YOLOX-Nano (0.9M معامل، ترخيص Apache) | C | 🔧 |
-| تقطيع دلالي/نسخ/شامل | DeepLabV3-MobileNet، U-Net صغير، MobileSAM | C / E | 🔧 |
+| تقطيع دلالي/نسخ/شامل | DeepLabV3-MobileNet، U-Net صغير، MobileSAM | C / E | 🟡 U-Net صغير: `train-seg` / `apply-seg` (يتدرّب على بيانات اصطناعية على الحاسوب)؛ الباقي 🔧 |
 | تقدير العمق | Depth-Anything-V2-Small | C / E | 🔧 |
 | Pose / الوجه | BlazePose، BlazeFace، MobileFaceNet | C | 🔧 |
-| OCR | CRNN (PaddleOCR mobile؛ فيه نموذج عربي) | C + RNN + CTC | 🔧 |
-| بحث بالصورة | MobileCLIP، MobileNet embeddings | C / E | 🔧 |
+| OCR | CRNN (PaddleOCR mobile؛ فيه نموذج عربي) | C + RNN + CTC | 🟡 CRNN + BiLSTM/GRU + CTC: `train-ocr` / `predict-ocr` + `scripts/ocr_phone.sh`؛ يتدرّب من الصفر على خط اصطناعي (CER ≈ 1% للأرقام على الحاسوب)؛ لم يُجرَّب على الهاتف ولا بأوزان PaddleOCR |
+| بحث بالصورة | MobileCLIP، MobileNet embeddings | C / E | 🟡 CLIP (ViT-B/32) عبر `aic_lora clip-*`؛ MobileCLIP 🔧 |
 | توليد من نص / صورة لصورة | لا نموذج مناسب بحجم الهاتف الآن | F | ⛔ |
-| رفع دقة / إزالة ضوضاء / ترميم | FSRCNN، Real-ESRGAN صغير، DnCNN | C (+ PixelShuffle) | 🔧 |
+| رفع دقة / إزالة ضوضاء / ترميم | FSRCNN، Real-ESRGAN صغير، DnCNN | C (+ PixelShuffle) | 🟡 FSRCNN وESPCN وDnCNN: `train-sr` / `train-denoise` + `scripts/imgnets_phone.sh`؛ يتدرّب على بيانات اصطناعية على الحاسوب؛ Real-ESRGAN 🔧 |
 | نقل أسلوب | شبكة أسلوب سريعة (conv صغيرة) | C | 🔧 |
 
 ## 3. الصوت
@@ -52,10 +52,10 @@
 |---|---|---|---|
 | STT | Whisper-tiny (~39M؛ للعربية الأدق base/small) | D | 🟡 `aic_lora transcribe` + `scripts/whisper_phone.sh`؛ مُتحقَّق مقابل transformers بأوزان عشوائية؛ لم يُجرَّب بأوزان Whisper الحقيقية ولا على Adreno |
 | TTS / استنساخ | لا نموذج مناسب بحجم الهاتف الآن | F-like | ⛔ |
-| كلمة مفتاحية / VAD / كشف لغة | MatchboxNet، Silero VAD | C (+mel على المضيف) | 🔧 |
-| متحدث / فصل متحدثين | ECAPA-TDNN | C | 🔧 |
+| كلمة مفتاحية / VAD / كشف لغة | MatchboxNet، Silero VAD | C (+mel على المضيف) | 🟡 MatchboxNet: `train-audio` + `scripts/audio_phone.sh` (بيانات اصطناعية، على الحاسوب)؛ Silero VAD 🔧 |
+| متحدث / فصل متحدثين | ECAPA-TDNN | C | 🟡 ECAPA-TDNN: تضمين المتحدث وEER على متحدثين غير مرئيين (`embed-audio`)؛ يقرأ أوزان SpeechBrain الحقيقية (غير مُجرَّبة)؛ لم يُجرَّب على الهاتف |
 | كشف المشاعر | مرمِّز Whisper + رأس | D | 🔧 |
-| تصنيف أصوات بيئية | PANNs-MobileNet | C | 🔧 |
+| تصنيف أصوات بيئية | PANNs-MobileNet | C | 🟡 PANNs CNN6 وMobileNetV1 (وسوم متعددة، mAP)؛ لم يُجرَّب على الهاتف |
 | إزالة ضوضاء | DTLN | RNN/LSTM (غير موجود) | 🔧 |
 | فصل مصادر / توليد موسيقى | لا نموذج مناسب بحجم الهاتف الآن | كبير | ⛔ |
 
@@ -63,22 +63,22 @@
 تصنيف وأفعال وتتبع: MoViNets، X3D-XS، MobileNet + ByteTrack (conv ثلاثي الأبعاد أو إطارات) — الكتلة C 🔧. توليد الفيديو والإطارات البينية والتثبيت: ⛔ (ثقيل).
 
 ## 5. متعدد الوسائط
-CLIP/MobileCLIP (E 🔧)، VLM صغير مثل SmolVLM-256M (E+A 🔧)، صوت+نص (Whisper-tiny + A)، وكلاء الشاشة ⛔ (أكبر من الهاتف حالياً).
+CLIP (E 🟡 انظر أعلاه) / MobileCLIP (E 🔧)، VLM صغير مثل SmolVLM-256M (E+A 🔧)، صوت+نص (Whisper-tiny + A)، وكلاء الشاشة ⛔ (أكبر من الهاتف حالياً).
 
 ## 6. الكود
 Qwen2.5-Coder-0.5B (🟡 انحياز QKV مدعوم الآن ✅، يبقى مُرمِّز Qwen). إكمال/توليد/شرح/اختبارات/SQL = SFT بتعليمات مخصصة؛ **يعمل الآن** `train --sft FILE` (سطر: prompt⇥response، الخسارة على الرد فقط ✅).
 
 ## 7. ثلاثي الأبعاد
-PointNet (~3.5M): تصنيف وتقطيع السحب النقطية = MLP مشترك + max-pool (🟡 قريب؛ يحتاج عملية max عبر النقاط). NeRF/Gaussian Splatting وSLAM: ⛔ (رسوميات خاصة).
+PointNet (~3.5M): تصنيف وتقطيع السحب النقطية: 🟡 `train-points` / `predict-points` + `scripts/pointnet_phone.sh` (بيانات اصطناعية؛ قراءة .xyz و.npy و.ply و.off)، مطابق لـ PyTorch بأوزان عشوائية؛ لم يُجرَّب على الهاتف. NeRF/Gaussian Splatting وSLAM: ⛔ (رسوميات خاصة).
 
 ## 8. الرسوم الشبكية
-GCN/GraphSAGE/GAT صغيرة (آلاف المعاملات) — الكتلة G 🔧: تصنيف عُقد، توقع روابط، تصنيف رسم، مجتمعات.
+GCN/GraphSAGE/GAT صغيرة (آلاف المعاملات) — الكتلة G 🟡: تصنيف عُقد، توقع روابط، تصنيف رسم (`train-graph` + `scripts/gnn_phone.sh`)؛ المجتمعات 🔧.
 
 ## 9. البيولوجيا
-ESM-2 صغير (8M/35M) لتمثيل البروتينات، Nucleotide Transformer للـ DNA (بنيته من عائلة ESM فيعيد استعمال كودها): كتلة B 🔧. بنية البروتين (AlphaFold) وتصميم الأدوية ⛔.
+ESM-2 صغير (8M/35M) لتمثيل البروتينات، Nucleotide Transformer للـ DNA (v1 فقط): كتلة B 🟡 `esm-embed` / `esm-train-head` / `esm-score` + `scripts/esm_phone.sh`؛ يطابق transformers بخطأ ≈ 1.6e-6 بأوزان عشوائية، لم يُجرَّب على الهاتف. بنية البروتين (AlphaFold) وتصميم الأدوية ⛔.
 
 ## 10. الطب
-صور طبية: MobileNetV3 (C 🔧). إشارات حيوية (ECG/EEG/ساعات): CNN/Transformer أحادي البعد صغير (C 🔧 ← الأقرب للهاتف؛ إشارة حيوية وليست صوتاً، لكنها تُعالَج بنفس conv1d). تقارير نصية: A/B. توقع المخاطر: MLP على جداول — **يعمل الآن** (✅ طبقات MLP).
+صور طبية: MobileNetV3 (C 🟡 انظر التصنيف أعلاه). إشارات حيوية (ECG/EEG/ساعات): CNN/Transformer أحادي البعد صغير (C 🔧 ← الأقرب للهاتف؛ إشارة حيوية وليست صوتاً، لكنها تُعالَج بنفس conv1d). تقارير نصية: A/B. توقع المخاطر: MLP على جداول — **يعمل الآن** (✅ طبقات MLP).
 
 ## 11. الرياضيات والمنطق
 Qwen3-0.6B + SFT أو GRPO/RLVR (A؛ GRPO 🔧 يحتاج خسارة سياسة)، استدلال خطوة بخطوة = تدريب على سلاسل تفكير (🟡)، Lean/فيزياء ⛔.

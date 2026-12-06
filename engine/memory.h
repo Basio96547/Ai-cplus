@@ -6,6 +6,7 @@
 // Not thread-safe: callers (the C API) serialise access.
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -33,6 +34,10 @@ class MemoryIndex {
   // Items in insertion order (for re-embedding or export); i < size().
   const std::string& id_at(size_t i) const { return ids_.at(i); }
   const std::string& text_at(size_t i) const { return texts_.at(i); }
+  std::vector<float> vector_at(size_t i) const {  // the stored (unit-length) vector of item i
+    if (i >= ids_.size()) throw std::out_of_range("memory index: no such item");
+    return std::vector<float>(vecs_.begin() + static_cast<std::ptrdiff_t>(i * static_cast<size_t>(dim_)), vecs_.begin() + static_cast<std::ptrdiff_t>((i + 1) * static_cast<size_t>(dim_)));
+  }
 
   // Adds an item, or replaces the text and vector of the item with the same id (its position is kept).
   // Throws std::invalid_argument for a wrong dimension, a non-finite value or an all-zero vector.

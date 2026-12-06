@@ -123,6 +123,48 @@ Tensor SafetensorsFile::load_rows(const std::string& name, const std::vector<int
   return out;
 }
 
+namespace {
+constexpr uint64_t kFnvOffset = 1469598103934665603ull, kFnvPrime = 1099511628211ull;
+void fnv_bytes(uint64_t& h, const void* p, size_t n) {
+  const unsigned char* b = static_cast<const unsigned char*>(p);
+  for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * kFnvPrime;
+}
+void fnv_u64(uint64_t& h, uint64_t v) {
+  unsigned char b[8];
+  for (int i = 0; i < 8; ++i) b[i] = static_cast<unsigned char>(v >> (8 * i));
+  fnv_bytes(h, b, 8);
+}
+}  // namespace
+
+uint64_t SafetensorsFile::fingerprint() const {
+  constexpr uint64_t kWindow = 128, kWindows = 8;
+  std::ifstream f(path_, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + path_);
+  uint64_t h = kFnvOffset;
+  std::vector<char> buf(kWindow);
+  for (const auto& [name, ti] : tensors_) {  // std::map: name order
+    fnv_bytes(h, name.data(), name.size());
+    fnv_u64(h, 0);
+    fnv_bytes(h, ti.dtype.data(), ti.dtype.size());
+    fnv_u64(h, ti.shape.size());
+    for (int64_t d : ti.shape) fnv_u64(h, static_cast<uint64_t>(d));
+    const uint64_t n = ti.end - ti.begin;
+    fnv_u64(h, n);
+    const uint64_t windows = n <= kWindow * kWindows ? 1 : kWindows;
+    for (uint64_t w = 0; w < windows; ++w) {
+      const uint64_t len = windows == 1 ? n : kWindow;
+      const uint64_t at = windows == 1 ? 0 : (n - kWindow) / (kWindows - 1) * w + (n - kWindow) % (kWindows - 1) * w / (kWindows - 1);  // first window at 0, last ends at n
+      if (len == 0) continue;
+      buf.resize(static_cast<size_t>(len));
+      f.seekg(static_cast<std::streamoff>(data_start_ + ti.begin + at));
+      f.read(buf.data(), static_cast<std::streamsize>(len));
+      if (!f) throw std::runtime_error("safetensors: read failed for " + name + " (the file changed while it was read?)");
+      fnv_bytes(h, buf.data(), buf.size());
+    }
+  }
+  return h;
+}
+
 void write_safetensors(const std::string& path, const std::vector<std::pair<std::string, Tensor>>& tensors) {
   std::string header = "{\"__metadata__\":{\"format\":\"pt\"}";
   uint64_t off = 0;

@@ -62,6 +62,7 @@
 #include "engine/imgnet_cli.h"
 #include "engine/esm_cli.h"
 #include "engine/imgcls_cli.h"
+#include "engine/image_cli.h"
 #include "engine/semantic_memory.h"
 #include "engine/whisper.h"
 #include "io/audio.h"
@@ -512,7 +513,7 @@ void usage() {
                "  aic_lora esm-embed | esm-train-head | esm-predict | esm-score | esm-make-tiny | esm-make-data   (protein / DNA language models; aic_lora esm-help)\n"
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
                "  aic_lora train-ocr / predict-ocr   text-line OCR (CRNN + CTC), see engine/ocr_cli.h\n"
-               "  aic_lora imgcls-train --model DIR --data TSV|FOLDER [--out DIR] [--mode head|full]  |  imgcls-predict --model DIR --image FILE ...  (see engine/imgcls_cli.h)\n");
+               "  aic_lora imgcls-train --model DIR --data TSV|FOLDER [--out DIR] [--mode head|full]  |  imgcls-predict --model DIR --image FILE ...  (see engine/imgcls_cli.h)\n%s", engine::image_command_usage());
   std::fprintf(stderr, "%s", aic::engine::encoder_usage());
 }
 
@@ -535,6 +536,7 @@ int main(int argc, char** argv) {
     if (a.mode == "imgprep") return cmd_imgprep(a);
     if (a.mode == "melspec") return cmd_melspec(a);
     if (a.mode == "train-ocr" || a.mode == "predict-ocr") return aic::engine::ocr_cli(a.mode, a.kv);  // text-line OCR (engine/ocr_cli.h)
+    if (engine::is_image_command(a.mode)) return engine::run_image_command(a.mode, a.kv);  // CLIP / ViT (engine/image_cli.cpp)
     const bool embed_mode = a.mode == "embed" || a.mode == "memory-add" || a.mode == "memory-search" || a.mode == "embed-eval";
     if (a.mode != "train" && a.mode != "eval" && a.mode != "generate" && a.mode != "profile" && a.mode != "predict" && !embed_mode) { usage(); return 1; }
     if (!a.has("model")) throw std::runtime_error("--model DIR is required");

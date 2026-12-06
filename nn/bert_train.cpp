@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <set>
@@ -20,6 +21,30 @@ bool ends_with(const std::string& s, const char* suf) {
   return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
 }
 constexpr const char* kWordTable = "embeddings.word_embeddings.weight";
+
+// FNV-1a over bytes with a final avalanche: a content fingerprint to tell weight files apart, not a cryptographic hash.
+struct Fingerprint {
+  uint64_t h = 1469598103934665603ull;
+  void bytes(const void* p, size_t n) {
+    const unsigned char* c = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; }
+  }
+  template <class T> void value(const T& v) { bytes(&v, sizeof v); }
+  void tensor(const std::string& name, const Tensor& t) {  // framed (length, name, rank, dims, payload) so two tensors cannot run into each other
+    value(static_cast<uint64_t>(name.size()));
+    bytes(name.data(), name.size());
+    value(static_cast<uint64_t>(t.rank()));
+    for (int64_t d : t.shape()) value(d);
+    bytes(t.data(), t.numel() * sizeof(float));
+  }
+  std::string hex() const {
+    uint64_t x = h;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
+    char b[17];
+    std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(x));
+    return b;
+  }
+};
 }  // namespace
 
 BertSubset parse_subset(const std::string& name) {
@@ -45,7 +70,7 @@ BertTrainModel build_bert_train(const BertConfig& c, const BertTrainSpec& sp) {
   if (c.hidden < 1 || c.heads < 1 || c.layers < 1 || c.inter < 1 || c.hidden % c.heads) throw std::invalid_argument("bert: invalid dimensions (hidden must be a multiple of heads)");
   if (c.seq + c.pos_offset > c.max_pos) throw std::invalid_argument("bert: seq exceeds the model's position table");
   if (c.type_vocab < 1) throw std::invalid_argument("bert: type_vocab must be >= 1");
-  if (sp.lora_rank < 0 || sp.lora_rank > c.hidden) throw std::invalid_argument("bert: lora_rank must be in [0, hidden]");
+  if (sp.lora_rank < 0 || sp.lora_rank > c.hidden) throw std::invalid_argument("bert: lora_rank " + std::to_string(sp.lora_rank) + " must be in [0, hidden size " + std::to_string(c.hidden) + "]");
   if (sp.subset == BertSubset::LastN && sp.last_layers < 1) throw std::invalid_argument("bert: last_layers must be >= 1");
   const bool head_task = sp.task == BertTask::Cls || sp.task == BertTask::Token;
   if (head_task && sp.num_classes < 2) throw std::invalid_argument("bert: classification needs at least 2 classes");
@@ -134,7 +159,7 @@ BertTrainModel build_bert_train(const BertConfig& c, const BertTrainSpec& sp) {
     const int a = g.slice(m.pooled, 0, 0, m.pairs), p = g.slice(m.pooled, 0, m.pairs, m.pairs);
     m.loss = sp.hard_negatives ? g.info_nce_bank(a, p, g.slice(m.pooled, 0, 2 * m.pairs, m.pairs), sp.temperature) : g.info_nce(a, p, sp.temperature, sp.symmetric);
   }
-  if (bw && m.loss >= 0 && m.trainable.empty()) throw std::invalid_argument("bert: nothing is trainable with this subset / task / LoRA setting");
+  if (bw && m.loss >= 0 && m.trainable.empty()) throw std::invalid_argument("bert: nothing is trainable with this subset / task / LoRA setting (a contrastive run has no head: the head-only subset needs a LoRA rank)");
   return m;
 }
 
@@ -307,6 +332,17 @@ std::map<std::string, Tensor> load_head(const std::string& dir) {
     out[k] = st.load(k);
   }
   return out;
+}
+
+std::string BertDelta::fingerprint() const {
+  Fingerprint f;
+  f.value(static_cast<int32_t>(rank_));
+  f.value(alpha_);
+  f.value(static_cast<uint64_t>(changed_.size()));
+  for (const auto& [name, t] : changed_) f.tensor(name, t);  // std::map: the same order on every machine
+  f.value(static_cast<uint64_t>(lora_.size()));
+  for (const auto& [name, t] : lora_) f.tensor(name, t);
+  return f.hex();
 }
 
 bool BertDelta::exists(const std::string& dir) {

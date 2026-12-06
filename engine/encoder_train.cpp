@@ -15,6 +15,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "engine/encoder_batch.h"
 #include "engine/encoder_data.h"
 #include "engine/json_out.h"
 #include "io/json.h"
@@ -185,6 +186,17 @@ class CpuExec final : public EncoderExec {
 };
 
 const std::vector<int> kEmptySeq;
+constexpr int kMaxTrainBatch = 4096;  // the same bound predict_encoder_on has; it also keeps batch * groups * seq far from overflowing
+
+// The training graph builder (nn/) reports settings that make no sense as std::invalid_argument; at this layer every bad input is a
+// std::runtime_error with a readable message, like the rest of the engine.
+nn::BertTrainModel build_train_model(const nn::BertConfig& cfg, const nn::BertTrainSpec& bs) {
+  try {
+    return nn::build_bert_train(cfg, bs);
+  } catch (const std::invalid_argument& e) {
+    throw std::runtime_error(e.what());
+  }
+}
 
 double default_lr(const EncoderTrainSpec& sp) {
   if (sp.subset == nn::BertSubset::HeadOnly) return sp.lora_rank > 0 ? 5e-4 : 2e-3;
@@ -195,7 +207,7 @@ double default_lr(const EncoderTrainSpec& sp) {
 // ---- examples ----------------------------------------------------------------------------------------------------------------------
 struct ClsEx { std::vector<int> ids; int y = 0; std::string text; };
 struct NerEx { EncodedNer enc; std::vector<std::string> words, tags; std::vector<int> tag_ids; };
-struct PairEx { std::vector<int> a, p, n; int akey = 0, pkey = 0; std::string atext, ptext; };
+struct PairEx { std::vector<int> a, p, n; PairKeys k; std::string atext, ptext; };
 
 struct EvalOut {
   double loss = kNaN, metric = kNaN, token_acc = kNaN, pos_cos = kNaN, neg_cos = kNaN;
@@ -317,6 +329,8 @@ EncoderResultInfo read_encoder_result_info(const std::string& dir) {
   return r;
 }
 
+std::string encoder_delta_id(const nn::BertDelta& delta, nn::BertPool pool) { return delta.fingerprint() + (pool == nn::BertPool::Cls ? ":cls" : ":mean"); }
+
 // =================================================================================================================================
 //  training
 // =================================================================================================================================
@@ -328,6 +342,7 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
   if (sp.model_dir.empty()) throw std::runtime_error("model directory is required");
   if (sp.data_file.empty()) throw std::runtime_error("a data file is required");
   if (sp.steps < 1 || sp.batch < 1 || sp.accum < 1 || sp.seq < 4 || sp.last_layers < 1 || sp.lora_rank < 0 || sp.eval_max < 1) throw std::runtime_error("steps, batch, accum, last_layers and eval_max must be >= 1, seq >= 4, lora_rank >= 0");
+  if (sp.batch > kMaxTrainBatch) throw std::runtime_error(fmt("batch is %d: at most %d examples per step (use accum for a larger effective batch)", sp.batch, kMaxTrainBatch));
   if (!std::isfinite(sp.lr) || sp.lr < 0 || !std::isfinite(sp.clip) || sp.clip < 0 || !std::isfinite(sp.weight_decay) || sp.weight_decay < 0) throw std::runtime_error("lr, clip and weight_decay must be finite and >= 0");
   if (!(sp.label_smoothing >= 0 && sp.label_smoothing < 1) || !(sp.temperature > 0) || !std::isfinite(sp.temperature)) throw std::runtime_error("label_smoothing must be in [0, 1) and temperature positive");
   if (!std::isfinite(sp.pause_above_c) || sp.min_battery_pct < 0 || sp.min_battery_pct > 100) throw std::runtime_error("invalid pause_above_c / min_battery_pct");
@@ -373,6 +388,7 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
   std::vector<ClsEx> cls;
   std::vector<NerEx> ner;
   std::vector<PairEx> pairs;
+  std::vector<PairKeys> pair_keys;  // of `pairs`, same order
   bool hard = false;
   std::vector<std::string> labels;
   size_t n_examples = 0;
@@ -411,24 +427,29 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
     n_examples = ner.size();
   } else {
     std::vector<PairRow> rows = parse_pair_tsv(raw, &hard, &ps);
-    std::set<std::pair<std::string, std::string>> seen;  // an exact duplicate pair would be a false negative of itself
-    std::unordered_map<std::string, int> keys;
-    auto key = [&](const std::string& s) { return keys.emplace(s, static_cast<int>(keys.size())).first->second; };
-    size_t dup = 0;
+    // Texts are identified by the token ids the encoder sees: equal ids embed to the same vector (see engine/encoder_batch.h).
+    std::map<std::vector<int>, int> keys;
+    auto key = [&](const std::vector<int>& ids) { return keys.emplace(ids, static_cast<int>(keys.size())).first->second; };
+    std::set<std::pair<int, int>> seen;  // an exact duplicate pair would be a false negative of itself
+    size_t dup = 0, degenerate = 0;
     for (const PairRow& r : rows) {
-      if (!seen.emplace(r.anchor, r.positive).second) { ++dup; continue; }
       PairEx e;
       e.a = tok.encode_for_model(r.anchor, seq);
       e.p = tok.encode_for_model(r.positive, seq);
       if (hard) e.n = tok.encode_for_model(r.negative, seq);
-      e.akey = key(r.anchor);
-      e.pkey = key(r.positive);
+      e.k.a = key(e.a);
+      e.k.p = key(e.p);
+      if (hard) e.k.n = key(e.n);
+      if (!seen.emplace(e.k.a, e.k.p).second) { ++dup; continue; }
+      if (pair_is_degenerate(e.k)) { ++degenerate; continue; }
       e.atext = r.anchor;
       e.ptext = r.positive;
       pairs.push_back(std::move(e));
     }
     if (dup) em.log(fmt("dropped %zu duplicate pairs", dup));
+    if (degenerate) em.log(fmt("dropped %zu pairs whose hard negative is the same text as their anchor or positive", degenerate));
     n_examples = pairs.size();
+    for (const PairEx& e : pairs) pair_keys.push_back(e.k);
   }
   if (ps.skipped) em.log(fmt("skipped %zu of %zu lines (no TAB / empty field / document marker)", ps.skipped, ps.lines));
   const size_t min_examples = sp.task == EncoderTask::Embed ? std::max<size_t>(8, static_cast<size_t>(sp.batch)) : 8;
@@ -443,9 +464,14 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
   if (eval.size() > static_cast<size_t>(sp.eval_max)) eval.resize(static_cast<size_t>(sp.eval_max));
   if (sp.task == EncoderTask::Embed) {
     std::set<int> da, dp;
-    for (size_t i : train) { da.insert(pairs[i].akey); dp.insert(pairs[i].pkey); }
+    for (size_t i : train) { da.insert(pair_keys[i].a); dp.insert(pair_keys[i].p); }
     if (da.size() < static_cast<size_t>(sp.batch) || dp.size() < static_cast<size_t>(sp.batch))
       throw std::runtime_error(fmt("the training pairs have %zu distinct anchors and %zu distinct positives: a batch of %d needs that many of each (equal texts in one batch would be negatives of themselves)", da.size(), dp.size(), sp.batch));
+    // Shared texts between pairs (chains, both directions of a pair) can make a batch of this size impossible although there are enough
+    // distinct anchors and positives: try the first batches now, before the model is loaded, with copies of the generator.
+    Rng probe_rng = rng;
+    BatchSampler probe(train, static_cast<size_t>(sp.batch), &pair_keys, probe_rng);
+    for (int i = 0; i < 8; ++i) probe.next(probe_rng);
   }
   res.labels = labels;
   res.train_examples = train.size();
@@ -478,7 +504,7 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
   const int groups = sp.task == EncoderTask::Embed ? (hard ? 3 : 2) : 1;
   rig.cfg.batch = sp.batch * groups;
   rig.cfg.seq = seq;
-  rig.m = nn::build_bert_train(rig.cfg, bs);
+  rig.m = build_train_model(rig.cfg, bs);
   const nn::BertTrainModel& m = rig.m;
   auto t_load = std::chrono::steady_clock::now();
   {
@@ -521,26 +547,8 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
 
   // ---- batches ----
   const size_t B = static_cast<size_t>(sp.batch), R = static_cast<size_t>(rig.cfg.batch) * static_cast<size_t>(seq);
-  std::vector<size_t> cursor_order = train;
-  size_t cursor = 0;
-  rng.shuffle(cursor_order);
-  auto next_indices = [&]() {
-    std::vector<size_t> idx;
-    std::set<int> ak, pk;
-    size_t scanned = 0;
-    while (idx.size() < B) {
-      if (cursor >= cursor_order.size()) { rng.shuffle(cursor_order); cursor = 0; }
-      const size_t i = cursor_order[cursor++];
-      if (++scanned > 4 * cursor_order.size() + B) throw std::runtime_error("cannot assemble a batch of distinct pairs");
-      if (sp.task == EncoderTask::Embed) {
-        if (ak.count(pairs[i].akey) || pk.count(pairs[i].pkey)) continue;  // the same anchor / positive text twice in a batch would be its own negative
-        ak.insert(pairs[i].akey);
-        pk.insert(pairs[i].pkey);
-      }
-      idx.push_back(i);
-    }
-    return idx;
-  };
+  BatchSampler sampler(train, B, sp.task == EncoderTask::Embed ? &pair_keys : nullptr, rng);
+  auto next_indices = [&] { return sampler.next(rng); };
   // Feeds the examples `idx` (at most B; the rest of the batch is padding: empty sequences, label -1).
   auto feed = [&](const std::vector<size_t>& idx) {
     std::vector<const std::vector<int>*> seqs(static_cast<size_t>(rig.cfg.batch), &kEmptySeq);
@@ -566,17 +574,24 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
   };
 
   // ---- evaluation (on the training executor: its forward pass; the gradients it also computes are not used) ----
+  // Held-out examples run in chunks of at most B. Contrastive pairs that share a text go into different chunks, like in training.
+  std::vector<std::vector<size_t>> eval_chunks;
+  if (sp.task == EncoderTask::Embed) {
+    eval_chunks = split_into_batches(eval, B, pair_keys);
+  } else {
+    for (size_t at = 0; at < eval.size(); at += B) eval_chunks.emplace_back(eval.begin() + static_cast<std::ptrdiff_t>(at), eval.begin() + static_cast<std::ptrdiff_t>(std::min(eval.size(), at + B)));
+  }
   auto evaluate = [&](size_t keep_preds) {
     EvalOut out;
     double loss_sum = 0, weight = 0;
     size_t correct = 0, counted = 0, tok_correct = 0, tok_total = 0;
     std::vector<std::vector<std::string>> gold_tags, pred_tags;
-    std::vector<std::vector<float>> av, pv, nv;
+    std::vector<std::vector<float>> av, pv;
+    std::vector<size_t> pair_of;  // embed: the pair behind av[i] / pv[i]
     double cos_sum = 0, neg_sum = 0;
     size_t neg_n = 0;
     const size_t H = static_cast<size_t>(cfg.hidden), C = labels.size();
-    for (size_t at = 0; at < eval.size(); at += B) {
-      const std::vector<size_t> idx(eval.begin() + static_cast<std::ptrdiff_t>(at), eval.begin() + static_cast<std::ptrdiff_t>(std::min(eval.size(), at + B)));
+    for (const std::vector<size_t>& idx : eval_chunks) {
       feed(idx);
       ex.run();
       if (sp.task == EncoderTask::Cls) {
@@ -615,6 +630,7 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
         for (size_t k = 0; k < idx.size(); ++k) {
           av.push_back(ca[k]);
           pv.push_back(cp[k]);
+          pair_of.push_back(idx[k]);
           if (out.preds.size() < keep_preds) out.preds.push_back(embed_prediction(pairs[idx[k]].atext, ca[k].data(), H));
         }
       }
@@ -630,15 +646,25 @@ EncoderTrainResult train_encoder_on(const ExecFactory& factory, const EncoderTra
       std::vector<std::vector<double>> ua, up;
       for (const auto& v : av) ua.push_back(unitv(v));
       for (const auto& v : pv) up.push_back(unitv(v));
+      // Anchor i against every positive. A candidate whose text is the anchor itself (a chain (A,B),(B,C): B is the query of the second pair
+      // and the answer of the first) or a copy of the right answer (the same positive under two anchors) is no wrong candidate: it is
+      // left out, like training never puts such a pair in the same batch. Without this, retrieval@1 and the "other pairs" cosine would
+      // count a cosine of exactly 1 as a mistake.
       size_t top1 = 0;
       for (size_t i = 0; i < ua.size(); ++i) {
-        size_t best = 0;
+        const PairKeys& ki = pair_keys[pair_of[i]];
+        size_t best = i;
         double best_s = -2;
         for (size_t j = 0; j < up.size(); ++j) {
           double s = 0;
           for (size_t d = 0; d < H; ++d) s += ua[i][d] * up[j][d];
           if (j == i) cos_sum += s;
-          else { neg_sum += s; ++neg_n; }
+          else {
+            const PairKeys& kj = pair_keys[pair_of[j]];
+            if (kj.p == ki.a || kj.p == ki.p) continue;
+            neg_sum += s;
+            ++neg_n;
+          }
           if (s > best_s) { best_s = s; best = j; }
         }
         top1 += best == i;
@@ -809,7 +835,7 @@ std::vector<EncoderPrediction> predict_encoder_on(const ExecFactory& factory, co
   nn::BertConfig cfg = base;
   cfg.batch = batch;
   cfg.seq = seq;
-  const nn::BertTrainModel m = nn::build_bert_train(cfg, bs);
+  const nn::BertTrainModel m = build_train_model(cfg, bs);
   const int root = info.task == EncoderTask::Embed ? m.pooled : m.logits;
   std::unique_ptr<EncoderExec> ex;
   {

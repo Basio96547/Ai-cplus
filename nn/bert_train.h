@@ -158,6 +158,9 @@ class BertDelta {
   // a query / value `.weight` with an adapter merged: W += (alpha / r) * (A B)^T. Used by the inference embedder.
   void apply(const std::string& name, Tensor& w) const;
   static bool exists(const std::string& dir);  // true when the folder holds an encoder_delta.safetensors or an adapter
+  // 16 hex digits identifying exactly what apply() does: every changed tensor and adapter tensor (name, shape, bits) and the LoRA rank /
+  // alpha. Equal for two folders with the same content wherever they are and whatever they are called, different as soon as one weight is.
+  std::string fingerprint() const;
 
  private:
   std::map<std::string, Tensor> changed_;

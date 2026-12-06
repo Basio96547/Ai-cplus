@@ -38,13 +38,26 @@ struct Embedder::Impl {
   std::string prefix;  // "" | "bert." | "roberta." : how this checkpoint names its tensors
   Tensor positions, type_row;
   std::unique_ptr<nn::BertDelta> delta;  // opt.delta_dir
+  std::string delta_id;                  // encoder_delta_id of it: part of the tag
   bool cls_pool = false;
   int max_len = 0;
   std::map<int, std::unique_ptr<Bucket>> buckets;  // keyed by seq
 
   Impl(Session& s, const std::string& d, EmbedOptions o)
       : session(s), dir(d), opt(o), cfg(nn::read_bert_config(d)), tok(io::UnigramTokenizer::from_dir(d)), st(d + "/model.safetensors") {
+    if (opt.max_len < 0) throw std::runtime_error("embed: max_len must be at least 3 (<s>, one token, </s>)");
+    const bool auto_len = opt.max_len == 0;
+    if (!opt.delta_dir.empty()) {
+      delta = std::make_unique<nn::BertDelta>(opt.delta_dir);
+      const EncoderResultInfo info = read_encoder_result_info(opt.delta_dir);
+      cls_pool = info.pool == nn::BertPool::Cls;
+      delta_id = encoder_delta_id(*delta, info.pool);
+      if (auto_len) opt.max_len = info.seq;  // the length the encoder was trained (and is predicted) at
+    } else if (auto_len) {
+      opt.max_len = kDefaultEmbedMaxLen;
+    }
     if (opt.max_len < 3) throw std::runtime_error("embed: max_len must be at least 3 (<s>, one token, </s>)");
+    if (auto_len) opt.rows = std::max(opt.rows, opt.max_len);  // a trained length above `rows` means batches of one, not an error
     if (opt.rows < opt.max_len) throw std::runtime_error("embed: rows must be at least max_len");
     for (const char* p : {"", "bert.", "roberta.", "xlm_roberta."})
       if (st.has(std::string(p) + "embeddings.word_embeddings.weight")) { prefix = p; break; }
@@ -53,10 +66,6 @@ struct Embedder::Impl {
     if (wi.shape.size() != 2 || wi.shape[1] != cfg.hidden) throw std::runtime_error("embed: word embedding table does not match hidden_size of config.json");
     if (wi.shape[0] < tok.vocab_size()) throw std::runtime_error("embed: the tokenizer has more ids (" + std::to_string(tok.vocab_size()) + ") than the embedding table has rows (" + std::to_string(wi.shape[0]) + ")");
     max_len = std::min(opt.max_len, cfg.max_pos - cfg.pos_offset);
-    if (!opt.delta_dir.empty()) {
-      delta = std::make_unique<nn::BertDelta>(opt.delta_dir);
-      cls_pool = read_encoder_result_info(opt.delta_dir).pool == nn::BertPool::Cls;
-    }
     positions = st.load(prefix + "embeddings.position_embeddings.weight");
     if (delta) delta->apply("embeddings.position_embeddings.weight", positions);
     Tensor types = st.load(prefix + "embeddings.token_type_embeddings.weight");
@@ -158,15 +167,10 @@ std::string Embedder::tag() const {
   const auto size = fs::file_size(p_->dir + "/model.safetensors", ec);
   std::string t = "bert|" + fs::path(p_->dir).filename().string() + "|" + std::to_string(p_->cfg.hidden) + "x" + std::to_string(p_->cfg.layers) + "|len" +
                   std::to_string(p_->max_len) + "|" + std::to_string(ec ? 0 : size);
-  if (p_->delta) {  // a memory built with another fine-tuned encoder is not compatible: its vectors live in another space
-    uintmax_t bytes = 0;
-    for (const char* f : {"encoder_delta.safetensors", "adapter_model.safetensors", "encoder_train.json"}) {
-      std::error_code e2;
-      const auto n = fs::file_size(fs::path(p_->opt.delta_dir) / f, e2);
-      if (!e2) bytes += n;
-    }
-    t += "|delta:" + fs::path(p_->opt.delta_dir).filename().string() + ":" + std::to_string(bytes);
-  }
+  // A memory built with another fine-tuned encoder is not compatible: its vectors live in another space. What identifies the encoder is
+  // the content of its weights (and pooling), not the folder's name or size: retraining into the same folder with another seed keeps
+  // both and changes every vector.
+  if (p_->delta) t += "|delta:" + p_->delta_id;
   return t;
 }
 

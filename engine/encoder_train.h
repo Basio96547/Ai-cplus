@@ -1,7 +1,8 @@
 #pragma once
 // Fine-tuning of BERT-family encoders (multilingual-e5-small, MiniLM, MARBERT, ...) on the phone: sequence classification, token
 // classification (NER) and contrastive sentence embeddings. UI-free like engine/engine.h: progress goes to an EventSink, pause /
-// cancel come from a Control, failures are std::runtime_error with a readable message.
+// cancel come from a Control, failures are std::runtime_error with a readable message (also for settings the lower layers reject with
+// std::invalid_argument: a LoRA rank above the hidden size, a contrastive run with nothing to train).
 //
 //   train_encoder(session, spec, sink, control)    GPU (OpenCL) executor, or the CPU executor when spec.cpu
 //   train_encoder_on(factory, spec, sink, control) any executor (the CPU one is make_cpu_exec_factory(); tests use it)
@@ -10,7 +11,10 @@
 // What trains: the encoder tensors of a subset (all, last N layers, head only, LayerNorm + biases) and/or LoRA adapters on query /
 // value, plus the task head. The word-embedding table is NOT trained (it stays on disk; see nn/bert_train.h), and there is no
 // dropout anywhere in the engine, so the contrastive task is the supervised one: positive pairs (and optional hard negatives) come
-// from the data, in-batch negatives from the other rows; there is no SimCSE-style unsupervised mode.
+// from the data, in-batch negatives from the other rows; there is no SimCSE-style unsupervised mode. The encoder is deterministic, so
+// two texts that tokenize to the same ids embed identically: a batch never holds such a text twice, in any role (anchor, positive, hard
+// negative; see engine/encoder_batch.h), and the held-out metrics do not count a candidate that is the query itself or a copy of the
+// right answer as a wrong one.
 // Training is deterministic per seed (a private generator for shuffles, splits and initialisation; the CPU executor and the OpenCL
 // kernels have no atomics). It needs no Python. Behaviour with real pretrained weights has not been verified.
 //
@@ -47,7 +51,7 @@ struct EncoderTrainSpec {
   double lora_alpha = 0;              // 0: 2 * rank
   nn::BertPool pool = nn::BertPool::Mean;
   int steps = 100;
-  int batch = 16;                     // examples per step; contrastive: pairs (the encoder sees 2x, with hard negatives 3x, sequences)
+  int batch = 16;                     // examples per step, at most 4096; contrastive: pairs (the encoder sees 2x, with hard negatives 3x, sequences)
   int seq = 128;                      // padded length; cut to what the model's position table allows
   int accum = 1;                      // micro-batches per optimizer step
   int log_every = 0;                  // 0: steps / 20
@@ -148,5 +152,11 @@ struct EncoderResultInfo {
   std::string tokenizer;
 };
 EncoderResultInfo read_encoder_result_info(const std::string& result_dir);
+
+// What a result folder is worth as an embedder (engine/embed.h, EmbedOptions::delta_dir), as one short string for the embedder's tag: a
+// fingerprint of every weight the folder changes plus the pooling it was trained with ("3fa94c0b2e1d77aa:mean"). It depends on the
+// content only, not on the folder's name, place or size: two trainings that ended in different weights never share it, and the same
+// weights copied elsewhere do.
+std::string encoder_delta_id(const nn::BertDelta& delta, nn::BertPool pool);
 
 }  // namespace aic::engine

@@ -20,7 +20,9 @@
 //
 // Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
 //   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
-//                         [--delta DIR: use the encoder fine-tuned by train-encoder (also for memory-add / memory-search / embed-eval)]
+//                         [--delta DIR: use the encoder fine-tuned by train-encoder (also for memory-add / memory-search / embed-eval);
+//                          texts are then cut at the seq it was trained with, like predict-encoder does, unless --max-len says otherwise;
+//                          a memory file is bound to the exact weights of that folder, not to its name]
 //                         prints the vectors' head and, for several texts, the cosine similarity of every pair
 //   aic_lora memory-add   --model DIR --memory FILE --file FILE [--passage-prefix P] [--reindex 1]   (lines: id<TAB>text, or just text)
 //   aic_lora memory-search --model DIR --memory FILE --query TEXT [--k 5] [--min-score S] [--query-prefix P]
@@ -355,7 +357,8 @@ bool is_e5(const std::string& model_dir) {
 
 EmbedOptions embed_options(const Args& a) {
   EmbedOptions o;
-  o.max_len = static_cast<int>(a.num("max-len", o.max_len));
+  if (a.has("max-len") && a.num("max-len", 0) < 3) throw std::runtime_error("--max-len must be at least 3 (<s>, one token, </s>)");
+  o.max_len = static_cast<int>(a.num("max-len", o.max_len));  // absent: 128, or with --delta the seq the result was trained with
   o.rows = static_cast<int>(a.num("rows", o.rows));
   o.normalize = a.num("normalize", 1) != 0;
   o.delta_dir = a.str("delta");  // a train-encoder result folder: the fine-tuned encoder

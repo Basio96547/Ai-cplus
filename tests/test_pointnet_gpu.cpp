@@ -113,8 +113,8 @@ static void test_determinism(const std::vector<pn::Case>& cases, cl::Device& dev
   check(same && n == 3, "GPU runs are bit-identical across executors and repeated runs (loss, logits, statistics and every gradient; " + std::to_string(n) + " cases)");
 }
 
-static void test_scale(cl::Device& dev, int B, int N) {
-  for (const nn::PointNetTask task : {nn::PointNetTask::Cls, nn::PointNetTask::Seg}) {
+static void test_scale_task(cl::Device& dev, nn::PointNetTask task, int B, int N) {
+  {
     const bool seg = task == nn::PointNetTask::Seg;
     nn::PointNetConfig cfg;
     cfg.task = task; cfg.batch = B; cfg.points = N; cfg.classes = seg ? 50 : 40;
@@ -137,6 +137,20 @@ static void test_scale(cl::Device& dev, int B, int N) {
     std::snprintf(msg, sizeof msg, "full-size %s train step on the GPU (fwd + bwd, 3.5 M parameters), B=%d N=%d: %.0f ms, loss %.3f (ln k %.3f), reg %.3f, planned arena %.0f MB, peak process memory %.0f MB",
                   seg ? "segmentation" : "classification", B, N, t.ms, t.run.loss, std::log(static_cast<double>(cfg.classes)), t.run.reg, t.arena_mb, pn::vm_hwm_mb());
     check(gfinite && std::isfinite(t.run.loss), msg);
+  }
+}
+
+// A phone GPU caps one allocation (Adreno 830: 1 GiB) and the published widths at batch 32 x 1024 points plan a bigger activation arena:
+// the engine refuses that readably, and the test then halves the batch, as a user would.
+static void test_scale(cl::Device& dev, int B, int N) {
+  for (const nn::PointNetTask task : {nn::PointNetTask::Cls, nn::PointNetTask::Seg}) {
+    for (int b = B; b >= 1; b /= 2) {
+      try { test_scale_task(dev, task, b, N); break; }
+      catch (const std::runtime_error& e) {
+        if (b == 1 || !std::strstr(e.what(), "max single allocation")) throw;
+        std::printf("      %s B=%d: %s -> halving the batch\n", task == nn::PointNetTask::Seg ? "segmentation" : "classification", b, e.what());
+      }
+    }
   }
 }
 

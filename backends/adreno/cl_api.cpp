@@ -89,6 +89,12 @@ Device::Device() {
   cl_ulong maxa = 0;
   a.GetDeviceInfo(dev_, 0x1010 /*CL_DEVICE_MAX_MEM_ALLOC_SIZE*/, sizeof maxa, &maxa, nullptr);
   max_alloc_ = static_cast<size_t>(maxa);
+  // AIC_MAX_ALLOC_MB=1024 makes a PC device report the single-allocation cap of a phone (Adreno 830: 1 GiB), so the tests can exercise the
+  // refusals and the batch-halving fallbacks that only a phone triggers. Only ever lowers the limit.
+  if (const char* cap = std::getenv("AIC_MAX_ALLOC_MB")) {
+    const long long mb = std::atoll(cap);
+    if (mb > 0 && static_cast<unsigned long long>(mb) << 20 < max_alloc_) max_alloc_ = static_cast<size_t>(mb) << 20;
+  }
   cl_int err = 0;
   // Ask the driver for a LOW priority context (cl_qcom_priority_hint) so the display/other apps win
   // GPU arbitration against training. Property ids are from Qualcomm's cl_ext_qcom.h as remembered;

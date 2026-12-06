@@ -43,6 +43,7 @@ struct Row {
   double plan_fwd_mb = 0, plan_train_mb = 0, hwm_mb = 0;
   int64_t params = 0;
   int out_h = 0, out_w = 0;
+  int batch_used = 0;               // the batch that ran: smaller than asked when the device's single-allocation limit forced halving
   char err[200] = {0};
 };
 
@@ -57,6 +58,7 @@ static void fill_random(Tensor& t, uint64_t seed, float lo, float hi) {
 // runs inside the child
 static Row run_case(const ImgNetConfig& base, bool gpu) {
   Row r;
+  r.batch_used = base.batch;
   try {
     std::unique_ptr<Session> session;
     std::unique_ptr<ImgBackend> be;
@@ -125,6 +127,13 @@ static Row run_case(const ImgNetConfig& base, bool gpu) {
     r.hwm_mb = imgfx::vm_hwm_mb();
     r.ok = std::isfinite(r.loss1) && std::isfinite(r.loss2);
   } catch (const std::exception& e) {
+    // A phone GPU caps one allocation (Adreno: 1 GiB): the planned arena of a big batch can exceed it. That is the engine's readable
+    // refusal, not a failure of the network: run the case again with half the batch (what a user would do) and say so in the table.
+    if (gpu && base.batch > 1 && std::strstr(e.what(), "max single allocation") != nullptr) {
+      ImgNetConfig smaller = base;
+      smaller.batch = base.batch / 2;
+      return run_case(smaller, gpu);
+    }
     std::snprintf(r.err, sizeof r.err, "%s", e.what());
     r.hwm_mb = imgfx::vm_hwm_mb();
   }
@@ -198,8 +207,9 @@ int main(int argc, char** argv) {
       if (r.no_device) { std::printf("NO OPENCL DEVICE: %s\n", r.err); return 2; }
       const std::string who = gpu ? "OpenCL" : "CPU";
       if (!r.ok) { check(false, n.name + " on " + who + ": " + r.err); continue; }
-      std::printf("%-62s %-6s %9.0f %9.0f %10.0f %10.0f %8.0f %8.0f %9.4f->%.4f   [%lld params, output %dx%d, plan %0.f MB forward-only]\n", n.name.c_str(), who.c_str(), r.fwd_ms, r.fwd_first_ms, r.train_ms, r.train_first_ms, r.plan_train_mb, r.hwm_mb, r.loss1, r.loss2,
-                  static_cast<long long>(r.params), r.out_w, r.out_h, r.plan_fwd_mb);
+      std::printf("%-62s %-6s %9.0f %9.0f %10.0f %10.0f %8.0f %8.0f %9.4f->%.4f   [%lld params, output %dx%d, plan %0.f MB forward-only%s]\n", n.name.c_str(), who.c_str(), r.fwd_ms, r.fwd_first_ms, r.train_ms, r.train_first_ms, r.plan_train_mb, r.hwm_mb, r.loss1, r.loss2,
+                  static_cast<long long>(r.params), r.out_w, r.out_h, r.plan_fwd_mb,
+                  r.batch_used == n.cfg.batch ? "" : (", device limit: ran batch " + std::to_string(r.batch_used) + " instead of " + std::to_string(n.cfg.batch)).c_str());
       const int os = n.cfg.out_scale();
       check(r.out_h == n.cfg.height * os && r.out_w == n.cfg.width * os && std::isfinite(r.loss1) && std::isfinite(r.loss2) && r.loss1 > 0 && r.loss2 != r.loss1, n.name + " on " + who + ": forward shape " + std::to_string(r.out_w) + "x" + std::to_string(r.out_h) + ", loss " + std::to_string(r.loss1) + " -> " + std::to_string(r.loss2) + " after a second step on the same batch, peak " + std::to_string(static_cast<int>(r.hwm_mb)) + " MB, train step " + std::to_string(static_cast<int>(r.train_ms)) + " ms");
     }

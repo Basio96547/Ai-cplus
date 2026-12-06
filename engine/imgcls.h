@@ -155,9 +155,9 @@ inline std::vector<ImgPrediction> predict_images(Session& session, const ImgPred
 
 // ---- helpers shared with the CLI and the tests ----------------------------------------------------------------------------------------
 struct ImgExample { std::string path; int label = 0; };
-struct ImgDataset { std::vector<ImgExample> items; std::vector<std::string> names; };  // names sorted
+struct ImgClsDataset { std::vector<ImgExample> items; std::vector<std::string> names; };  // names sorted
 // TSV file or class-folder tree (see above). Throws for a missing file, a missing image, fewer than two classes.
-ImgDataset load_image_dataset(const std::string& data);
+ImgClsDataset load_image_dataset(const std::string& data);
 
 // Image files (png / jpg / bmp / pnm by extension) under a folder, recursively, sorted; hidden files skipped. Throws when the folder is missing.
 std::vector<std::string> list_image_files(const std::string& dir);

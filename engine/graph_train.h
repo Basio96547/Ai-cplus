@@ -68,11 +68,11 @@ class GraphBackend {
   virtual double device_scratch_bytes(const Program&) const { return 0; }
   virtual std::unique_ptr<GraphExec> make(Program p) = 0;
 };
-std::unique_ptr<GraphBackend> make_cpu_backend();
+std::unique_ptr<GraphBackend> make_cpu_graph_backend();
 using GpuBackendFactory = std::function<std::unique_ptr<GraphBackend>(Session&)>;
 void register_gpu_backend(GpuBackendFactory f);  // called by graph_train_gpu.cpp at start-up
 // session == nullptr: the CPU executor. Throws std::runtime_error when an OpenCL backend is requested but not linked.
-std::unique_ptr<GraphBackend> make_backend(Session* session);
+std::unique_ptr<GraphBackend> make_graph_backend(Session* session);
 
 // ---- memory planning --------------------------------------------------------------------------------------------------
 struct GraphMemory {

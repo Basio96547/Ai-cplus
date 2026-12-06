@@ -113,10 +113,10 @@ GpuBackendFactory& gpu_factory() { static GpuBackendFactory f; return f; }
 
 }  // namespace
 
-std::unique_ptr<GraphBackend> make_cpu_backend() { return std::make_unique<CpuBackend>(); }
+std::unique_ptr<GraphBackend> make_cpu_graph_backend() { return std::make_unique<CpuBackend>(); }
 void register_gpu_backend(GpuBackendFactory f) { gpu_factory() = std::move(f); }
-std::unique_ptr<GraphBackend> make_backend(Session* session) {
-  if (!session) return make_cpu_backend();
+std::unique_ptr<GraphBackend> make_graph_backend(Session* session) {
+  if (!session) return make_cpu_graph_backend();
   if (!gpu_factory()) fail("the OpenCL backend is not linked into this binary (use the CPU executor)");
   return gpu_factory()(*session);
 }
@@ -832,7 +832,7 @@ GraphTrainResult train_graph_model(Session* session, const GraphTrainSpec& spec,
   // validated before the device is touched: a bad option must not cost an OpenCL context
   validate_spec(spec);
   gnn::parse_task(spec.task);
-  std::unique_ptr<GraphBackend> be = make_backend(session);
+  std::unique_ptr<GraphBackend> be = make_graph_backend(session);
   return train_graph_model_on(*be, spec, sink, control);
 }
 
@@ -915,7 +915,7 @@ std::vector<float> softmax_row(const float* row, int64_t C) {
 
 GraphPredictResult predict_graph_model(Session* session, const GraphPredictSpec& spec, const EventSink& sink, Control& control) {
   need(!spec.model_dir.empty() && !spec.data.empty(), "predict needs a model directory and a data file");
-  std::unique_ptr<GraphBackend> be = make_backend(session);
+  std::unique_ptr<GraphBackend> be = make_graph_backend(session);
   return predict_graph_model_on(*be, spec, sink, control);
 }
 

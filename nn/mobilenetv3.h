@@ -18,8 +18,8 @@
 // Modes (what trains, what BatchNorm does):
 //   Tune::None                inference graph: nothing trains
 //   Tune::Head                only classifier.{weight,bias} train (backbone forward only)
-//   Tune::All + BnMode::Train every weight trains, BatchNorm uses batch statistics (stats nodes for the running-stat update)
-//   Tune::All + BnMode::Infer "frozen BN": BatchNorm runs in inference form with the loaded running statistics; every other
+//   Tune::All + MnV3BnMode::Train every weight trains, BatchNorm uses batch statistics (stats nodes for the running-stat update)
+//   Tune::All + MnV3BnMode::Infer "frozen BN": BatchNorm runs in inference form with the loaded running statistics; every other
 //                             weight trains (BN gamma/beta too, unless train_bn_affine = false). This is what batch 4..8
 //                             fine-tuning on a phone needs: batch statistics from 4 images are noise.
 // Running statistics are ordinary non-trainable params, updated on the host with nn/batchnorm_stats.h.
@@ -34,7 +34,7 @@
 
 namespace aic::nn {
 
-enum class BnMode { Infer, Train };
+enum class MnV3BnMode { Infer, Train };
 enum class Tune { None, Head, All };
 
 // BatchNorm epsilon of the checkpoint's origin: timm's MobileNetV3 uses torch's default 1e-5, torchvision's mobilenet_v3 passes 1e-3.
@@ -50,9 +50,9 @@ struct MobileNetV3Config {
   int num_classes = 1000;
   int batch = 1, image = 224, in_chans = 3;
   float bn_eps = kTimmBnEps;       // timm default; torchvision's MobileNetV3 uses kTorchvisionBnEps
-  BnMode bn = BnMode::Infer;
+  MnV3BnMode bn = MnV3BnMode::Infer;
   Tune tune = Tune::None;
-  bool train_bn_affine = true;     // Tune::All + BnMode::Infer: also train BN gamma / beta
+  bool train_bn_affine = true;     // Tune::All + MnV3BnMode::Infer: also train BN gamma / beta
   bool with_loss = false;          // add `labels` (float class ids [batch]) and the softmax cross-entropy `loss`
   float label_smoothing = 0.0f;    // > 0: softmax_ce_ls instead of plain cross entropy
 };
@@ -81,11 +81,11 @@ bool is_torchvision_checkpoint(const io::SafetensorsFile& file);
 // conv_head width stored in the file (see above), 0 when there is none.
 int checkpoint_head_features(const io::SafetensorsFile& file);
 
-struct BnLayer {
+struct MnV3BnLayer {
   std::string name;                // e.g. "blocks.2.0.bn1"
   int channels = 0;
   int gamma = -1, beta = -1, mean = -1, var = -1;
-  int stats = -1;                  // BnMode::Train: [2, C] node (batch mean, unbiased batch variance); -1 otherwise
+  int stats = -1;                  // MnV3BnMode::Train: [2, C] node (batch mean, unbiased batch variance); -1 otherwise
 };
 
 struct MobileNetV3Model {
@@ -99,7 +99,7 @@ struct MobileNetV3Model {
   int trunk = -1;                  // [batch, last_channels, h, w]: output of the last conv (timm forward_features)
   std::vector<std::pair<std::string, int>> taps;  // "stem", "stage0".."stageN" (last block of each stage), "trunk", "pooled", "features"
   std::map<std::string, int> params;              // every tensor of the checkpoint by timm name (running statistics included)
-  std::vector<BnLayer> bns;                       // in forward order
+  std::vector<MnV3BnLayer> bns;                       // in forward order
   int stem_channels = 0, last_channels = 0;
   int num_stages = 0, num_blocks = 0;
   int head_w = -1, head_b = -1;    // classifier.weight / classifier.bias

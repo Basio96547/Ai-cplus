@@ -486,7 +486,7 @@ int cmd_score(const Opts& o) {
         else cur.push_back(c);
       }
     } else {
-      std::istringstream in(read_text_file(o.need("variants-file")));
+      std::istringstream in(read_esm_text_file(o.need("variants-file")));
       std::string l;
       while (std::getline(in, l)) {
         if (!l.empty() && l.back() == '\r') l.pop_back();

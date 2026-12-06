@@ -21,7 +21,7 @@ struct EsmRecord { std::string name, label, seq; };
 // `where` names the source in error messages (a path). Throws std::runtime_error.
 std::vector<EsmRecord> parse_esm_records(const std::string& text, const std::string& where, bool labelled);
 std::vector<EsmRecord> read_esm_records(const std::string& path, bool labelled);
-std::string read_text_file(const std::string& path);   // whole file; throws when it cannot be opened
+std::string read_esm_text_file(const std::string& path);   // whole file; throws when it cannot be opened
 
 // Labels -> set.y (class indices into the sorted class names, or numbers) and set.classes. Throws for a non-numeric
 // regression label.

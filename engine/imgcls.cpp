@@ -318,8 +318,8 @@ std::vector<std::string> list_image_files(const std::string& dir) {
   return files;
 }
 
-ImgDataset load_image_dataset(const std::string& data) {
-  ImgDataset d;
+ImgClsDataset load_image_dataset(const std::string& data) {
+  ImgClsDataset d;
   std::error_code ec;
   constexpr size_t kMaxImages = 400000;
   std::vector<std::pair<std::string, std::string>> rows;  // path, label
@@ -420,7 +420,7 @@ void crop_to_chw(const io::Image& sq, int size, int x0, int y0, bool flip, const
 // All images of a dataset as resize x resize squares, decoded once (in parallel) and kept while they fit into cache_mb.
 class SquareCache {
  public:
-  SquareCache(const ImgDataset& d, const ImgPrep& prep, size_t cache_mb, int threads, const Emit& em, Control& ctl, std::vector<char>* ok)
+  SquareCache(const ImgClsDataset& d, const ImgPrep& prep, size_t cache_mb, int threads, const Emit& em, Control& ctl, std::vector<char>* ok)
       : d_(d), prep_(prep), imgs_(d.items.size()) {
     const size_t per = static_cast<size_t>(prep.resize) * static_cast<size_t>(prep.resize) * 3;
     budget_ = cache_mb * (1ull << 20) / per;  // images that fit
@@ -466,7 +466,7 @@ class SquareCache {
   }
 
  private:
-  const ImgDataset& d_;
+  const ImgClsDataset& d_;
   const ImgPrep& prep_;
   std::vector<io::Image> imgs_;
   io::Image scratch_;
@@ -476,7 +476,7 @@ class SquareCache {
 // One step's worth of images [B,3,S,S] + labels; rows past `idx` end repeat the last example (callers ignore them).
 struct BatchBuilder {
   SquareCache& cache;
-  const ImgDataset& data;
+  const ImgClsDataset& data;
   const ImgPrep& prep;
   void fill(const std::vector<size_t>& idx, size_t first, int B, bool augment, Rng& rng, Tensor& images, Tensor& labels, std::vector<size_t>* rows = nullptr) {
     const size_t per = static_cast<size_t>(3) * prep.size * prep.size;
@@ -701,11 +701,11 @@ EvalResult eval_examples(ImgExec& ex, const nn::MobileNetV3Model& m, BatchBuilde
 nn::MobileNetV3Config infer_config(const nn::MobileNetV3Config& base, int batch, int image, int classes) {
   nn::MobileNetV3Config c = base;
   c.batch = batch; c.image = image; c.num_classes = classes;
-  c.tune = nn::Tune::None; c.bn = nn::BnMode::Infer; c.with_loss = false;
+  c.tune = nn::Tune::None; c.bn = nn::MnV3BnMode::Infer; c.with_loss = false;
   return c;
 }
 
-void save_outputs(const ImgClsSpec& sp, const Resolved& base, const nn::MobileNetV3Config& cfg, const nn::MobileNetV3Model& model, const ImgPrep& prep, const ImgDataset& data,
+void save_outputs(const ImgClsSpec& sp, const Resolved& base, const nn::MobileNetV3Config& cfg, const nn::MobileNetV3Model& model, const ImgPrep& prep, const ImgClsDataset& data,
                   const Tensor& head_w, const Tensor& head_b, const std::map<std::string, Tensor>* full_params, const ImgClsResult& res) {
   fs::create_directories(sp.out_dir);
   write_head(sp.out_dir + "/head.safetensors", head_w, head_b);
@@ -725,7 +725,7 @@ void save_outputs(const ImgClsSpec& sp, const Resolved& base, const nn::MobileNe
 }
 
 // Split of the examples into train / held-out, stratified per class so that every class with enough images shows up in both.
-void split_examples(const ImgDataset& d, const std::vector<char>& ok, double holdout, Rng& rng, std::vector<size_t>& train, std::vector<size_t>& held) {
+void split_examples(const ImgClsDataset& d, const std::vector<char>& ok, double holdout, Rng& rng, std::vector<size_t>& train, std::vector<size_t>& held) {
   std::vector<std::vector<size_t>> per(d.names.size());
   size_t total = 0;
   for (size_t i = 0; i < d.items.size(); ++i) if (ok[i]) { per[static_cast<size_t>(d.items[i].label)].push_back(i); ++total; }
@@ -820,7 +820,7 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
   em.stage("prepare");
   ImgPrep prep = read_img_prep(base.prep_dir, sp.image);
   prep.fast_jpeg = sp.fast_jpeg;
-  ImgDataset data = load_image_dataset(sp.data);
+  ImgClsDataset data = load_image_dataset(sp.data);
   const int C = static_cast<int>(data.names.size());
   if (data.items.size() < 4) throw std::runtime_error("the data needs at least 4 images");
   {
@@ -994,7 +994,7 @@ ImgClsResult train_image_classifier(const ImgExecFactory& device, const ImgClsSp
   const int steps = sp.steps > 0 ? sp.steps : 120;
   nn::MobileNetV3Config fc = tcfg;
   fc.tune = nn::Tune::All;
-  fc.bn = sp.freeze_bn ? nn::BnMode::Infer : nn::BnMode::Train;
+  fc.bn = sp.freeze_bn ? nn::MnV3BnMode::Infer : nn::MnV3BnMode::Train;
   fc.train_bn_affine = sp.train_bn_affine;
   fc.with_loss = true;
   fc.label_smoothing = static_cast<float>(sp.label_smoothing);

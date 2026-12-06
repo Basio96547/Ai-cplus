@@ -100,9 +100,9 @@ static StepOut run_step(Case& c, const MobileNetV3Config& cfg, bool gpu_dev, cl:
 }
 
 static void test_steps(Case& c, cl::Device& dev) {
-  struct Mode { const char* label; BnMode bn; bool affine; const char* prefix; };
-  for (const Mode& md : {Mode{"batch-statistics BatchNorm", BnMode::Train, true, "train"}, Mode{"frozen BatchNorm, affine trains", BnMode::Infer, true, "frozen"},
-                         Mode{"frozen BatchNorm, nothing of BN trains", BnMode::Infer, false, "frozen"}}) {
+  struct Mode { const char* label; MnV3BnMode bn; bool affine; const char* prefix; };
+  for (const Mode& md : {Mode{"batch-statistics BatchNorm", MnV3BnMode::Train, true, "train"}, Mode{"frozen BatchNorm, affine trains", MnV3BnMode::Infer, true, "frozen"},
+                         Mode{"frozen BatchNorm, nothing of BN trains", MnV3BnMode::Infer, false, "frozen"}}) {
     std::printf("[%s: training step on the GPU, %s]\n", c.name.c_str(), md.label);
     MobileNetV3Config cfg = c.cfg;
     cfg.tune = Tune::All; cfg.bn = md.bn; cfg.train_bn_affine = md.affine; cfg.with_loss = true;
@@ -110,7 +110,7 @@ static void test_steps(Case& c, cl::Device& dev) {
     const double ref_loss = c.exp->load(std::string(md.prefix) + ".loss")[0];
     check(std::fabs(g.loss - ref_loss) < 2e-4 * std::max(1.0, std::fabs(ref_loss)) && std::fabs(g.loss - ref.loss) < 1e-4 * std::max(1.0f, std::fabs(ref.loss)),
           "loss " + std::to_string(g.loss) + " (torch " + std::to_string(ref_loss) + ", CPU executor " + std::to_string(ref.loss) + ")");
-    if (md.bn == BnMode::Train) check(rel_err(g.logits.data(), c.exp->load("train.logits")) < kGpuEvalTol, "train-mode logits vs torch");
+    if (md.bn == MnV3BnMode::Train) check(rel_err(g.logits.data(), c.exp->load("train.logits")) < kGpuEvalTol, "train-mode logits vs torch");
     const double gfloor = 1e-4 * max_abs_of(*c.exp, std::string(md.prefix) + ".grad.");
     double w_ref = 0, w_cpu = 0;
     std::string wn;
@@ -128,7 +128,7 @@ static void test_steps(Case& c, cl::Device& dev) {
     }
     check(n > 5 && w_ref < kGpuGradTol, std::to_string(n) + " gradients vs torch: worst relative error " + std::to_string(w_ref) + " (" + wn + ", limit " + std::to_string(kGpuGradTol) + ")");
     check(w_cpu < kGpuGradTol, "gradients vs the CPU executor: worst relative error " + std::to_string(w_cpu));
-    if (md.bn == BnMode::Train) {  // running statistics: the host update from the GPU's batch statistics gives torch's numbers
+    if (md.bn == MnV3BnMode::Train) {  // running statistics: the host update from the GPU's batch statistics gives torch's numbers
       const MobileNetV3Model m = build_mobilenetv3(cfg);
       double ws = 0;
       for (const auto& b : m.bns) {
@@ -175,7 +175,7 @@ static void fwd_and_step(const char* arch, int batch, bool gpu, cl::Device* dev,
   }
   {  // one training step, frozen BN (the phone default)
     MobileNetV3Config tc = cfg;
-    tc.tune = Tune::All; tc.bn = BnMode::Infer; tc.with_loss = true;
+    tc.tune = Tune::All; tc.bn = MnV3BnMode::Infer; tc.with_loss = true;
     const MobileNetV3Model m = build_mobilenetv3(tc);
     Program p = compile(m.g, m.loss, {m.logits}, gpu ? AdrenoExecutor::program_alignment_floats(*dev) : 16, true);
     out->arena_train = static_cast<double>(p.plan.arena_floats) * 4 / 1048576.0;

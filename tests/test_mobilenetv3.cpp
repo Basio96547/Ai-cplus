@@ -129,7 +129,7 @@ static void test_eval(Case& c) {
 static void test_train(Case& c) {
   std::cout << "[" << c.name << ": training mode (batch statistics) vs torch autograd]\n";
   MobileNetV3Config cfg = c.cfg;
-  cfg.tune = Tune::All; cfg.bn = BnMode::Train; cfg.with_loss = true;
+  cfg.tune = Tune::All; cfg.bn = MnV3BnMode::Train; cfg.with_loss = true;
   MobileNetV3Model m = build_mobilenetv3(cfg);
   std::vector<int> keep{m.logits};
   for (const auto& b : m.bns) keep.push_back(b.stats);
@@ -178,7 +178,7 @@ static void test_frozen(Case& c) {
   std::cout << "[" << c.name << ": frozen-BN fine-tuning mode vs torch (eval-mode BatchNorm, gradients on)]\n";
   for (const bool affine : {true, false}) {
     MobileNetV3Config cfg = c.cfg;
-    cfg.tune = Tune::All; cfg.bn = BnMode::Infer; cfg.with_loss = true; cfg.train_bn_affine = affine;
+    cfg.tune = Tune::All; cfg.bn = MnV3BnMode::Infer; cfg.with_loss = true; cfg.train_bn_affine = affine;
     MobileNetV3Model m = build_mobilenetv3(cfg);
     Program prog = compile(m.g, m.loss, {m.logits}, 16, true);
     const auto grads = grad_of(prog);
@@ -416,7 +416,7 @@ static void test_real_size() {
       check(finite, std::string(arch) + " logits finite, " + std::to_string(m.params.size()) + " tensors, " + std::to_string(static_cast<long long>(mobilenetv3_param_count(m))) + " parameters");
     }
     // one training step, frozen BN (the phone default) and batch-statistics mode
-    for (const BnMode bn : {BnMode::Infer, BnMode::Train}) {
+    for (const MnV3BnMode bn : {MnV3BnMode::Infer, MnV3BnMode::Train}) {
       MobileNetV3Config tc = cfg;
       tc.tune = Tune::All; tc.bn = bn; tc.with_loss = true;
       MobileNetV3Model m = build_mobilenetv3(tc);
@@ -442,7 +442,7 @@ static void test_real_size() {
         for (size_t i = 0; i < n; ++i) { finite = finite && std::isfinite(ex.value(gnode)[i]); gsum += std::fabs(ex.value(gnode)[i]); }
       }
       std::printf("  %s train step (%s BN) batch 8: %.0f ms, loss %.4f (ln %d = %.4f), activation arena %.1f MB (naive %.1f MB), process peak %.0f MB (VmHWM)\n", arch,
-                  bn == BnMode::Infer ? "frozen" : "batch-stat", ms, loss, cfg.num_classes, std::log(cfg.num_classes), arena_mb, naive_mb, vm_hwm_mb());
+                  bn == MnV3BnMode::Infer ? "frozen" : "batch-stat", ms, loss, cfg.num_classes, std::log(cfg.num_classes), arena_mb, naive_mb, vm_hwm_mb());
       check(finite && gsum > 0 && arena_mb < 1000.0, std::string(arch) + " training step finite, " + std::to_string(grads.size()) + " parameter gradients, arena " + std::to_string(static_cast<int>(arena_mb)) + " MB < 1000 MB");
     }
     (void)rss0;
@@ -453,12 +453,12 @@ static void test_real_size() {
 static void test_imgcls_data(const Work& w, const std::string& model_dir) {
   std::cout << "[image classifier: datasets and preprocessing settings]\n";
   const std::string tsv = synth::write_dataset(w.dir("data"), 4, 3, jpeg_lines(), true);
-  const eng::ImgDataset d = eng::load_image_dataset(tsv);
+  const eng::ImgClsDataset d = eng::load_image_dataset(tsv);
   check(d.items.size() == 12 + 6 && d.names == std::vector<std::string>({"disc", "square", "triangle"}), "TSV: 12 PNG + 6 JPEG lines, class names sorted");
   bool lab_ok = true;
   for (const auto& it : d.items) lab_ok = lab_ok && it.label >= 0 && it.label < 3 && fs::exists(it.path);
   check(lab_ok, "TSV: every path resolved (relative to the TSV or absolute), labels are indices into names");
-  const eng::ImgDataset f = eng::load_image_dataset(w.dir("data") + "/folders");
+  const eng::ImgClsDataset f = eng::load_image_dataset(w.dir("data") + "/folders");
   check(f.items.size() == 12 && f.names == d.names, "class folders: one sub-folder per class");
   check(eng::list_image_files(w.dir("data")).size() >= 24, "list_image_files finds the PNGs recursively");
 
@@ -580,7 +580,7 @@ static void test_imgcls_head(const Work& w, const std::string& model_dir) {
   s4.steps = 150; s4.holdout = 0;
   Logs logs4;
   const eng::ImgClsResult r4 = eng::train_image_classifier(eng::cpu_img_exec_factory(), s4, logs4.sink(), ctl);
-  const eng::ImgDataset d = eng::load_image_dataset(tsv);
+  const eng::ImgClsDataset d = eng::load_image_dataset(tsv);
   std::vector<std::string> all_files;
   std::vector<int> all_truth;
   for (const auto& it : d.items) { all_files.push_back(it.path); all_truth.push_back(it.label); }

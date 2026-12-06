@@ -126,14 +126,14 @@ struct Builder {
   }
   int bn(int x, const std::string& name, bool act, bool relu) {
     const int C = static_cast<int>(g.node(x).shape[1]);
-    BnLayer L;
+    MnV3BnLayer L;
     L.name = name; L.channels = C;
     L.gamma = param(name + ".weight", {C}, bn_affine_train);
     L.beta = param(name + ".bias", {C}, bn_affine_train);
     L.mean = param(name + ".running_mean", {C}, false);
     L.var = param(name + ".running_var", {C}, false);
     int y;
-    if (cfg.bn == BnMode::Train) y = g.batchnorm2d_train(x, L.gamma, L.beta, cfg.bn_eps, &L.stats);
+    if (cfg.bn == MnV3BnMode::Train) y = g.batchnorm2d_train(x, L.gamma, L.beta, cfg.bn_eps, &L.stats);
     else y = g.batchnorm2d(x, L.gamma, L.beta, L.mean, L.var, cfg.bn_eps);
     m.bns.push_back(L);
     if (!act) return y;
@@ -234,7 +234,7 @@ MobileNetV3Model build_mobilenetv3(const MobileNetV3Config& cfg) {
   Graph& g = m.g;
   Builder b{cfg, m, g};
   b.conv_affine_train = cfg.tune == Tune::All;
-  b.bn_affine_train = cfg.tune == Tune::All && (cfg.bn == BnMode::Train || cfg.train_bn_affine);
+  b.bn_affine_train = cfg.tune == Tune::All && (cfg.bn == MnV3BnMode::Train || cfg.train_bn_affine);
 
   m.image = g.input({cfg.batch, cfg.in_chans, cfg.image, cfg.image}, "image");
   m.stem_channels = fix_stem ? 16 : round_chs(16);

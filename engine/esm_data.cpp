@@ -32,7 +32,7 @@ double parse_value(const std::string& s, const std::string& where) {
 
 }  // namespace
 
-std::string read_text_file(const std::string& path) {
+std::string read_esm_text_file(const std::string& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) fail("cannot open " + path);
   std::ostringstream ss;
@@ -112,7 +112,7 @@ std::vector<EsmRecord> parse_esm_records(const std::string& text, const std::str
   return recs;
 }
 
-std::vector<EsmRecord> read_esm_records(const std::string& path, bool labelled) { return parse_esm_records(read_text_file(path), path, labelled); }
+std::vector<EsmRecord> read_esm_records(const std::string& path, bool labelled) { return parse_esm_records(read_esm_text_file(path), path, labelled); }
 
 void encode_esm_labels(const std::vector<EsmRecord>& recs, HeadTask task, const std::string& where, EsmEmbeddingSet& set) {
   set.y.assign(recs.size(), 0.0f);

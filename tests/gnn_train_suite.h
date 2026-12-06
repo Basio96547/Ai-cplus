@@ -168,7 +168,7 @@ inline const char* const kModels[3] = {"gcn", "sage", "gat"};
 // CPU executor: the planner has to refuse the graph before anything is allocated.
 class LimitedBackend final : public engine::GraphBackend {
  public:
-  explicit LimitedBackend(int64_t limit) : inner_(engine::make_cpu_backend()), limit_(limit) {}
+  explicit LimitedBackend(int64_t limit) : inner_(engine::make_cpu_graph_backend()), limit_(limit) {}
   std::string name() const override { return "limited-device"; }
   int64_t align_floats() const override { return inner_->align_floats(); }
   bool host_kernels() const override { return inner_->host_kernels(); }

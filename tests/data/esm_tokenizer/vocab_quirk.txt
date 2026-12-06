@@ -1,0 +1,20 @@
+<cls>
+<pad>
+<eos>
+<unk>
+<mask>
+a
+ab
+abc
+abcd
+bcd
+cde
+b
+c
+xyz
+yz
+z
+xy
+q q
+dd
+e

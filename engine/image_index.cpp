@@ -2,6 +2,7 @@
 #include "engine/image_index.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <numeric>
@@ -19,6 +20,18 @@ void unit(std::vector<float>& v) {
   if (!(ss > 0) || !std::isfinite(ss)) throw std::runtime_error("an embedding is zero or not finite");
   const double inv = 1.0 / std::sqrt(ss);
   for (float& x : v) x = static_cast<float>(x * inv);
+}
+
+// Why a vector cannot be stored (empty when it can).
+std::string bad_vector(const std::vector<float>& v, int dim) {
+  if (static_cast<int>(v.size()) != dim) return "image index: the embedder returned a vector of the wrong dimension";
+  double ss = 0;
+  for (float x : v) {
+    if (!std::isfinite(x)) return "image index: the embedder returned a non-finite value";
+    ss += static_cast<double>(x) * x;
+  }
+  if (!(ss > 0)) return "image index: the embedder returned a zero vector";
+  return "";
 }
 
 void check_embedders(const ImageEmbedder& images, const TextEmbedder& texts) {
@@ -45,10 +58,8 @@ void ImageIndex::store(const std::vector<std::string>& ids, const std::vector<st
   if (vecs.size() != ids.size()) throw std::runtime_error("image index: the embedder returned " + std::to_string(vecs.size()) + " vectors for " + std::to_string(ids.size()) + " photos");
   // all-or-nothing: validate every vector before touching the index
   for (const auto& v : vecs) {
-    if (static_cast<int>(v.size()) != index_.dim()) throw std::runtime_error("image index: the embedder returned a vector of the wrong dimension");
-    double ss = 0;
-    for (float x : v) { if (!std::isfinite(x)) throw std::runtime_error("image index: the embedder returned a non-finite value"); ss += static_cast<double>(x) * x; }
-    if (!(ss > 0)) throw std::runtime_error("image index: the embedder returned a zero vector");
+    const std::string why = bad_vector(v, index_.dim());
+    if (!why.empty()) throw std::runtime_error(why);
   }
   for (size_t i = 0; i < ids.size(); ++i) index_.add(ids[i], captions[i].empty() ? ids[i] : captions[i], vecs[i]);
 }
@@ -71,28 +82,59 @@ void ImageIndex::add(const std::vector<ImageItem>& items) {
 
 ImageAddReport ImageIndex::add_files(const std::vector<std::string>& paths) {
   ImageAddReport report;
-  std::vector<std::string> ids, captions;
-  std::vector<std::vector<float>> vecs;
-  for (size_t at = 0; at < paths.size(); at += opt_.batch) {
-    std::vector<io::Image> part;
-    std::vector<std::string> part_ids;
-    for (size_t i = at; i < std::min(paths.size(), at + opt_.batch); ++i) {
-      try {
-        part.push_back(io::decode_image_file(paths[i]));
-        part_ids.push_back(paths[i]);
-      } catch (const std::exception& e) {
-        report.failed.emplace_back(paths[i], e.what());
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point last_save = Clock::now();
+  bool unsaved = false;
+  auto write = [&] {
+    if (unsaved && opt_.autosave) save();
+    unsaved = false;
+    last_save = Clock::now();
+  };
+  try {
+    for (size_t at = 0; at < paths.size(); at += opt_.batch) {
+      std::vector<io::Image> part;
+      std::vector<std::string> names;
+      for (size_t i = at; i < std::min(paths.size(), at + opt_.batch); ++i) {
+        try {
+          part.push_back(io::decode_image_file(paths[i]));
+          names.push_back(paths[i]);
+        } catch (const std::exception& e) {
+          report.failed.emplace_back(paths[i], e.what());
+        }
       }
+      // a photo the image processor refuses is taken out and the rest embedded; any other failure leaves this call (below)
+      std::vector<std::vector<float>> vecs = run_without_rejected(part, names, report.failed, [&](const std::vector<io::Image>& imgs) { return images_.embed_images(imgs); });
+      if (vecs.size() != names.size()) throw std::runtime_error("image index: the embedder returned " + std::to_string(vecs.size()) + " vectors for " + std::to_string(names.size()) + " photos");
+      std::vector<std::string> ids, captions;
+      std::vector<std::vector<float>> good;
+      for (size_t k = 0; k < names.size(); ++k) {
+        const std::string why = bad_vector(vecs[k], index_.dim());
+        if (!why.empty()) { report.failed.emplace_back(names[k], why); continue; }
+        ids.push_back(names[k]);
+        captions.emplace_back();
+        good.push_back(std::move(vecs[k]));
+      }
+      store(ids, captions, good);  // this batch is in the index now, whatever happens to the next one
+      report.added += ids.size();
+      if (!ids.empty()) unsaved = true;
+      if (unsaved && std::chrono::duration<double>(Clock::now() - last_save).count() >= opt_.checkpoint_seconds) write();
     }
-    if (part.empty()) continue;
-    for (auto& v : images_.embed_images(part)) vecs.push_back(std::move(v));
-    for (auto& id : part_ids) { ids.push_back(id); captions.emplace_back(); }
+  } catch (...) {
+    try { write(); } catch (...) {}  // keep what was embedded before the failure; the original error is the one to report
+    throw;
   }
-  store(ids, captions, vecs);
-  report.added = ids.size();
-  if (!ids.empty() && opt_.autosave) save();
+  write();
   return report;
 }
+
+std::vector<std::string> ImageIndex::ids() const {
+  std::vector<std::string> out;
+  out.reserve(index_.size());
+  for (size_t i = 0; i < index_.size(); ++i) out.push_back(index_.id_at(i));
+  return out;
+}
+
+std::vector<float> ImageIndex::vector_at(size_t i) const { return index_.vector_at(i); }
 
 std::vector<MemoryHit> ImageIndex::search_text(const std::string& query, size_t k, float min_score) {
   if (k == 0 || index_.size() == 0) return {};
@@ -126,6 +168,7 @@ void ImageIndex::save() const {
 ZeroShotClassifier::ZeroShotClassifier(ImageEmbedder& images, TextEmbedder& texts, std::vector<std::string> labels, std::vector<std::string> templates)
     : images_(images), labels_(std::move(labels)) {
   check_embedders(images, texts);
+  if (!std::isfinite(images.logit_scale()) || !(images.logit_scale() > 0)) throw std::runtime_error("zero-shot: the model's logit_scale is not a usable factor (" + std::to_string(images.logit_scale()) + ")");
   if (labels_.empty() || labels_.size() > 100000) throw std::invalid_argument("zero-shot: give between 1 and 100000 labels");
   if (templates.empty()) throw std::invalid_argument("zero-shot: give at least one prompt template");
   for (const std::string& t : templates)
@@ -178,10 +221,15 @@ std::vector<std::vector<float>> ZeroShotClassifier::probabilities(const std::vec
 }
 
 std::vector<std::vector<ZeroShotClassifier::Score>> ZeroShotClassifier::classify(const std::vector<io::Image>& images, size_t topk) {
+  if (images.empty()) return {};
+  return classify_vectors(images_.embed_images(images), topk);
+}
+
+std::vector<std::vector<ZeroShotClassifier::Score>> ZeroShotClassifier::classify_vectors(const std::vector<std::vector<float>>& image_vectors, size_t topk) {
   std::vector<std::vector<Score>> out;
-  const auto vecs = images.empty() ? std::vector<std::vector<float>>() : images_.embed_images(images);
   const double scale = images_.logit_scale();
-  for (std::vector<float> v : vecs) {
+  for (std::vector<float> v : image_vectors) {
+    if (v.size() != label_vecs_[0].size()) throw std::runtime_error("zero-shot: an image vector has the wrong dimension");
     unit(v);
     std::vector<Score> s(labels_.size());
     std::vector<double> logits(labels_.size());

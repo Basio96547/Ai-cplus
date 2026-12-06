@@ -88,6 +88,10 @@ def main():
     def add(family, cfg, path, tag, with_tv=True, exif=False):
         im = Image.open(os.path.join(ROOT, "tests", "data", path))
         if exif:
+            # The engine decodes JPEGs upright from their EXIF orientation (io::decode_image_file) and transformers' processors do NOT:
+            # PIL.Image.open keeps the stored pixels. So the reference for these cases is fed the upright photo, which is what our
+            # processor receives; a stock pipeline fed Image.open(path) would differ for such a file (documented in engine/image_embed.h,
+            # pinned by tests/test_vitclip_robust.cpp "[EXIF: the engine embeds JPEGs upright]").
             im = ImageOps.exif_transpose(im)
         p = pil_cls[family].from_dict(dict(cfg))
         # ViT / DeiT configs do not set do_convert_rgb (a gray or RGBA photo would fail there); we always convert, so ask for it

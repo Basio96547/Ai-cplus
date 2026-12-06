@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -169,10 +170,20 @@ std::pair<int, int> processor_resized_size(int width, int height, const ImagePro
     const int64_t shortest = std::min(width, height), longest = std::max(width, height);
     const int64_t new_long = static_cast<int64_t>(static_cast<double>(static_cast<int64_t>(c.resize_shortest) * longest) / static_cast<double>(shortest));  // int(size * long / short)
     const int64_t nw = width <= height ? c.resize_shortest : new_long, nh = width <= height ? new_long : c.resize_shortest;
-    if (nw < 1 || nh < 1 || nw * nh > kMaxPixels) throw std::runtime_error("image: an extreme aspect ratio makes the resized image larger than " + std::to_string(kMaxPixels) + " pixels");
+    // How many pixels that is does not matter here: with a centre crop only the crop's pixels are ever computed (resize_window).
+    if (nw < 1 || nh < 1 || nw > 0x7fffffff || nh > 0x7fffffff)
+      throw std::runtime_error("image: an extreme aspect ratio makes the resized image " + std::to_string(nw) + " x " + std::to_string(nh) + " pixels, more than 2147483647 on a side");
     return {static_cast<int>(nw), static_cast<int>(nh)};
   }
   return {c.resize_width, c.resize_height};
+}
+
+std::string describe_image_processor(const ImageProcessorConfig& c) {
+  char b[512];
+  std::snprintf(b, sizeof b, "rgb%d,resize%d:%d:%dx%d:f%d,crop%d:%dx%d,rescale%d:%.17g,norm%d:%.9g/%.9g/%.9g:%.9g/%.9g/%.9g", c.do_convert_rgb, c.do_resize, c.resize_shortest, c.resize_height,
+                c.resize_width, static_cast<int>(c.resample), c.do_center_crop, c.crop_height, c.crop_width, c.do_rescale, c.rescale_factor, c.do_normalize, static_cast<double>(c.mean[0]),
+                static_cast<double>(c.mean[1]), static_cast<double>(c.mean[2]), static_cast<double>(c.std[0]), static_cast<double>(c.std[1]), static_cast<double>(c.std[2]));
+  return b;
 }
 
 std::pair<int, int> processor_output_size(int width, int height, const ImageProcessorConfig& c) {
@@ -203,35 +214,85 @@ Image convert_to_rgb_like_pillow(const Image& img) {
   return out;
 }
 
+namespace {
+
+// HF's center_crop on a W x H image: the crop rectangle [l, r) x [t, b) of a canvas that is the image with zero borders
+// (left_pad, top_pad) when the image is smaller than the crop (the extra pixel of an odd difference goes to the bottom / right).
+struct CropGeometry {
+  int64_t left_pad = 0, top_pad = 0, canvas_w = 0, canvas_h = 0, l = 0, r = 0, t = 0, b = 0;
+};
+
+CropGeometry crop_geometry(int64_t W, int64_t H, int64_t cw, int64_t ch) {
+  auto floor_half = [](int64_t d) { return d >= 0 ? d / 2 : -((-d + 1) / 2); };  // Python's d // 2
+  CropGeometry g;
+  int64_t top = floor_half(H - ch), left = floor_half(W - cw);
+  g.canvas_h = std::max(ch, H);
+  g.canvas_w = std::max(cw, W);
+  g.top_pad = (g.canvas_h - H + 1) / 2;  // 0 when the image is not smaller than the crop
+  g.left_pad = (g.canvas_w - W + 1) / 2;
+  top += g.top_pad; left += g.left_pad;
+  g.t = std::max<int64_t>(0, top); g.b = std::min(g.canvas_h, top + ch);
+  g.l = std::max<int64_t>(0, left); g.r = std::min(g.canvas_w, left + cw);
+  return g;
+}
+
+}  // namespace
+
 Image hf_center_crop(const Image& img, int ch, int cw) {
   if (img.width < 1 || img.height < 1 || ch < 1 || cw < 1 || ch > kMaxSide || cw > kMaxSide) throw std::invalid_argument("hf_center_crop: invalid size");
-  auto floor_half = [](int64_t d) { return d >= 0 ? d / 2 : -((-d + 1) / 2); };  // Python's d // 2
-  const int64_t H = img.height, W = img.width;
-  int64_t top = floor_half(H - ch), left = floor_half(W - cw);
-  int64_t bottom = top + ch, right = left + cw;
-  if (top >= 0 && bottom <= H && left >= 0 && right <= W) return crop(img, static_cast<int>(left), static_cast<int>(top), cw, ch);
-  // Too small: HF pads with zeros (the extra pixel of an odd difference goes to the bottom / right) and crops again.
-  const int64_t nh = std::max<int64_t>(ch, H), nw = std::max<int64_t>(cw, W);
-  const int64_t top_pad = (nh - H + 1) / 2, left_pad = (nw - W + 1) / 2;
+  const CropGeometry g = crop_geometry(img.width, img.height, cw, ch);
+  if (g.canvas_w == img.width && g.canvas_h == img.height) return crop(img, static_cast<int>(g.l), static_cast<int>(g.t), static_cast<int>(g.r - g.l), static_cast<int>(g.b - g.t));
+  // Too small: pad with zeros and crop again.
   Image canvas;
-  canvas.width = static_cast<int>(nw);
-  canvas.height = static_cast<int>(nh);
+  canvas.width = static_cast<int>(g.canvas_w);
+  canvas.height = static_cast<int>(g.canvas_h);
   canvas.channels = img.channels;
-  canvas.pixels.assign(static_cast<size_t>(nw) * static_cast<size_t>(nh) * static_cast<size_t>(img.channels), 0);
-  for (int64_t y = 0; y < H; ++y)
-    std::memcpy(canvas.row(static_cast<int>(y + top_pad)) + static_cast<size_t>(left_pad) * static_cast<size_t>(img.channels), img.row(static_cast<int>(y)), img.stride());
-  top += top_pad; bottom += top_pad; left += left_pad; right += left_pad;
-  const int64_t t = std::max<int64_t>(0, top), b = std::min(nh, bottom), l = std::max<int64_t>(0, left), r = std::min(nw, right);
-  return crop(canvas, static_cast<int>(l), static_cast<int>(t), static_cast<int>(r - l), static_cast<int>(b - t));
+  canvas.pixels.assign(static_cast<size_t>(g.canvas_w) * static_cast<size_t>(g.canvas_h) * static_cast<size_t>(img.channels), 0);
+  for (int64_t y = 0; y < img.height; ++y)
+    std::memcpy(canvas.row(static_cast<int>(y + g.top_pad)) + static_cast<size_t>(g.left_pad) * static_cast<size_t>(img.channels), img.row(static_cast<int>(y)), img.stride());
+  return crop(canvas, static_cast<int>(g.l), static_cast<int>(g.t), static_cast<int>(g.r - g.l), static_cast<int>(g.b - g.t));
 }
+
+namespace {
+
+// hf_center_crop(resize(img, nw, nh)) without building the resized image: only the pixels the crop keeps are filtered, so the
+// memory is the crop, however thin the photo is (a 1 x 2500 banner resizes to 224 x 560000 for CLIP).
+Image resize_then_center_crop(const Image& img, int nw, int nh, const ImageProcessorConfig& c) {
+  if (c.crop_height < 1 || c.crop_width < 1 || c.crop_height > kMaxSide || c.crop_width > kMaxSide) throw std::invalid_argument("hf_center_crop: invalid size");
+  const CropGeometry g = crop_geometry(nw, nh, c.crop_width, c.crop_height);
+  // the part of the resized image inside the crop rectangle, in resized-image coordinates
+  const int64_t x0 = std::max(g.l, g.left_pad) - g.left_pad, x1 = std::min(g.r, g.left_pad + nw) - g.left_pad;
+  const int64_t y0 = std::max(g.t, g.top_pad) - g.top_pad, y1 = std::min(g.b, g.top_pad + nh) - g.top_pad;
+  if (x1 <= x0 || y1 <= y0) throw std::logic_error("image processor: the crop window misses the image");
+  Image win = resize_window(img, nw, nh, c.resample, static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(x1 - x0), static_cast<int>(y1 - y0));
+  if (win.width == g.r - g.l && win.height == g.b - g.t) return win;
+  Image out;  // the window sits inside zero borders
+  out.width = static_cast<int>(g.r - g.l);
+  out.height = static_cast<int>(g.b - g.t);
+  out.channels = win.channels;
+  out.pixels.assign(static_cast<size_t>(out.width) * static_cast<size_t>(out.height) * static_cast<size_t>(out.channels), 0);
+  const int64_t at_x = x0 + g.left_pad - g.l, at_y = y0 + g.top_pad - g.t;
+  for (int y = 0; y < win.height; ++y)
+    std::memcpy(out.row(static_cast<int>(y + at_y)) + static_cast<size_t>(at_x) * static_cast<size_t>(out.channels), win.row(y), win.stride());
+  return out;
+}
+
+}  // namespace
 
 Tensor process_image(const Image& input, const ImageProcessorConfig& c) {
   Image img = c.do_convert_rgb || input.channels != 3 ? convert_to_rgb_like_pillow(input) : input;
   if (c.do_resize) {
     const auto [nw, nh] = processor_resized_size(img.width, img.height, c);
-    if (nw != img.width || nh != img.height) img = resize(img, nw, nh, c.resample);
+    if (c.do_center_crop) {
+      img = resize_then_center_crop(img, nw, nh, c);
+    } else {
+      // the whole resized image is the result here: it has to fit (a model that takes it has a far smaller input)
+      if (static_cast<int64_t>(nw) * nh > kMaxPixels) throw std::runtime_error("image: an extreme aspect ratio makes the resized image larger than " + std::to_string(kMaxPixels) + " pixels");
+      if (nw != img.width || nh != img.height) img = resize(img, nw, nh, c.resample);
+    }
+  } else if (c.do_center_crop) {
+    img = hf_center_crop(img, c.crop_height, c.crop_width);
   }
-  if (c.do_center_crop) img = hf_center_crop(img, c.crop_height, c.crop_width);
   Tensor out({3, img.height, img.width});
   const size_t plane = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
   for (int y = 0; y < img.height; ++y) {

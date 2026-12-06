@@ -1036,17 +1036,21 @@ struct Coeffs {
   std::vector<int32_t> k;    // out * ksize fixed-point weights
 };
 
-Coeffs precompute_coeffs(int in_size, int out_size, Filter f) {
+// The taps of the output pixels [first, first + count) (all of them by default). Every output pixel's taps depend on its own
+// index only, so a window gets exactly the numbers the full set holds for those pixels.
+Coeffs precompute_coeffs(int in_size, int out_size, Filter f, int first = 0, int count = -1) {
+  if (count < 0) count = out_size - first;
   const double scale = static_cast<double>(static_cast<float>(in_size) - 0.0f) / out_size;
   const double filterscale = scale < 1.0 ? 1.0 : scale;
   const double support = filter_support(f) * filterscale;
   Coeffs c;
   // Pillow allocates ceil(support)*2+1 taps; no window is ever wider than the input, so cap it there.
   c.ksize = static_cast<int>(std::min<double>(std::ceil(support) * 2 + 1, static_cast<double>(in_size)));
-  c.bounds.resize(static_cast<size_t>(out_size) * 2);
-  c.k.assign(static_cast<size_t>(out_size) * static_cast<size_t>(c.ksize), 0);
+  c.bounds.resize(static_cast<size_t>(count) * 2);
+  c.k.assign(static_cast<size_t>(count) * static_cast<size_t>(c.ksize), 0);
   std::vector<double> w(static_cast<size_t>(c.ksize));
-  for (int xx = 0; xx < out_size; ++xx) {
+  for (int i = 0; i < count; ++i) {
+    const int xx = first + i;
     const double center = 0.0 + (xx + 0.5) * scale;
     const double ss = 1.0 / filterscale;
     int xmin = static_cast<int>(center - support + 0.5);
@@ -1061,14 +1065,14 @@ Coeffs precompute_coeffs(int in_size, int out_size, Filter f) {
       w[static_cast<size_t>(x)] = filter_value(f, (x + xmin - center + 0.5) * ss);
       sum += w[static_cast<size_t>(x)];
     }
-    int32_t* k = &c.k[static_cast<size_t>(xx) * static_cast<size_t>(c.ksize)];
+    int32_t* k = &c.k[static_cast<size_t>(i) * static_cast<size_t>(c.ksize)];
     for (int x = 0; x < xmax; ++x) {
       double v = w[static_cast<size_t>(x)];
       if (sum != 0.0) v /= sum;
       k[x] = v < 0 ? static_cast<int>(-0.5 + v * (1 << kPrecisionBits)) : static_cast<int>(0.5 + v * (1 << kPrecisionBits));
     }
-    c.bounds[static_cast<size_t>(xx) * 2] = xmin;
-    c.bounds[static_cast<size_t>(xx) * 2 + 1] = xmax;
+    c.bounds[static_cast<size_t>(i) * 2] = xmin;
+    c.bounds[static_cast<size_t>(i) * 2 + 1] = xmax;
   }
   return c;
 }
@@ -1114,12 +1118,13 @@ void resample_vertical(const uint8_t* src, int width_c, uint8_t* dst, int dst_h,
 
 // Pillow's nearest-neighbour resize is an affine transform that samples at the pixel centre; the source position is
 // accumulated in double (xo += scale), which can differ from a multiplication in the last bit, so it is reproduced.
-std::vector<int> nearest_table(int in_size, int out_size) {
+std::vector<int> nearest_table(int in_size, int out_size, int first = 0, int count = -1) {
+  if (count < 0) count = out_size - first;
   const double scale = static_cast<double>(static_cast<float>(in_size)) / out_size;
-  std::vector<int> t(static_cast<size_t>(out_size));
+  std::vector<int> t(static_cast<size_t>(count));
   double o = 0.0 + scale * 0.5;
-  for (int i = 0; i < out_size; ++i) {
-    t[static_cast<size_t>(i)] = std::min(in_size - 1, static_cast<int>(o));
+  for (int i = 0; i < first + count; ++i) {
+    if (i >= first) t[static_cast<size_t>(i - first)] = std::min(in_size - 1, static_cast<int>(o));
     o += scale;
   }
   return t;
@@ -1130,70 +1135,82 @@ uint8_t muldiv255(unsigned a, unsigned b) {
   return static_cast<uint8_t>(((t >> 8) + t) >> 8);
 }
 
-Image resize_plain(const Image& img, int ow, int oh, Filter f) {
+// The window [x0, x0 + wn) x [y0, y0 + hn) of the image resized to ow x oh. Every output pixel is computed from its own taps (and,
+// after the first pass, its own 8-bit intermediates), so the window equals the same rectangle cut out of the whole result; only
+// the rows and columns it needs are ever computed or stored.
+Image resize_plain(const Image& img, int ow, int oh, Filter f, int x0, int y0, int wn, int hn) {
   Image out;
-  out.width = ow; out.height = oh; out.channels = img.channels;
+  out.width = wn; out.height = hn; out.channels = img.channels;
   const size_t c = static_cast<size_t>(img.channels);
-  out.pixels.resize(static_cast<size_t>(ow) * static_cast<size_t>(oh) * c);
+  out.pixels.resize(static_cast<size_t>(wn) * static_cast<size_t>(hn) * c);
   if (f == Filter::Nearest) {
-    const std::vector<int> tx = nearest_table(img.width, ow), ty = nearest_table(img.height, oh);
-    for (int y = 0; y < oh; ++y) {
+    const std::vector<int> tx = nearest_table(img.width, ow, x0, wn), ty = nearest_table(img.height, oh, y0, hn);
+    for (int y = 0; y < hn; ++y) {
       const uint8_t* srow = img.row(ty[static_cast<size_t>(y)]);
       uint8_t* drow = out.row(y);
-      for (int x = 0; x < ow; ++x) std::memcpy(drow + static_cast<size_t>(x) * c, srow + static_cast<size_t>(tx[static_cast<size_t>(x)]) * c, c);
+      for (int x = 0; x < wn; ++x) std::memcpy(drow + static_cast<size_t>(x) * c, srow + static_cast<size_t>(tx[static_cast<size_t>(x)]) * c, c);
     }
     return out;
   }
   const bool need_h = ow != img.width, need_v = oh != img.height;
   // Pillow runs the vertical pass first when the height shrinks by more than twice as much as the width (the second
   // pass then works on fewer pixels). The two orders round differently, so the choice has to be the same.
-  const bool horizontal_first = !((img.height - oh) > 0 && (img.height - oh) > (img.width - ow) * 2);
+  const bool horizontal_first = !((static_cast<int64_t>(img.height) - oh) > 0 && (static_cast<int64_t>(img.height) - oh) > (static_cast<int64_t>(img.width) - ow) * 2);  // 64 bit: ow can be huge
   Coeffs ch, cv;
-  if (need_h) ch = precompute_coeffs(img.width, ow, f);
-  if (need_v) cv = precompute_coeffs(img.height, oh, f);
+  if (need_h) ch = precompute_coeffs(img.width, ow, f, x0, wn);
+  if (need_v) cv = precompute_coeffs(img.height, oh, f, y0, hn);
   auto horizontal = [&](const uint8_t* src, int rows_first, int rows, uint8_t* dst) {
     switch (img.channels) {
-      case 1: resample_horizontal<1>(src, img.width, rows_first, rows, dst, ow, ch); break;
-      case 3: resample_horizontal<3>(src, img.width, rows_first, rows, dst, ow, ch); break;
-      default: resample_horizontal<4>(src, img.width, rows_first, rows, dst, ow, ch); break;
+      case 1: resample_horizontal<1>(src, img.width, rows_first, rows, dst, wn, ch); break;
+      case 3: resample_horizontal<3>(src, img.width, rows_first, rows, dst, wn, ch); break;
+      default: resample_horizontal<4>(src, img.width, rows_first, rows, dst, wn, ch); break;
     }
+  };
+  // Rows of `rows` (img.width pixels wide, hn rows) cut down to the columns of the window (no horizontal pass: ow == img.width).
+  auto copy_columns = [&](const uint8_t* rows, uint8_t* dst) {
+    for (int y = 0; y < hn; ++y)
+      std::memcpy(dst + static_cast<size_t>(y) * static_cast<size_t>(wn) * c, rows + (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x0)) * c, static_cast<size_t>(wn) * c);
   };
   std::vector<uint8_t> tmp;
   if (horizontal_first) {
-    const uint8_t* vsrc = img.pixels.data();
-    int vsrc_w = img.width;
     if (need_h) {
       // Only the source rows the vertical pass reads are filtered; its row bounds move to the temporary image.
-      int first = 0, last = img.height;
+      int first = y0, last = y0 + hn;
       if (need_v) {
         first = cv.bounds[0];
-        last = cv.bounds[static_cast<size_t>(oh) * 2 - 2] + cv.bounds[static_cast<size_t>(oh) * 2 - 1];
-        for (int i = 0; i < oh; ++i) cv.bounds[static_cast<size_t>(i) * 2] -= first;
+        last = cv.bounds[static_cast<size_t>(hn) * 2 - 2] + cv.bounds[static_cast<size_t>(hn) * 2 - 1];
+        for (int i = 0; i < hn; ++i) cv.bounds[static_cast<size_t>(i) * 2] -= first;
       }
-      tmp.resize(static_cast<size_t>(ow) * static_cast<size_t>(last - first) * c);
+      tmp.resize(static_cast<size_t>(wn) * static_cast<size_t>(last - first) * c);
       horizontal(img.pixels.data(), first, last - first, tmp.data());
-      vsrc = tmp.data(); vsrc_w = ow;
+      if (need_v) resample_vertical(tmp.data(), wn * img.channels, out.pixels.data(), hn, cv);
+      else std::memcpy(out.pixels.data(), tmp.data(), out.pixels.size());
+    } else if (x0 == 0 && wn == img.width) {
+      resample_vertical(img.pixels.data(), img.width * img.channels, out.pixels.data(), hn, cv);  // need_v is certain here
+    } else {
+      tmp.resize(static_cast<size_t>(img.width) * static_cast<size_t>(hn) * c);
+      resample_vertical(img.pixels.data(), img.width * img.channels, tmp.data(), hn, cv);
+      copy_columns(tmp.data(), out.pixels.data());
     }
-    if (need_v) resample_vertical(vsrc, vsrc_w * img.channels, out.pixels.data(), oh, cv);
-    else std::memcpy(out.pixels.data(), vsrc, out.pixels.size());
   } else {
-    // vertical first (need_v is certain here: the height shrinks), then the horizontal pass over all rows
-    tmp.resize(static_cast<size_t>(img.width) * static_cast<size_t>(oh) * c);
-    resample_vertical(img.pixels.data(), img.width * img.channels, tmp.data(), oh, cv);
-    if (need_h) horizontal(tmp.data(), 0, oh, out.pixels.data());
-    else std::memcpy(out.pixels.data(), tmp.data(), out.pixels.size());
+    // vertical first (need_v is certain here: the height shrinks), then the horizontal pass over the rows of the window
+    tmp.resize(static_cast<size_t>(img.width) * static_cast<size_t>(hn) * c);
+    resample_vertical(img.pixels.data(), img.width * img.channels, tmp.data(), hn, cv);
+    if (need_h) horizontal(tmp.data(), 0, hn, out.pixels.data());
+    else copy_columns(tmp.data(), out.pixels.data());
   }
   return out;
 }
 
 }  // namespace
 
-Image resize(const Image& img, int ow, int oh, Filter f) {
+Image resize_window(const Image& img, int ow, int oh, Filter f, int x0, int y0, int wn, int hn) {
   check_image(img, "resize");
   if (ow <= 0 || oh <= 0) fail("resize: target size must be positive");
-  if (static_cast<uint64_t>(ow) * static_cast<uint64_t>(oh) > (1ull << 28)) fail("resize: target size too large");
-  if (ow == img.width && oh == img.height) return img;
-  if (img.channels != 4 || f == Filter::Nearest) return resize_plain(img, ow, oh, f);
+  if (x0 < 0 || y0 < 0 || wn <= 0 || hn <= 0 || static_cast<int64_t>(x0) + wn > ow || static_cast<int64_t>(y0) + hn > oh) fail("resize: the window lies outside the resized image");
+  if (static_cast<uint64_t>(wn) * static_cast<uint64_t>(hn) > (1ull << 28)) fail("resize: target size too large");
+  if (ow == img.width && oh == img.height) return crop(img, x0, y0, wn, hn);
+  if (img.channels != 4 || f == Filter::Nearest) return resize_plain(img, ow, oh, f, x0, y0, wn, hn);
   // RGBA: Pillow converts to premultiplied RGBa, resizes, and converts back.
   Image pm = img;
   const size_t npx = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
@@ -1201,14 +1218,22 @@ Image resize(const Image& img, int ow, int oh, Filter f) {
     const unsigned a = pm.pixels[4 * i + 3];
     for (int k = 0; k < 3; ++k) pm.pixels[4 * i + k] = muldiv255(pm.pixels[4 * i + k], a);
   }
-  Image out = resize_plain(pm, ow, oh, f);
-  const size_t onpx = static_cast<size_t>(ow) * static_cast<size_t>(oh);
+  Image out = resize_plain(pm, ow, oh, f, x0, y0, wn, hn);
+  const size_t onpx = static_cast<size_t>(wn) * static_cast<size_t>(hn);
   for (size_t i = 0; i < onpx; ++i) {
     const unsigned a = out.pixels[4 * i + 3];
     if (a == 0 || a == 255) continue;
     for (int k = 0; k < 3; ++k) out.pixels[4 * i + k] = static_cast<uint8_t>(std::min<unsigned>(255, 255u * out.pixels[4 * i + k] / a));
   }
   return out;
+}
+
+Image resize(const Image& img, int ow, int oh, Filter f) {
+  check_image(img, "resize");
+  if (ow <= 0 || oh <= 0) fail("resize: target size must be positive");
+  if (static_cast<uint64_t>(ow) * static_cast<uint64_t>(oh) > (1ull << 28)) fail("resize: target size too large");
+  if (ow == img.width && oh == img.height) return img;
+  return resize_window(img, ow, oh, f, 0, 0, ow, oh);
 }
 
 Image resize_shorter_side(const Image& img, int size, Filter f) {

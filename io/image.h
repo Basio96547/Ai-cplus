@@ -86,6 +86,10 @@ enum class Filter { Nearest, Box, Bilinear, Hamming, Bicubic, Lanczos };  // Pil
 // fixed point, horizontal pass first with an 8-bit intermediate. RGBA (not Nearest) is premultiplied like Pillow's
 // RGBa mode. Bit-exact with Image.resize((w, h), resample=...).
 Image resize(const Image& img, int new_w, int new_h, Filter filter);
+// The rectangle [x0, x0 + w) x [y0, y0 + h) of resize(img, new_w, new_h, filter), computed without the rest: bit-exact with cutting
+// it out of the full result, but only the window's rows and columns are ever filtered or stored. A 1 x 2500 photo resized to
+// 224 x 560000 and cut to 224 x 224 (CLIP's resize + centre crop) needs 224 x 224 pixels of memory, not 125 million.
+Image resize_window(const Image& img, int new_w, int new_h, Filter filter, int x0, int y0, int w, int h);
 // torchvision Resize(size): shorter side -> size, the longer one int(size * long / short).
 Image resize_shorter_side(const Image& img, int size, Filter filter);
 Image crop(const Image& img, int x, int y, int w, int h);  // the rectangle must lie inside the image

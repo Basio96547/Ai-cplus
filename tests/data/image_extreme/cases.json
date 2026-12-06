@@ -1,0 +1,577 @@
+{
+"cases": [
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1x2500.png",
+"off": 0,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 3072,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2500x1.png",
+"off": 6144,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_3000x2.png",
+"off": 9216,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1x300.png",
+"off": 12288,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_50x1500.png",
+"off": 15360,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 18432,
+"shape": [
+3,
+32,
+32
+],
+"tag": "clip32"
+},
+{
+"config": {
+"crop_size": 224,
+"do_center_crop": true,
+"do_normalize": true,
+"do_resize": true,
+"image_mean": [
+0.48145466,
+0.4578275,
+0.40821073
+],
+"image_std": [
+0.26862954,
+0.26130258,
+0.27577711
+],
+"resample": 3,
+"size": 224
+},
+"image": "thin_1x2500.png",
+"off": 21504,
+"shape": [
+3,
+224,
+224
+],
+"tag": "hub224"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 0,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 172032,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample0"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 0,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 175104,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample0_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 1,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 178176,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample1"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 1,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 181248,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample1_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 2,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 184320,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample2"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 2,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 187392,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample2_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 3,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 190464,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample3"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 3,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 193536,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample3_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 4,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 196608,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample4"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 4,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 199680,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample4_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 5,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2x2700.png",
+"off": 202752,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample5"
+},
+{
+"config": {
+"crop_size": {
+"height": 32,
+"width": 32
+},
+"resample": 5,
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1500x50.png",
+"off": 205824,
+"shape": [
+3,
+32,
+32
+],
+"tag": "resample5_wide"
+},
+{
+"config": {
+"crop_size": {
+"height": 40,
+"width": 70
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1x300.png",
+"off": 208896,
+"shape": [
+3,
+40,
+70
+],
+"tag": "crop40x70"
+},
+{
+"config": {
+"crop_size": {
+"height": 33,
+"width": 45
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1x300.png",
+"off": 217296,
+"shape": [
+3,
+33,
+45
+],
+"tag": "crop33x45"
+},
+{
+"config": {
+"crop_size": {
+"height": 20,
+"width": 11
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_1x300.png",
+"off": 221751,
+"shape": [
+3,
+20,
+11
+],
+"tag": "crop20x11"
+},
+{
+"config": {
+"crop_size": {
+"height": 40,
+"width": 70
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2500x1.png",
+"off": 222411,
+"shape": [
+3,
+40,
+70
+],
+"tag": "crop40x70"
+},
+{
+"config": {
+"crop_size": {
+"height": 33,
+"width": 45
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2500x1.png",
+"off": 230811,
+"shape": [
+3,
+33,
+45
+],
+"tag": "crop33x45"
+},
+{
+"config": {
+"crop_size": {
+"height": 20,
+"width": 11
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_2500x1.png",
+"off": 235266,
+"shape": [
+3,
+20,
+11
+],
+"tag": "crop20x11"
+},
+{
+"config": {
+"crop_size": {
+"height": 40,
+"width": 70
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_50x1500.png",
+"off": 235926,
+"shape": [
+3,
+40,
+70
+],
+"tag": "crop40x70"
+},
+{
+"config": {
+"crop_size": {
+"height": 33,
+"width": 45
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_50x1500.png",
+"off": 244326,
+"shape": [
+3,
+33,
+45
+],
+"tag": "crop33x45"
+},
+{
+"config": {
+"crop_size": {
+"height": 20,
+"width": 11
+},
+"size": {
+"shortest_edge": 32
+}
+},
+"image": "thin_50x1500.png",
+"off": 248781,
+"shape": [
+3,
+20,
+11
+],
+"tag": "crop20x11"
+}
+],
+"schema": "aic-imageextreme-fixture/1"
+}

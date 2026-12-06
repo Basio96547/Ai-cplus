@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "engine/model_tag.h"
 #include "io/clip_tokenizer.h"
 #include "io/safetensors.h"
 
@@ -48,7 +49,8 @@ struct ClipEmbedder::Impl {
   std::unique_ptr<io::ClipTokenizer> tok;
   io::SafetensorsFile st;
   float scale = 100.0f;
-  uintmax_t weights_bytes = 0;
+  int batch = 0;            // images per vision run: opt.image_batch, or the automatic choice
+  uint64_t weights_fp = 0;  // SafetensorsFile::fingerprint
   Tensor positions;  // text position_embedding [max_pos, hidden]
 
   struct Vision {
@@ -66,10 +68,10 @@ struct ClipEmbedder::Impl {
   Impl(RunnerFactory f, const std::string& d, ClipOptions o)
       : factory(std::move(f)), dir(d), opt(o), cfg(nn::read_clip_config(d)), st(weights_path(d)) {
     if (!factory) throw std::invalid_argument("clip: no runner factory");
-    if (opt.image_batch < 1 || opt.image_batch > 256) throw std::invalid_argument("clip: image_batch must be in [1, 256]");
+    if (opt.image_batch < 0 || opt.image_batch > 256) throw std::invalid_argument("clip: image_batch must be in [0, 256] (0 = automatic)");
     if (opt.text_rows < 2 || opt.short_seq < 2) throw std::invalid_argument("clip: text_rows and short_seq must be at least 2");
-    std::error_code ec;
-    weights_bytes = fs::file_size(dir + "/model.safetensors", ec);
+    batch = opt.image_batch > 0 ? opt.image_batch : nn::aligned_batch(cfg.vision.tokens(), 4);
+    weights_fp = st.fingerprint();
     const int64_t H = cfg.text.hidden;
     auto need = [&](const std::string& name, std::vector<int64_t> shape) {
       const auto it = st.tensors().find(name);
@@ -83,7 +85,8 @@ struct ClipEmbedder::Impl {
     positions = st.load("text_model.embeddings.position_embedding.weight");
     if (st.has("logit_scale")) {
       const Tensor t = st.load("logit_scale");
-      if (t.numel() == 1 && std::isfinite(t[0])) scale = std::exp(std::min(t[0], 4.6052f));  // transformers clamps the scale at 100
+      // exp(logit_scale) as it is: transformers (CLIPModel.forward) does not clamp it, and a fine-tune can sit above ln 100 = 4.6052
+      if (t.numel() == 1 && std::isfinite(t[0])) scale = std::exp(t[0]);
     }
     proc = io::read_image_processor_config(dir, io::ProcessorFamily::Clip, cfg.vision.image, &proc_from_file);
     if (io::is_clip_tokenizer_dir(dir)) {
@@ -96,7 +99,7 @@ struct ClipEmbedder::Impl {
   Vision& vision_tower() {
     if (vision) return *vision;
     auto v = std::make_unique<Vision>();
-    v->m = nn::build_clip_vision(cfg, opt.image_batch);
+    v->m = nn::build_clip_vision(cfg, batch);
     v->r = factory(v->m.g, {v->m.embeds});
     load_runner_params(st, "", v->m.g, v->m.params, *v->r);
     vision = std::move(v);
@@ -108,7 +111,7 @@ struct ClipEmbedder::Impl {
     if (it != buckets.end()) return *it->second;
     auto b = std::make_unique<TextBucket>();
     b->seq = seq;
-    b->batch = std::max(1, opt.text_rows / seq);
+    b->batch = nn::aligned_batch(seq, std::max(1, opt.text_rows / seq));  // rows = batch * seq, a multiple of 8 for the fp16 weights
     b->m = nn::build_clip_text(cfg, b->batch, seq);
     b->r = factory(b->m.g, {b->m.embeds});
     load_runner_params(st, "", b->m.g, b->m.params, *b->r);
@@ -123,7 +126,7 @@ struct ClipEmbedder::Impl {
       if (t.shape() != std::vector<int64_t>{C, S, S})
         throw std::invalid_argument("clip: pixel_values must be [" + std::to_string(C) + ", " + std::to_string(S) + ", " + std::to_string(S) + "]");
     Vision& v = vision_tower();
-    const size_t per = static_cast<size_t>(C * S * S), B = static_cast<size_t>(opt.image_batch);
+    const size_t per = static_cast<size_t>(C * S * S), B = static_cast<size_t>(batch);
     for (size_t at = 0; at < px.size(); at += B) {
       const size_t n = std::min(B, px.size() - at);
       Tensor in({static_cast<int64_t>(B), C, S, S}, 0.0f);
@@ -181,6 +184,7 @@ ClipEmbedder::ClipEmbedder(RunnerFactory factory, const std::string& model_dir, 
     : p_(std::make_unique<Impl>(std::move(factory), model_dir, options)) {}
 ClipEmbedder::~ClipEmbedder() = default;
 int ClipEmbedder::dim() const { return p_->cfg.projection_dim; }
+int ClipEmbedder::image_batch() const { return p_->batch; }
 float ClipEmbedder::logit_scale() const { return p_->scale; }
 const nn::ClipConfig& ClipEmbedder::config() const { return p_->cfg; }
 const io::ImageProcessorConfig& ClipEmbedder::processor() const { return p_->proc; }
@@ -189,9 +193,15 @@ bool ClipEmbedder::has_tokenizer() const { return p_->tok != nullptr; }
 
 std::string ClipEmbedder::tag() const {
   const Impl& m = *p_;
-  return "clip|" + fs::path(m.dir).filename().string() + "|v" + std::to_string(m.cfg.vision.hidden) + "x" + std::to_string(m.cfg.vision.layers) + "p" +
-         std::to_string(m.cfg.vision.patch) + "|t" + std::to_string(m.cfg.text.hidden) + "x" + std::to_string(m.cfg.text.layers) + "|" +
-         std::to_string(m.cfg.projection_dim) + "|" + std::to_string(m.weights_bytes);
+  const nn::ClipConfig& c = m.cfg;
+  // everything in the configuration and the processor that changes a vector (the weights carry the rest, logit_scale included)
+  char cfg[512];
+  std::snprintf(cfg, sizeof cfg, "t%d,%d,%d,%d,%d,%d,%.9g,%d,%d;v%d,%d,%d,%d,%d,%d,%d,%.9g,%d;p%d", c.text.vocab, c.text.hidden, c.text.layers, c.text.heads, c.text.inter, c.text.max_pos,
+                static_cast<double>(c.text.ln_eps), static_cast<int>(c.text.act), c.text.eos_token_id, c.vision.hidden, c.vision.layers, c.vision.heads, c.vision.inter, c.vision.image,
+                c.vision.patch, c.vision.channels, static_cast<double>(c.vision.ln_eps), static_cast<int>(c.vision.act), c.projection_dim);
+  const uint64_t settings = tag_hash(io::describe_image_processor(m.proc), tag_hash(cfg));
+  return "clip|v" + std::to_string(c.vision.hidden) + "x" + std::to_string(c.vision.layers) + "p" + std::to_string(c.vision.patch) + "|t" + std::to_string(c.text.hidden) + "x" +
+         std::to_string(c.text.layers) + "|" + std::to_string(c.projection_dim) + "|w" + tag_hex(m.weights_fp) + "|s" + tag_hex(settings);
 }
 
 std::vector<int> ClipEmbedder::tokenize(const std::string& text) const {
@@ -204,12 +214,31 @@ std::vector<std::vector<float>> ClipEmbedder::embed_pixels(const std::vector<Ten
 std::vector<std::vector<float>> ClipEmbedder::embed_images(const std::vector<io::Image>& images) {
   Impl& m = *p_;
   std::vector<std::vector<float>> out;
-  const size_t B = static_cast<size_t>(m.opt.image_batch);
+  const size_t B = static_cast<size_t>(m.batch);
   const int64_t S = m.cfg.vision.image;
+  // A photo the processor refuses is reported as ImageRejected with its position. The geometry of all photos is checked first
+  // (arithmetic only), so one absurd photo at the end of a long list does not cost the vision runs of the ones before it.
+  for (size_t i = 0; i < images.size(); ++i) {
+    const io::Image& im = images[i];
+    std::pair<int, int> wh;
+    try {
+      if (im.width < 1 || im.height < 1 || im.empty()) throw std::invalid_argument("image: the photo has no pixels");
+      wh = io::processor_output_size(im.width, im.height, m.proc);
+    } catch (const std::exception& e) {
+      throw ImageRejected(i, e.what());
+    }
+    if (wh.first != S || wh.second != S)  // the settings do not fit the model (not this photo's fault): no photo can be embedded
+      throw std::runtime_error("clip: the image processor produces " + std::to_string(wh.first) + "x" + std::to_string(wh.second) + " pixels but the model takes " +
+                               std::to_string(S) + "x" + std::to_string(S) + " (check preprocessor_config.json)");
+  }
   for (size_t at = 0; at < images.size(); at += B) {
     std::vector<Tensor> px;
     for (size_t i = at; i < std::min(images.size(), at + B); ++i) {
-      px.push_back(io::process_image(images[i], m.proc));  // preprocessing is per chunk: decoded photos are big, tensors are not
+      try {
+        px.push_back(io::process_image(images[i], m.proc));  // preprocessing is per chunk: decoded photos are big, tensors are not
+      } catch (const std::exception& e) {
+        throw ImageRejected(i, e.what());
+      }
       if (px.back().shape() != std::vector<int64_t>{m.cfg.vision.channels, S, S})
         throw std::runtime_error("clip: the image processor produces " + std::to_string(px.back().dim(2)) + "x" + std::to_string(px.back().dim(1)) +
                                  " pixels but the model takes " + std::to_string(S) + "x" + std::to_string(S) + " (check preprocessor_config.json)");

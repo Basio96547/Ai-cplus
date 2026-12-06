@@ -27,6 +27,12 @@ class SafetensorsFile {
   // Only the given rows of a 2-D tensor, as [rows.size(), cols]: lets a 250k-word embedding table (hundreds of MB)
   // stay on disk while a sentence needs a few dozen of its rows. Throws for a row outside the table.
   Tensor load_rows(const std::string& name, const std::vector<int>& rows) const;
+  // A 64-bit fingerprint of the content, to tell checkpoints apart without reading all of one (a 600 MB read at every start would
+  // defeat keeping the big tables on disk): the tensor names, dtypes, shapes and sizes in name order, plus 8 windows of 128 bytes
+  // spread evenly over every tensor (a small tensor is hashed whole). Another checkpoint of the same architecture and file size (a
+  // fine-tune, other weights saved to the same folder) differs in practically every window; the same file always gives the same value,
+  // whatever its folder, name or header spacing. Not a proof of equality (a change confined to unsampled bytes is not seen).
+  uint64_t fingerprint() const;
 
  private:
   std::string path_;

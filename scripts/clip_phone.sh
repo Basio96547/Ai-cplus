@@ -5,7 +5,8 @@
 #   CLIP_REPO=laion/CLIP-ViT-B-32-laion2B-s34B-b79K sh scripts/clip_phone.sh
 # Settings (environment): CLIP_REPO (Hub repository), CLIP_MODEL_DIR (an already prepared folder: nothing is downloaded),
 #   CLIP_PHOTOS, CLIP_QUERIES (file, one text query per line), CLIP_LABELS (comma list for the zero-shot step), CLIP_K (hits per
-#   query, 5), CLIP_DEVICE (gpu = OpenCL, the default, or cpu), CLIP_REINDEX=1 (forget the saved index), CLIP_GPU_SHARE.
+#   query, 5), CLIP_DEVICE (gpu = OpenCL, the default, or cpu), CLIP_REINDEX=1 (forget the saved index), CLIP_GPU_SHARE,
+#   CLIP_LINES (photos listed one by one in the zero-shot step, 20; the best label of every photo is always counted).
 #
 # It only calls scripts/get_model.sh (download) and scripts/aic.sh (build + run). What the engine reads from the model folder:
 #   config.json              required  model_type "clip": sizes, activation, end-of-text id
@@ -81,7 +82,6 @@ else
   for f in tests/data/image_processor/*.png tests/data/jpeg/photo_*.jpg tests/data/image/png/pil_photo_*.png; do
     [ -f "$f" ] && echo "$f" >> "$LIST"
   done
-  PHOTO_ARG="tests/data/image_processor"
   echo "photos: the $(wc -l < "$LIST" | tr -d ' ') photos of tests/data ($LIST)"
 fi
 QUERIES="$WORK/queries.txt"
@@ -116,8 +116,8 @@ fi
 say "4. the same index again: no photo is decoded or embedded, only the query text goes through the model"
 timed sh scripts/aic.sh clip-search --model "$DIR" --device "$DEVICE" --gpu-share "$SHARE" --index "$INDEX" --query "$(head -n 1 "$QUERIES")" --k "$K"
 
-say "5. zero-shot: which of the labels ($LABELS) does each photo show?"
-timed sh scripts/aic.sh clip-search --model "$DIR" --device "$DEVICE" --gpu-share "$SHARE" --classify "$PHOTO_ARG" --labels "$LABELS" --topk 3
+say "5. zero-shot: which of the labels ($LABELS) does each indexed photo show? (from the vectors stored in the index: no photo is decoded or embedded again)"
+timed sh scripts/aic.sh clip-search --model "$DIR" --device "$DEVICE" --gpu-share "$SHARE" --index "$INDEX" --classify-index 1 --labels "$LABELS" --topk 3 --classify-lines "${CLIP_LINES:-20}"
 
 echo
 echo "done. Rankings are cosine similarities (CLIP scores of matching text and photo are typically 0.2 to 0.35)."

@@ -57,6 +57,18 @@ struct VitModel {
 
 VitModel build_vit(const VitConfig& cfg);
 
+// The smallest batch >= at_least whose rows (batch * rows_per_item) are a multiple of 8. The OpenCL device keeps a frozen weight in
+// fp16 (half the memory, faster products) only when every product with it has a multiple of 8 rows; otherwise the weight stays fp32.
+// A ViT-B/16 has 197 tokens per photo, so a batch of 4 (788 rows) loses that while a batch of 8 (1576 rows) keeps it; ViT-B/32's 50
+// tokens already work with 4 (200 rows). This is what "batch 0 = automatic" of the vision options picks.
+inline int aligned_batch(int rows_per_item, int at_least) {
+  int a = rows_per_item < 1 ? 1 : rows_per_item, b = 8;
+  while (b) { const int t = a % b; a = b; b = t; }  // gcd(rows_per_item, 8)
+  const int step = 8 / a;
+  const int n = at_least < 1 ? 1 : at_least;
+  return (n + step - 1) / step * step;
+}
+
 // Reads config.json of a "vit" or "deit" checkpoint. Throws a readable error for anything the encoder does not implement
 // (other model types, unsupported activations, non-square images) instead of silently computing something else.
 VitConfig read_vit_config(const std::string& model_dir);

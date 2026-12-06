@@ -169,8 +169,13 @@ int main() {
     io::Image sliver;
     sliver.width = 1; sliver.height = 20000; sliver.channels = 3;
     sliver.pixels.assign(static_cast<size_t>(20000) * 3, 128);
-    // shorter side 1 -> 224, longer 20000 * 224 = 4.48M: 224 x 4480000 pixels = 1 Gpx, refused before anything is allocated
-    check(throws([&] { io::process_image(sliver, c); }), "a 1 x 20000 sliver would resize to 1 Gpx: refused");
+    // shorter side 1 -> 224, longer 20000 * 224 = 4.48M: transformers resizes to 224 x 4480000 (1 Gpx) and crops 224 x 224. Only the
+    // crop is computed here, so this is processed in the memory of the crop (tests/test_vitclip_robust.cpp checks the pixels)
+    check(!throws([&] { io::process_image(sliver, c); }) && io::process_image(sliver, c).shape() == std::vector<int64_t>({3, 224, 224}), "a 1 x 20000 sliver (resized to 224 x 4480000) gives a [3, 224, 224] tensor");
+    io::Image absurd;
+    absurd.width = 1; absurd.height = 10000000; absurd.channels = 3;
+    absurd.pixels.assign(static_cast<size_t>(10000000) * 3, 128);
+    check(throws([&] { io::process_image(absurd, c); }), "a 1 x 10 million sliver (resized side 2.24 billion: more than an int) is refused");
     io::Image empty;
     check(throws([&] { io::process_image(empty, c); }), "an empty image throws");
     io::Image bad_channels;

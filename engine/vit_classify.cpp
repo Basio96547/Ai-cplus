@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <numeric>
 #include <stdexcept>
 
+#include "engine/model_tag.h"
 #include "io/safetensors.h"
 
 namespace aic::engine {
@@ -23,7 +25,8 @@ struct VitClassifier::Impl {
   bool proc_from_file = false;
   io::SafetensorsFile st;
   std::string prefix;  // "" | "vit." | "deit." : how this checkpoint names the encoder
-  uintmax_t weights_bytes = 0;
+  int batch = 0;            // images per run: opt.batch, or the automatic choice
+  uint64_t weights_fp = 0;  // SafetensorsFile::fingerprint
   std::unique_ptr<nn::VitModel> model;
   std::unique_ptr<GraphRunner> runner;
 
@@ -38,9 +41,8 @@ struct VitClassifier::Impl {
 
   Impl(RunnerFactory f, const std::string& d, VitOptions o) : factory(std::move(f)), dir(d), opt(o), cfg(nn::read_vit_config(d)), st(weights_path(d)) {
     if (!factory) throw std::invalid_argument("vit: no runner factory");
-    if (opt.batch < 1 || opt.batch > 256) throw std::invalid_argument("vit: batch must be in [1, 256]");
-    std::error_code ec;
-    weights_bytes = fs::file_size(dir + "/model.safetensors", ec);
+    if (opt.batch < 0 || opt.batch > 256) throw std::invalid_argument("vit: batch must be in [0, 256] (0 = automatic)");
+    weights_fp = st.fingerprint();
     bool found = false;
     for (const char* p : {"", "vit.", "deit."})
       if (st.has(std::string(p) + "embeddings.cls_token")) { prefix = p; found = true; break; }
@@ -48,7 +50,8 @@ struct VitClassifier::Impl {
     cfg.pooler = cfg.pooler && st.has(prefix + "pooler.dense.weight");
     if (cfg.num_labels > 0 && !st.has("classifier.weight") && !(cfg.teacher_heads && st.has("cls_classifier.weight")))
       throw std::runtime_error(dir + "/model.safetensors has no classifier head although config.json lists labels");
-    cfg.batch = opt.batch;
+    batch = opt.batch > 0 ? opt.batch : nn::aligned_batch(cfg.tokens(), 4);
+    cfg.batch = batch;
     proc = io::read_image_processor_config(dir, io::ProcessorFamily::Vit, cfg.image, &proc_from_file);
   }
 
@@ -82,7 +85,7 @@ struct VitClassifier::Impl {
     if (want_logits && cfg.num_labels == 0) throw std::runtime_error(dir + " has no classifier head: use features()");
     nn::VitModel& m = built();
     const int node = want_logits ? m.logits : (m.pooled >= 0 ? m.pooled : m.cls);
-    const size_t per = static_cast<size_t>(C * S * S), B = static_cast<size_t>(opt.batch);
+    const size_t per = static_cast<size_t>(C * S * S), B = static_cast<size_t>(batch);
     for (size_t at = 0; at < px.size(); at += B) {
       const size_t n = std::min(B, px.size() - at);
       Tensor in({static_cast<int64_t>(B), C, S, S}, 0.0f);
@@ -100,8 +103,12 @@ struct VitClassifier::Impl {
   std::vector<Tensor> preprocess(const std::vector<io::Image>& images) const {
     std::vector<Tensor> px;
     px.reserve(images.size());
-    for (const io::Image& im : images) {
-      px.push_back(io::process_image(im, proc));
+    for (size_t i = 0; i < images.size(); ++i) {
+      try {
+        px.push_back(io::process_image(images[i], proc));
+      } catch (const std::exception& e) {
+        throw ImageRejected(i, e.what());  // a photo the processor refuses: only this one
+      }
       if (px.back().shape() != std::vector<int64_t>{cfg.channels, cfg.image, cfg.image})
         throw std::runtime_error("vit: the image processor produces " + std::to_string(px.back().dim(2)) + "x" + std::to_string(px.back().dim(1)) +
                                  " pixels but the model takes " + std::to_string(cfg.image) + "x" + std::to_string(cfg.image) + " (check preprocessor_config.json)");
@@ -118,10 +125,16 @@ const io::ImageProcessorConfig& VitClassifier::processor() const { return p_->pr
 bool VitClassifier::processor_from_file() const { return p_->proc_from_file; }
 bool VitClassifier::has_classifier() const { return p_->cfg.num_labels > 0; }
 
+int VitClassifier::batch() const { return p_->batch; }
+
 std::string VitClassifier::tag() const {
   const Impl& m = *p_;
-  return "vit|" + fs::path(m.dir).filename().string() + "|" + std::to_string(m.cfg.hidden) + "x" + std::to_string(m.cfg.layers) + "p" + std::to_string(m.cfg.patch) + "|" +
-         std::to_string(m.weights_bytes);
+  const nn::VitConfig& c = m.cfg;
+  char cfg[256];
+  std::snprintf(cfg, sizeof cfg, "%d,%d,%d,%d,%d,%d,%d,%.9g,%d,%d,%d,%d,%d,%d,%d", c.hidden, c.layers, c.heads, c.inter, c.image, c.patch, c.channels, static_cast<double>(c.ln_eps),
+                static_cast<int>(c.act), c.qkv_bias, c.num_labels, c.pooler, c.pooler_size, c.special_tokens, c.teacher_heads);
+  const uint64_t settings = tag_hash(io::describe_image_processor(m.proc), tag_hash(cfg));
+  return "vit|" + std::to_string(c.hidden) + "x" + std::to_string(c.layers) + "p" + std::to_string(c.patch) + "|w" + tag_hex(m.weights_fp) + "|s" + tag_hex(settings);
 }
 
 std::vector<std::vector<float>> VitClassifier::logits_pixels(const std::vector<Tensor>& px) { return p_->run(px, true); }
@@ -133,17 +146,23 @@ template <class F> std::vector<std::vector<float>> chunked(const std::vector<io:
   std::vector<std::vector<float>> out;
   for (size_t at = 0; at < images.size(); at += chunk) {
     const std::vector<io::Image> part(images.begin() + static_cast<std::ptrdiff_t>(at), images.begin() + static_cast<std::ptrdiff_t>(std::min(images.size(), at + chunk)));
-    for (auto& v : run(impl.preprocess(part))) out.push_back(std::move(v));
+    std::vector<Tensor> px;
+    try {
+      px = impl.preprocess(part);
+    } catch (const ImageRejected& r) {
+      throw ImageRejected(at + r.index(), r.what());  // the position in the whole list, not in the chunk
+    }
+    for (auto& v : run(px)) out.push_back(std::move(v));
   }
   return out;
 }
 }  // namespace
 
 std::vector<std::vector<float>> VitClassifier::logits(const std::vector<io::Image>& images) {
-  return chunked(images, static_cast<size_t>(p_->opt.batch), *p_, [&](const std::vector<Tensor>& px) { return p_->run(px, true); });
+  return chunked(images, static_cast<size_t>(p_->batch), *p_, [&](const std::vector<Tensor>& px) { return p_->run(px, true); });
 }
 std::vector<std::vector<float>> VitClassifier::features(const std::vector<io::Image>& images) {
-  return chunked(images, static_cast<size_t>(p_->opt.batch), *p_, [&](const std::vector<Tensor>& px) { return p_->run(px, false); });
+  return chunked(images, static_cast<size_t>(p_->batch), *p_, [&](const std::vector<Tensor>& px) { return p_->run(px, false); });
 }
 
 std::vector<VitPrediction> top_predictions(const std::vector<float>& logits, const std::vector<std::string>& labels, size_t topk) {

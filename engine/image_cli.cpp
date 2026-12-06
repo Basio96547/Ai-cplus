@@ -176,20 +176,21 @@ std::string base_name(const std::string& p) {
 
 ClipOptions clip_options(const Opts& o) {
   ClipOptions c;
-  c.image_batch = static_cast<int>(o.count("batch", static_cast<size_t>(c.image_batch), 1, 64));
+  c.image_batch = static_cast<int>(o.count("batch", static_cast<size_t>(c.image_batch), 0, 64));  // 0 = automatic (rows a multiple of 8: fp16 weights on the device)
   c.normalize = o.num("normalize", 1, 0, 1) != 0;
   return c;
 }
 
 void print_run_header(const Backend& b, const ClipEmbedder& e, double load_s) {
   std::printf("device: %s\n", b.name.c_str());
-  std::printf("model: %s, dimension %d, image %d px, text up to %d tokens%s; loaded in %.2fs\n", e.tag().c_str(), e.dim(), e.config().vision.image,
+  std::printf("model: %s, dimension %d, image %d px (%d photos per run), text up to %d tokens%s; loaded in %.2fs\n", e.tag().c_str(), e.dim(), e.config().vision.image, e.image_batch(),
               e.config().text.max_pos, e.processor_from_file() ? "" : " (no preprocessor_config.json: OpenAI defaults)", load_s);
 }
 
 void print_footer() { std::printf("peak memory: %.0f MB\n", peak_rss_mb()); }
 
-// Decodes `paths` chunk by chunk (bounds the memory of decoded photos) and embeds them; unreadable files are reported and skipped.
+// Decodes `paths` chunk by chunk (bounds the memory of decoded photos) and embeds them; unreadable files and photos the image
+// processor refuses are reported and skipped.
 struct Embedded {
   std::vector<std::string> paths;
   std::vector<std::vector<float>> vecs;
@@ -208,9 +209,8 @@ Embedded embed_photo_files(ImageEmbedder& e, const std::vector<std::string>& pat
       catch (const std::exception& ex) { r.failed.emplace_back(paths[i], ex.what()); }
     }
     r.decode_s += seconds_since(t0);
-    if (imgs.empty()) continue;
     const auto t1 = std::chrono::steady_clock::now();
-    auto v = e.embed_images(imgs);
+    auto v = run_without_rejected(imgs, ok, r.failed, [&](const std::vector<io::Image>& part) { return e.embed_images(part); });
     r.embed_s += seconds_since(t1);
     for (size_t i = 0; i < v.size(); ++i) { r.paths.push_back(ok[i]); r.vecs.push_back(std::move(v[i])); }
   }
@@ -230,7 +230,7 @@ int cmd_clip_embed_image(const Opts& o) {
   const auto t0 = std::chrono::steady_clock::now();
   ClipEmbedder e(b.factory, o.str("model"), clip_options(o));
   print_run_header(b, e, seconds_since(t0));
-  Embedded r = embed_photo_files(e, paths, static_cast<size_t>(clip_options(o).image_batch));
+  Embedded r = embed_photo_files(e, paths, static_cast<size_t>(e.image_batch()));
   report_failed(r.failed);
   if (r.vecs.empty()) throw std::runtime_error("none of the " + std::to_string(paths.size()) + " files could be read as a photo");
   std::printf("%zu photos embedded in %.2fs (%.2f photos/s; decoding %.2fs; the first run includes kernel compilation)\n", r.vecs.size(), r.embed_s,
@@ -313,13 +313,14 @@ int cmd_clip_search(const Opts& o) {
     return v;
   }();
   const std::vector<std::string> queries = query_texts(o, "query", "queries-file");
-  const bool by_photo = o.has("query-image"), classify = o.has("classify");
-  if (to_add.empty() && queries.empty() && !by_photo && !classify) throw std::runtime_error("nothing to do: give --add FILE|DIR, --query TEXT (or --queries-file FILE), --query-image FILE or --classify FILE|DIR --labels a,b,c");
+  const bool by_photo = o.has("query-image"), classify = o.has("classify"), classify_stored = o.num("classify-index", 0, 0, 1) != 0;
+  if (to_add.empty() && queries.empty() && !by_photo && !classify && !classify_stored)
+    throw std::runtime_error("nothing to do: give --add FILE|DIR, --query TEXT (or --queries-file FILE), --query-image FILE, --classify FILE|DIR --labels a,b,c or --classify-index 1 --labels a,b,c");
   std::vector<std::string> labels;
-  if (classify) {
+  if (classify || classify_stored) {
     if (o.has("labels")) labels = split(o.str("labels"), ',');
     if (o.has("labels-file")) for (const std::string& l : read_lines(o.str("labels-file"))) labels.push_back(l);
-    if (labels.empty()) throw std::runtime_error("--classify needs --labels a,b,c (or --labels-file FILE, one label per line)");
+    if (labels.empty()) throw std::runtime_error("--classify and --classify-index need --labels a,b,c (or --labels-file FILE, one label per line)");
   }
   std::vector<std::string> templates = split(o.str("template", "a photo of {}."), '|');
   const size_t k = o.count("k", 5, 1, 100000), topk = o.count("topk", 3, 1, 1000);
@@ -330,14 +331,15 @@ int cmd_clip_search(const Opts& o) {
   const auto t0 = std::chrono::steady_clock::now();
   ClipEmbedder e(b.factory, o.str("model"), clip_options(o));
   print_run_header(b, e, seconds_since(t0));
-  if ((!queries.empty() || classify) && !e.has_tokenizer()) throw std::runtime_error("text queries need the tokenizer files in the model folder (vocab.json + merges.txt, or tokenizer.json)");
+  if ((!queries.empty() || classify || classify_stored) && !e.has_tokenizer()) throw std::runtime_error("text queries need the tokenizer files in the model folder (vocab.json + merges.txt, or tokenizer.json)");
 
   ImageIndexOptions io_opt;
   io_opt.path = o.str("index");
-  io_opt.batch = static_cast<size_t>(clip_options(o).image_batch);
+  io_opt.batch = static_cast<size_t>(e.image_batch());
   ImageIndex index(e, e, io_opt);
   if (!io_opt.path.empty()) std::printf("index %s: %zu photos before this run\n", io_opt.path.c_str(), index.size());
 
+  const size_t size_before = index.size();
   if (!to_add.empty()) {
     const bool reindex = o.num("reindex", 0, 0, 1) != 0;
     std::vector<std::string> fresh;
@@ -345,7 +347,14 @@ int cmd_clip_search(const Opts& o) {
     if (fresh.size() < to_add.size()) std::printf("%zu photos are in the index already and are not embedded again (--reindex 1 embeds them again)\n", to_add.size() - fresh.size());
     if (!fresh.empty()) {
       const auto t1 = std::chrono::steady_clock::now();
-      const ImageAddReport rep = index.add_files(fresh);
+      ImageAddReport rep;
+      try {
+        rep = index.add_files(fresh);
+      } catch (const std::exception& ex) {  // the model run failed: the batches before it are stored (and saved, with --index)
+        std::fprintf(stderr, "stopped after %zu of %zu new photos: %s\n", index.size() - size_before, fresh.size(), ex.what());
+        if (!io_opt.path.empty()) std::fprintf(stderr, "the %zu photos embedded so far are saved in %s: run the same command again to go on with the rest\n", index.size() - size_before, io_opt.path.c_str());
+        throw;
+      }
       const double s = seconds_since(t1);
       report_failed(rep.failed);
       std::printf("%zu photos added in %.2fs (%.2f photos/s including decoding and the first kernel compilation); the index holds %zu photos\n", rep.added, s,
@@ -365,6 +374,34 @@ int cmd_clip_search(const Opts& o) {
     const auto hits = index.search_image(q, k, min_score);
     print_hits("photo " + base_name(o.str("query-image")), hits, index.size(), seconds_since(t1));
   }
+  if (classify_stored) {
+    // the photos of the index, from the vectors it keeps: no photo is decoded or embedded again
+    ZeroShotClassifier z(e, e, labels, templates);
+    const size_t n = index.size(), show = o.count("classify-lines", 20, 0, 1000000);
+    std::printf("zero-shot over %zu labels (template%s: %s), the %zu photos of the index (stored vectors, nothing is embedded again)\n", labels.size(), templates.size() > 1 ? "s" : "",
+                o.str("template", "a photo of {}.").c_str(), n);
+    if (n == 0) std::printf("the index is empty: add photos with --add FILE|DIR\n");
+    const std::vector<std::string> ids = index.ids();
+    std::vector<size_t> wins(labels.size(), 0);
+    for (size_t at = 0; at < n; at += 256) {
+      std::vector<std::vector<float>> vecs;
+      for (size_t i = at; i < std::min(n, at + 256); ++i) vecs.push_back(index.vector_at(i));
+      const auto res = z.classify_vectors(vecs, topk);
+      for (size_t i = 0; i < res.size(); ++i) {
+        if (!res[i].empty()) ++wins[res[i][0].index];
+        if (at + i >= show) continue;
+        std::printf("  %s:", base_name(ids[at + i]).c_str());
+        for (const auto& sc : res[i]) std::printf("  %s %.1f%%", cut_utf8(sc.label, 40).c_str(), 100.0 * static_cast<double>(sc.prob));
+        std::printf("\n");
+      }
+    }
+    if (n > show) std::printf("  ... %zu more photos (--classify-lines N shows more)\n", n - show);
+    if (n > 0) {
+      std::printf("best label of each photo:");
+      for (size_t l = 0; l < labels.size(); ++l) if (wins[l]) std::printf("  %s %zu", cut_utf8(labels[l], 40).c_str(), wins[l]);
+      std::printf("\n");
+    }
+  }
   if (classify) {
     std::vector<std::string> paths;
     add_photo_path(o.str("classify"), paths);
@@ -375,13 +412,15 @@ int cmd_clip_search(const Opts& o) {
     for (size_t at = 0; at < paths.size(); at += chunk) {
       std::vector<io::Image> imgs;
       std::vector<std::string> ok;
+      std::vector<std::pair<std::string, std::string>> failed;
       for (size_t i = at; i < std::min(paths.size(), at + chunk); ++i) {
         try { imgs.push_back(io::decode_image_file(paths[i])); ok.push_back(paths[i]); }
-        catch (const std::exception& ex) { std::fprintf(stderr, "skipped %s: %s\n", paths[i].c_str(), ex.what()); }
+        catch (const std::exception& ex) { failed.emplace_back(paths[i], ex.what()); }
       }
       const auto t1 = std::chrono::steady_clock::now();
-      const auto res = z.classify(imgs, topk);
+      const auto res = run_without_rejected(imgs, ok, failed, [&](const std::vector<io::Image>& part) { return z.classify(part, topk); });
       classify_s += seconds_since(t1);
+      report_failed(failed);
       for (size_t i = 0; i < res.size(); ++i) {
         std::printf("  %s:", base_name(ok[i]).c_str());
         for (const auto& s : res[i]) std::printf("  %s %.1f%%", cut_utf8(s.label, 40).c_str(), 100.0 * static_cast<double>(s.prob));
@@ -400,15 +439,15 @@ int cmd_vit_predict(const Opts& o) {
   if (paths.empty()) throw std::runtime_error("give --image FILE|DIR (or --dir DIR, or --list FILE with one path per line)");
   const size_t topk = o.count("topk", 5, 1, 1000);
   VitOptions vo;
-  vo.batch = static_cast<int>(o.count("batch", static_cast<size_t>(vo.batch), 1, 64));
+  vo.batch = static_cast<int>(o.count("batch", static_cast<size_t>(vo.batch), 0, 64));  // 0 = automatic (rows a multiple of 8: fp16 weights on the device)
   Backend b;
   if (!open_backend(o, b)) return 2;
   const auto t0 = std::chrono::steady_clock::now();
   VitClassifier c(b.factory, o.str("model"), vo);
   std::printf("device: %s\n", b.name.c_str());
-  std::printf("model: %s, %d labels%s; loaded in %.2fs\n", c.tag().c_str(), c.has_classifier() ? c.config().num_labels : 0, c.has_classifier() ? "" : " (no classifier head: printing image features)",
-              seconds_since(t0));
-  const size_t chunk = static_cast<size_t>(vo.batch);
+  std::printf("model: %s, %d labels%s, %d photos per run; loaded in %.2fs\n", c.tag().c_str(), c.has_classifier() ? c.config().num_labels : 0,
+              c.has_classifier() ? "" : " (no classifier head: printing image features)", c.batch(), seconds_since(t0));
+  const size_t chunk = static_cast<size_t>(c.batch());
   std::vector<std::string> done;
   std::vector<std::vector<VitPrediction>> preds;
   std::vector<std::vector<float>> feats;
@@ -423,13 +462,12 @@ int cmd_vit_predict(const Opts& o) {
       catch (const std::exception& ex) { failed.emplace_back(paths[i], ex.what()); }
     }
     decode_s += seconds_since(t1);
-    if (imgs.empty()) continue;
     const auto t2 = std::chrono::steady_clock::now();
     if (c.has_classifier()) {
-      auto p = c.predict(imgs, topk);
+      auto p = run_without_rejected(imgs, ok, failed, [&](const std::vector<io::Image>& part) { return c.predict(part, topk); });
       for (auto& x : p) preds.push_back(std::move(x));
     } else {
-      auto f = c.features(imgs);
+      auto f = run_without_rejected(imgs, ok, failed, [&](const std::vector<io::Image>& part) { return c.features(part); });
       for (auto& x : f) feats.push_back(std::move(x));
     }
     run_s += seconds_since(t2);
@@ -475,6 +513,7 @@ const char* image_command_usage() {
          "  aic_lora clip-embed-text  --model DIR (--text TEXT | --file FILE) [--out FILE.json]\n"
          "  aic_lora clip-search      --model DIR [--index FILE] [--add FILE|DIR] (--query TEXT | --queries-file FILE | --query-image FILE) [--k 5]\n"
          "                            --classify FILE|DIR --labels a,b,c [--template \"a photo of {}.\"]   (zero-shot)\n"
+         "                            --classify-index 1 --labels a,b,c   (zero-shot over the photos already in --index: nothing is embedded again)\n"
          "  aic_lora vit-predict      --model DIR (--image FILE|DIR | --list FILE) [--topk 5] [--out FILE.json]\n";
 }
 

@@ -8,6 +8,11 @@
 // its pixel_values differ from the PIL backend (and from every transformers 4.x release the models were validated with)
 // by up to two 8-bit levels (0.03 after normalisation) on a few pixels. We follow the PIL backend.
 //
+// What goes in here are decoded pixels. The engine's decoder (io::decode_image / decode_image_file) turns a JPEG upright from its EXIF
+// orientation first, which transformers does not do (PIL.Image.open keeps the stored, sideways pixels): the vectors of a photo with an
+// EXIF rotation equal those of a stock pipeline fed ImageOps.exif_transpose(image), not PIL.Image.open(path) -- on purpose, so a
+// sideways file and its upright copy mean the same to a text query. From these pixels on, every step is transformers'.
+//
 // preprocessor_config.json is untrusted input: unknown or unsupported settings throw std::runtime_error, sizes are capped.
 #include <array>
 #include <string>
@@ -45,12 +50,18 @@ ImageProcessorConfig parse_image_processor_config(const std::string& json_text, 
 // Reads <dir>/preprocessor_config.json when it exists (*found tells), else the defaults.
 ImageProcessorConfig read_image_processor_config(const std::string& dir, ProcessorFamily family, int image_size, bool* found = nullptr);
 
-// Size after the resize step for a width x height image (HF get_resize_output_image_size); returns {width, height}.
+// Size after the resize step for a width x height image (HF get_resize_output_image_size); returns {width, height}. Throws
+// std::runtime_error when a side would not fit in an int (an absurd aspect ratio). It can be far larger than anything that is
+// ever built: with a centre crop only the crop's pixels are computed (resize_window), so a 1 x 2500 banner is processed like
+// transformers does (resize to 224 x 560000, crop 224 x 224) in the memory of the crop.
 std::pair<int, int> processor_resized_size(int width, int height, const ImageProcessorConfig& c);
 // RGBA over white exactly like PIL.Image.alpha_composite(white, img).convert("RGB"); gray -> RGB by replication.
 Image convert_to_rgb_like_pillow(const Image& img);
 // HF's center_crop on an interleaved image (zero padding when smaller than the crop).
 Image hf_center_crop(const Image& img, int crop_height, int crop_width);
+// Every setting that changes pixel_values as one canonical line (for the tag of a model: vectors made with other settings
+// are not comparable).
+std::string describe_image_processor(const ImageProcessorConfig& c);
 // Whole pipeline: -> float32 [3, H, W].
 Tensor process_image(const Image& img, const ImageProcessorConfig& c);
 // Output {H, W} of process_image for a width x height input.

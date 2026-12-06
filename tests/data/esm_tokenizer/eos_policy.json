@@ -1,0 +1,402 @@
+{
+ "vocab": [
+  "<cls>",
+  "<pad>",
+  "<eos>",
+  "<unk>",
+  "L",
+  "A",
+  "G",
+  "V",
+  "S",
+  "E",
+  "R",
+  "T",
+  "I",
+  "D",
+  "P",
+  "K",
+  "Q",
+  "N",
+  "F",
+  "Y",
+  "M",
+  "H",
+  "W",
+  "C",
+  "X",
+  "B",
+  "U",
+  "Z",
+  "O",
+  ".",
+  "-",
+  "<null_1>",
+  "<mask>"
+ ],
+ "combos": [
+  {
+   "name": "nothing at all",
+   "tokenizer_config": null,
+   "special_tokens_map": null,
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "NT v1: tokenizer_config null, map without eos",
+   "tokenizer_config": {
+    "eos_token": null,
+    "model_max_length": 1000,
+    "tokenizer_class": "EsmTokenizer"
+   },
+   "special_tokens_map": {
+    "cls_token": "<cls>",
+    "mask_token": "<mask>",
+    "pad_token": "<pad>",
+    "unk_token": "<unk>"
+   },
+   "eos_token": null,
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "ids_empty": [
+    0
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "ESM-2: config without eos, map with eos",
+   "tokenizer_config": {
+    "model_max_length": 1000000000000000019884624838656,
+    "tokenizer_class": "EsmTokenizer"
+   },
+   "special_tokens_map": {
+    "cls_token": "<cls>",
+    "eos_token": "<eos>",
+    "mask_token": "<mask>",
+    "pad_token": "<pad>",
+    "unk_token": "<unk>"
+   },
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "config null, map says <eos>: the map wins",
+   "tokenizer_config": {
+    "eos_token": null
+   },
+   "special_tokens_map": {
+    "cls_token": "<cls>",
+    "eos_token": "<eos>",
+    "mask_token": "<mask>",
+    "pad_token": "<pad>",
+    "unk_token": "<unk>"
+   },
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "map without eos, no config",
+   "tokenizer_config": null,
+   "special_tokens_map": {
+    "cls_token": "<cls>",
+    "mask_token": "<mask>",
+    "pad_token": "<pad>",
+    "unk_token": "<unk>"
+   },
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "config string <eos>, map without eos",
+   "tokenizer_config": {
+    "eos_token": "<eos>"
+   },
+   "special_tokens_map": {
+    "cls_token": "<cls>",
+    "mask_token": "<mask>",
+    "pad_token": "<pad>",
+    "unk_token": "<unk>"
+   },
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "config AddedToken dict",
+   "tokenizer_config": {
+    "eos_token": {
+     "content": "<eos>",
+     "__type": "AddedToken"
+    }
+   },
+   "special_tokens_map": null,
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "config names another token",
+   "tokenizer_config": {
+    "eos_token": "<null_1>"
+   },
+   "special_tokens_map": null,
+   "eos_token": "<null_1>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    31
+   ],
+   "ids_empty": [
+    0,
+    31
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    31
+   ]
+  },
+  {
+   "name": "map null alone",
+   "tokenizer_config": null,
+   "special_tokens_map": {
+    "eos_token": null
+   },
+   "eos_token": null,
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "ids_empty": [
+    0
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "empty config",
+   "tokenizer_config": {},
+   "special_tokens_map": null,
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "map names another token",
+   "tokenizer_config": null,
+   "special_tokens_map": {
+    "eos_token": "<null_1>"
+   },
+   "eos_token": "<null_1>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    31
+   ],
+   "ids_empty": [
+    0,
+    31
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    31
+   ]
+  },
+  {
+   "name": "config another token, map <eos>: the map wins",
+   "tokenizer_config": {
+    "eos_token": "<null_1>"
+   },
+   "special_tokens_map": {
+    "eos_token": "<eos>"
+   },
+   "eos_token": "<eos>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    2
+   ],
+   "ids_empty": [
+    0,
+    2
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    2
+   ]
+  },
+  {
+   "name": "config <eos>, map null: the map wins",
+   "tokenizer_config": {
+    "eos_token": "<eos>"
+   },
+   "special_tokens_map": {
+    "eos_token": null
+   },
+   "eos_token": null,
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "ids_empty": [
+    0
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "config null, map another token",
+   "tokenizer_config": {
+    "eos_token": null
+   },
+   "special_tokens_map": {
+    "eos_token": "<null_1>"
+   },
+   "eos_token": "<null_1>",
+   "ids_LAG": [
+    0,
+    4,
+    5,
+    6,
+    31
+   ],
+   "ids_empty": [
+    0,
+    31
+   ],
+   "ids_LAG_cut3": [
+    0,
+    4,
+    31
+   ]
+  }
+ ]
+}

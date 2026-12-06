@@ -45,7 +45,7 @@ std::string str_field(const io::Json& j, const char* key) {
 
 }  // namespace
 
-int EsmConfig::max_tokens() const { return std::min(1024, max_pos - pad_id - 1); }
+int EsmConfig::max_tokens() const { return std::min(kMaxRowTokens, max_pos - pad_id - 1); }
 
 EsmConfig parse_esm_config(const std::string& text) {
   const io::Json j = io::parse_json(text);
@@ -94,7 +94,7 @@ EsmConfig parse_esm_config(const std::string& text) {
   if (c.pad_id >= c.vocab) fail("config.json: pad_token_id is outside the vocabulary");
   if (c.mask_id >= c.vocab) fail("config.json: mask_token_id is outside the vocabulary");
   if (c.token_dropout && c.mask_id < 0) fail("config.json: token_dropout needs mask_token_id");
-  if (c.max_tokens() < 3) fail("config.json: max_position_embeddings is too small for <cls>, a residue and <eos>");
+  if (c.max_tokens() < 2) fail("config.json: max_position_embeddings is too small for <cls> and a residue");
   return c;
 }
 

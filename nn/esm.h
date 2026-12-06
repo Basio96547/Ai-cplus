@@ -45,9 +45,17 @@ struct EsmConfig {
   int lm_rows = 0;
 
   int head_dim() const { return hidden / heads; }
-  // Longest token row (with <cls> and <eos>) the checkpoint was built for: absolute positions available after the padding
-  // offset (1024 for ESM-2, 1000 for Nucleotide Transformer), never more than the OpenCL attention kernel handles.
+  // The OpenCL attention kernel (attn_bidir) handles at most this many positions per row; the CPU executor is held to the same
+  // limit so that both devices accept the same inputs.
+  static constexpr int kMaxRowTokens = 1024;
+  // Default row length (with <cls> and, where the tokenizer adds one, <eos>) the checkpoint was built for: the positions
+  // max_position_embeddings leaves after the padding offset (1024 for ESM-2, 1000 for Nucleotide Transformer), never more than
+  // kMaxRowTokens. This is the length the usual HF recipe (truncation=True, max_length=...) uses; a rotary model has no
+  // position table, so for it this is only the default, see hard_max_tokens().
   int max_tokens() const;
+  // Longest row the model can be run on: the position table for absolute positions (more would read outside it), kMaxRowTokens
+  // for rotary models (HF runs a rotary model at any length; max_position_embeddings only says what it was trained on).
+  int hard_max_tokens() const { return rotary ? kMaxRowTokens : max_tokens(); }
 };
 
 // Reads config.json. Throws std::runtime_error for anything the encoder does not implement.

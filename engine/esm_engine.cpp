@@ -129,7 +129,7 @@ struct EsmEngine::Impl {
   Impl(const std::string& d, EsmBackend b, EsmOptions o)
       : dir(d), cfg(nn::read_esm_config(d)), tok(io::EsmTokenizer::from_dir(d)), backend(std::move(b)), opt(std::move(o)) {
     if (!backend.make) fail("no backend");
-    if (tok.vocab_size() > cfg.vocab) fail("vocab.txt has " + std::to_string(tok.vocab_size()) + " tokens but the model's embedding table has " + std::to_string(cfg.vocab) + " rows");
+    check_vocabulary();
     if (cfg.token_dropout && tok.mask_id() != cfg.mask_id) fail("config.json mask_token_id " + std::to_string(cfg.mask_id) + " is not the id of <mask> in vocab.txt (" + std::to_string(tok.mask_id()) + ")");
     if (!cfg.rotary && tok.pad_id() != cfg.pad_id) fail("config.json pad_token_id " + std::to_string(cfg.pad_id) + " is not the id of <pad> in vocab.txt (" + std::to_string(tok.pad_id()) + ")");
     weights = std::make_unique<nn::EsmWeights>(d + "/model.safetensors", cfg);
@@ -144,17 +144,60 @@ struct EsmEngine::Impl {
     structural = tok.structural_ids();
     structural.resize(static_cast<size_t>(cfg.vocab), 0);
     if (opt.rows < 3) fail("rows must be at least 3");
-    const int limit = cfg.max_tokens();
-    max_tokens = opt.max_tokens > 0 ? std::min(opt.max_tokens, limit) : limit;
-    if (!cfg.rotary && opt.max_tokens > limit) fail("max_tokens " + std::to_string(opt.max_tokens) + " exceeds the model's " + std::to_string(limit) + " absolute positions");
-    if (max_tokens < 3) fail("max_tokens must be at least 3 (<cls>, one residue, <eos>)");
+    const int hard = cfg.hard_max_tokens();
+    if (opt.max_tokens > hard)
+      fail("max_tokens " + std::to_string(opt.max_tokens) + " exceeds the " + std::to_string(hard) +
+           (cfg.rotary ? " positions one attention kernel handles per row" : " absolute positions of the model (max_position_embeddings " + std::to_string(cfg.max_pos) + " minus the padding offset)"));
+    max_tokens = opt.max_tokens > 0 ? opt.max_tokens : cfg.max_tokens();
+    if (max_tokens < tok.num_specials() + 1) fail("max_tokens must be at least " + std::to_string(tok.num_specials() + 1) + " (" + (tok.has_eos() ? "<cls>, one residue, <eos>" : "<cls> and one residue") + ")");
     if (opt.window_stride < 0) fail("window_stride must not be negative");
-    if (!opt.buckets.empty()) bucket_lens = opt.buckets;
-    else { for (int l = 16; l < max_tokens; l *= 2) bucket_lens.push_back(l); }
-    bucket_lens.erase(std::remove_if(bucket_lens.begin(), bucket_lens.end(), [&](int l) { return l < 3 || l > max_tokens; }), bucket_lens.end());
-    bucket_lens.push_back(max_tokens);
-    std::sort(bucket_lens.begin(), bucket_lens.end());
-    bucket_lens.erase(std::unique(bucket_lens.begin(), bucket_lens.end()), bucket_lens.end());
+    if (opt.single_bucket) bucket_lens = {max_tokens};
+    else {
+      if (!opt.buckets.empty()) bucket_lens = opt.buckets;
+      else { for (int l = 16; l < max_tokens; l *= 2) bucket_lens.push_back(l); }
+      bucket_lens.erase(std::remove_if(bucket_lens.begin(), bucket_lens.end(), [&](int l) { return l < 3 || l > max_tokens; }), bucket_lens.end());
+      bucket_lens.push_back(max_tokens);
+      std::sort(bucket_lens.begin(), bucket_lens.end());
+      bucket_lens.erase(std::unique(bucket_lens.begin(), bucket_lens.end()), bucket_lens.end());
+    }
+  }
+
+  // The vocabulary and the embedding table must agree on every id the engine can feed. The NT v1 vocabulary lists <eos> and <bos>
+  // behind the end of its 4105-row table (its tokenizer never emits them); control tokens like that are tolerated, any other token
+  // without a row means vocab.txt belongs to another model. A text that spells such a token out is refused when it is encoded.
+  void check_vocabulary() const {
+    const int rows = cfg.vocab;
+    for (int i = rows; i < tok.vocab_size(); ++i) {
+      const std::string& t = tok.token(i);
+      const bool control = t.size() >= 3 && t.front() == '<' && t.back() == '>';
+      if (!control) fail("vocab.txt has " + std::to_string(tok.vocab_size()) + " tokens but the model's embedding table has " + std::to_string(rows) + " rows (token " + std::to_string(i) + " \"" + t + "\" has no row)");
+    }
+    const std::pair<const char*, int> needed[] = {{"<cls>", tok.cls_id()}, {"<pad>", tok.pad_id()}, {"<mask>", tok.mask_id()}, {"<unk>", tok.unk_id()}, {"the end token", tok.eos_id()}};
+    for (const auto& [name, id] : needed)
+      if (id >= rows) fail(std::string(name) + " is id " + std::to_string(id) + " in vocab.txt but the model's embedding table has only " + std::to_string(rows) + " rows");
+  }
+
+  // Token ids of a text without specials; a token that has no embedding row (see check_vocabulary) is refused by name.
+  std::vector<int> encode_checked(const std::string& text) const {
+    std::vector<int> t = tok.encode(prepare(text), 0, false);
+    for (int id : t)
+      if (id >= cfg.vocab) fail("the text contains the token " + tok.token(id) + " (id " + std::to_string(id) + "), which has no row in the model's embedding table of " + std::to_string(cfg.vocab) + " rows");
+    return t;
+  }
+
+  // The row around residues [a, b): <cls> residues and, if the tokenizer uses one, the end token.
+  std::vector<int> make_row(const std::vector<int>& t, int a, int b) const {
+    std::vector<int> row;
+    row.reserve(static_cast<size_t>(b - a) + 2);
+    row.push_back(tok.cls_id());
+    row.insert(row.end(), t.begin() + a, t.begin() + b);
+    if (tok.has_eos()) row.push_back(tok.eos_id());
+    return row;
+  }
+
+  int window_stride() const {
+    const int W = max_tokens - tok.num_specials();
+    return opt.window_stride > 0 ? std::min(opt.window_stride, W) : std::max(1, W / 2);
   }
 
   int bucket_for(size_t tokens) const {
@@ -179,24 +222,32 @@ struct EsmEngine::Impl {
     std::vector<int> keep = {s->model.pooled, s->model.hidden_out};
     if (s->model.logits >= 0) keep.push_back(s->model.logits);
     Program prog = compile(s->model.g, s->model.pooled, keep, backend.align_floats, false);
-    s->dev = backend.make(std::move(prog));
-    for (const auto& [name, id] : s->model.params) {
-      const auto& shape = s->model.g.node(id).shape;
-      s->dev->set_param(id, weights->param(name, shape));
-      s->bytes += static_cast<size_t>(numel_of(shape)) * sizeof(float);
-    }
-    s->used = ++clock;
-    ++stats.graphs_built;
-    // keep what fits the budget: drop the least recently used graphs first (never the one just built)
-    size_t total = s->bytes;
-    for (const auto& kv : slots) total += kv.second->bytes;
-    while (total > opt.weight_budget_mb * (1u << 20) && !slots.empty()) {
+    // What the graph will hold on the device: a private copy of every weight (the programs cannot share parameter buffers) and
+    // the planned activation arena. Older graphs are dropped BEFORE the device allocates, so the peak is the budget, not the
+    // budget plus one graph.
+    for (const auto& [name, id] : s->model.params) s->bytes += static_cast<size_t>(numel_of(s->model.g.node(id).shape)) * sizeof(float);
+    s->bytes += prog.plan.arena_floats * sizeof(float);
+    const size_t budget = opt.weight_budget_mb * (static_cast<size_t>(1) << 20);
+    while (!slots.empty() && resident_bytes() + s->bytes > budget) {
       auto victim = slots.begin();
       for (auto i2 = slots.begin(); i2 != slots.end(); ++i2) if (i2->second->used < victim->second->used) victim = i2;
-      total -= victim->second->bytes;
       slots.erase(victim);
     }
-    return *slots.emplace(key, std::move(s)).first->second;
+    s->dev = backend.make(std::move(prog));
+    for (const auto& [name, id] : s->model.params) s->dev->set_param(id, weights->param(name, s->model.g.node(id).shape));
+    s->used = ++clock;
+    ++stats.graphs_built;
+    Slot& ref = *slots.emplace(key, std::move(s)).first->second;
+    stats.graphs_resident = slots.size();
+    stats.resident_bytes = resident_bytes();
+    stats.peak_resident_bytes = std::max(stats.peak_resident_bytes, stats.resident_bytes);
+    return ref;
+  }
+
+  size_t resident_bytes() const {
+    size_t total = 0;
+    for (const auto& kv : slots) total += kv.second->bytes;
+    return total;
   }
 
   struct RowOut { Tensor pooled, hidden, logits; };
@@ -234,7 +285,7 @@ struct EsmEngine::Impl {
     if (!one_letter_vocab()) fail("masked-marginal scoring needs a one-token-per-residue vocabulary (protein models); this vocabulary uses multi-letter tokens (DNA k-mers)");
     if (cfg.mask_id < 0 && tok.mask_id() < 0) fail("no <mask> token");
     const int mask = tok.mask_id();
-    const int L = static_cast<int>(ids.size()), W = max_tokens - 2;
+    const int L = static_cast<int>(ids.size()), W = max_tokens - tok.num_specials();
     struct Row { std::vector<int> row; int tok_idx; };
     std::vector<Row> rows;
     for (int p : positions) {
@@ -244,7 +295,7 @@ struct EsmEngine::Impl {
       Row r;
       r.row.push_back(tok.cls_id());
       for (int i = start; i < end; ++i) r.row.push_back(i == p ? mask : ids[static_cast<size_t>(i)]);
-      r.row.push_back(tok.eos_id());
+      if (tok.has_eos()) r.row.push_back(tok.eos_id());
       r.tok_idx = 1 + p - start;
       rows.push_back(std::move(r));
     }
@@ -313,40 +364,65 @@ static std::string weights_fingerprint(const std::string& path, uintmax_t size) 
   return hex;
 }
 
+// Hash of everything besides the weights that decides the numbers: the fields of config.json the encoder reads (parsed, so
+// irrelevant keys like _name_or_path or transformers_version do not matter), the vocabulary and the end-token policy.
+static std::string structure_fingerprint(const nn::EsmConfig& c, const io::EsmTokenizer& tok) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](const void* p, size_t n) {
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+  };
+  auto mix_int = [&](long long v) { mix(&v, sizeof v); };
+  auto mix_float = [&](float v) { mix(&v, sizeof v); };
+  for (int v : {c.vocab, c.hidden, c.layers, c.heads, c.inter, c.max_pos, c.pad_id, c.mask_id, static_cast<int>(c.rotary), static_cast<int>(c.emb_ln_before), static_cast<int>(c.token_dropout), tok.eos_id()}) mix_int(v);
+  mix_float(c.ln_eps);
+  mix_float(c.rope_theta);
+  mix_float(c.mask_ratio_train);
+  for (int i = 0; i < tok.vocab_size(); ++i) {
+    const std::string& t = tok.token(i);
+    mix(t.data(), t.size());
+    const char sep = '\n';
+    mix(&sep, 1);
+  }
+  char hex[17];
+  std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+  return hex;
+}
+
 std::string EsmEngine::tag() const {
   std::error_code ec;
   const auto size = fs::file_size(p_->dir + "/model.safetensors", ec);
   const std::string fp = ec ? "0" : weights_fingerprint(p_->dir + "/model.safetensors", size);
-  return "esm|" + fs::path(p_->dir).filename().string() + "|" + std::to_string(p_->cfg.hidden) + "x" + std::to_string(p_->cfg.layers) + "|len" + std::to_string(p_->max_tokens) + "|" +
-         (p_->opt.long_mode == EsmOptions::Long::Window ? "window" : "truncate") + (p_->opt.uppercase ? "|upper" : "|asis") + (p_->opt.normalize ? "|unit" : "|raw") + "|" + std::to_string(ec ? 0 : size) + "|" + fp;
+  const Impl& m = *p_;
+  // No folder name: the identity of a model is its content (weights fingerprint + configuration + vocabulary), so a renamed or
+  // moved folder, or "--model dir/" with a trailing slash, still finds its caches and heads.
+  std::string mode = "truncate";
+  if (m.opt.long_mode == EsmOptions::Long::Window) mode = "window" + std::to_string(m.window_stride());  // the stride in effect: 0 and "half a window" are the same run
+  return "esm|" + std::to_string(m.cfg.hidden) + "x" + std::to_string(m.cfg.layers) + "|len" + std::to_string(m.max_tokens) + "|" + mode + (m.opt.uppercase ? "|upper" : "|asis") +
+         (m.opt.normalize ? "|unit" : "|raw") + (m.tok.has_eos() ? "|eos" : "|noeos") + "|" + std::to_string(ec ? 0 : size) + "|" + fp + "-" + structure_fingerprint(m.cfg, m.tok);
 }
 
-std::vector<int> EsmEngine::encode_residues(const std::string& text) const { return p_->tok.encode(p_->prepare(text), 0, false); }
+std::vector<int> EsmEngine::encode_residues(const std::string& text) const { return p_->encode_checked(text); }
 
 std::vector<EsmEmbedding> EsmEngine::embed(const std::vector<std::string>& texts, nn::EsmPool pooling, bool per_residue) {
   Impl& m = *p_;
   const size_t N = texts.size(), H = static_cast<size_t>(m.cfg.hidden);
   std::vector<EsmEmbedding> out(N);
-  const int W = m.max_tokens - 2;
+  const int specials = m.tok.num_specials(), W = m.max_tokens - specials;
   struct Job { size_t item; int begin; std::vector<int> ids; };
   std::vector<Job> jobs;
   std::vector<int> windows(N, 0);
-  std::vector<std::vector<int>> all_tokens(N);
   for (size_t i = 0; i < N; ++i) {
-    const std::vector<int> t = m.tok.encode(m.prepare(texts[i]), 0, false);
+    const std::vector<int> t = m.encode_checked(texts[i]);
     out[i].original_tokens = static_cast<int>(t.size());
     auto add = [&](int begin, int end) {
-      Job j{i, begin, {}};
-      j.ids.push_back(m.tok.cls_id());
-      j.ids.insert(j.ids.end(), t.begin() + begin, t.begin() + end);
-      j.ids.push_back(m.tok.eos_id());
-      jobs.push_back(std::move(j));
+      jobs.push_back(Job{i, begin, m.make_row(t, begin, end)});
       ++windows[i];
     };
     if (static_cast<int>(t.size()) <= W) { add(0, static_cast<int>(t.size())); out[i].tokens = static_cast<int>(t.size()); }
     else if (m.opt.long_mode == EsmOptions::Long::Truncate) { add(0, W); out[i].tokens = W; out[i].truncated = true; }
     else {
-      const int stride = m.opt.window_stride > 0 ? std::min(m.opt.window_stride, W) : std::max(1, W / 2);
+      const int stride = m.window_stride();
       const int n = static_cast<int>(t.size());
       for (int s = 0;; s += stride) {
         const int begin = std::min(s, n - W);
@@ -355,6 +431,8 @@ std::vector<EsmEmbedding> EsmEngine::embed(const std::vector<std::string>& texts
       }
       out[i].tokens = n;
     }
+    out[i].windows = windows[i];
+    out[i].pool_all_is_residue_mean = windows[i] > 1 && pooling == nn::EsmPool::MeanAll;
   }
   // merged per-residue state of windowed items
   std::unordered_map<size_t, Tensor> acc;
@@ -377,7 +455,7 @@ std::vector<EsmEmbedding> EsmEngine::embed(const std::vector<std::string>& texts
     for (size_t b = 0; b < who.size(); ++b) {
       const Job& job = jobs[who[b]];
       const size_t item = job.item;
-      const int nres = static_cast<int>(job.ids.size()) - 2;
+      const int nres = static_cast<int>(job.ids.size()) - specials;
       const bool windowed = windows[item] > 1;
       Tensor rows_t;
       if ((per_residue || windowed) && nres > 0) rows_t = s.dev->read_rows(s.model.hidden_out, static_cast<int64_t>(b) * seq + 1, nres);
@@ -427,7 +505,7 @@ std::vector<EsmEmbedding> EsmEngine::embed(const std::vector<std::string>& texts
 
 Tensor EsmEngine::masked_marginals(const std::string& sequence) {
   Impl& m = *p_;
-  const std::vector<int> ids = m.tok.encode(m.prepare(sequence), 0, false);
+  const std::vector<int> ids = m.encode_checked(sequence);
   const int L = static_cast<int>(ids.size());
   if (L == 0) return Tensor();
   std::vector<int> pos(static_cast<size_t>(L));
@@ -440,7 +518,7 @@ Tensor EsmEngine::masked_marginals(const std::string& sequence) {
 
 std::vector<double> EsmEngine::score_variants(const std::string& wild_type, const std::vector<std::string>& variants) {
   Impl& m = *p_;
-  const std::vector<int> ids = m.tok.encode(m.prepare(wild_type), 0, false);
+  const std::vector<int> ids = m.encode_checked(wild_type);
   std::vector<std::vector<EsmMutation>> parsed;
   std::vector<int> need;
   for (const std::string& v : variants) {
@@ -481,16 +559,32 @@ std::vector<std::string> esm2_alphabet() {
   return v;
 }
 
+std::vector<std::string> nt_v1_vocabulary() {
+  std::vector<std::string> v = {"<unk>", "<pad>", "<mask>", "<cls>"};
+  const std::string acgt = "ATCG";  // the order of the real vocab.txt
+  for (char a : acgt) for (char b : acgt) for (char c : acgt) for (char d : acgt) for (char e : acgt) for (char f : acgt) v.push_back(std::string{a, b, c, d, e, f});
+  for (const char* t : {"A", "T", "C", "G", "N", "<eos>", "<bos>"}) v.emplace_back(t);
+  return v;
+}
+
 void write_random_esm_model(const std::string& dir, const EsmRandomSpec& sp) {
   fs::create_directories(dir);
-  std::vector<std::string> vocab = sp.vocab.empty() ? esm2_alphabet() : sp.vocab;
-  const int V = static_cast<int>(vocab.size()), H = sp.hidden;
+  std::vector<std::string> vocab = !sp.vocab.empty() ? sp.vocab : sp.nt_v1 ? nt_v1_vocabulary() : esm2_alphabet();
+  // NT v1: the table has no rows for the last two vocabulary lines (<eos>, <bos>)
+  const int V = static_cast<int>(vocab.size()) - (sp.nt_v1 ? 2 : 0), H = sp.hidden;
+  if (V < 2) throw std::invalid_argument("write_random_esm_model: the vocabulary is too small");
   if (sp.heads < 1 || H % sp.heads || (sp.rotary && (H / sp.heads) % 2)) throw std::invalid_argument("write_random_esm_model: hidden must be a multiple of heads (even head size for rotary)");
   int mask_id = -1;
   for (int i = 0; i < V; ++i) if (vocab[static_cast<size_t>(i)] == "<mask>") mask_id = i;
   {
     std::ofstream f(dir + "/vocab.txt");
-    for (const std::string& t : vocab) f << t << "\n";
+    for (size_t i = 0; i < vocab.size(); ++i) f << vocab[i] << (sp.nt_v1 && i + 1 == vocab.size() ? "" : "\n");  // the real file has no final newline
+  }
+  if (sp.nt_v1) {  // as in InstaDeepAI/nucleotide-transformer-*: no end token
+    std::ofstream t(dir + "/tokenizer_config.json");
+    t << "{\n  \"clean_up_tokenization_spaces\": true,\n  \"eos_token\": null,\n  \"model_max_length\": 1000,\n  \"tokenizer_class\": \"EsmTokenizer\"\n}\n";
+    std::ofstream m(dir + "/special_tokens_map.json");
+    m << "{\n  \"cls_token\": \"<cls>\",\n  \"mask_token\": \"<mask>\",\n  \"pad_token\": \"<pad>\",\n  \"unk_token\": \"<unk>\"\n}\n";
   }
   {
     std::ofstream f(dir + "/config.json");

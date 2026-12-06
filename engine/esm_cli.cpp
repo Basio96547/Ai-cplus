@@ -62,7 +62,7 @@ struct Opts {
 
 struct Spec { std::vector<std::string> values, flags; };
 
-const std::vector<std::string> kModelValues = {"model", "gpu-share", "slice-ms", "rows", "max-tokens", "long", "stride", "pool", "weight-budget-mb"};
+const std::vector<std::string> kModelValues = {"model", "gpu-share", "slice-ms", "rows", "max-tokens", "long", "stride", "pool", "weight-budget-mb", "buckets"};
 const std::vector<std::string> kModelFlags = {"cpu", "no-uppercase", "normalize"};
 
 Spec spec_of(const std::string& cmd) {
@@ -78,7 +78,7 @@ Spec spec_of(const std::string& cmd) {
     s.flags.insert(s.flags.end(), {"no-standardize"});
   } else if (cmd == "esm-predict") { add_model(); s.values.insert(s.values.end(), {"head", "input", "out"}); s.flags.insert(s.flags.end(), {"ignore-tag"}); }
   else if (cmd == "esm-score") { add_model(); s.values.insert(s.values.end(), {"sequence", "fasta", "variants", "variants-file", "out"}); s.flags.insert(s.flags.end(), {"scan"}); }
-  else if (cmd == "esm-make-tiny") { s.values = {"out", "hidden", "layers", "heads", "inter", "seed", "max-pos"}; s.flags = {"dna", "absolute", "no-lm-head"}; }
+  else if (cmd == "esm-make-tiny") { s.values = {"out", "hidden", "layers", "heads", "inter", "seed", "max-pos"}; s.flags = {"dna", "nt", "absolute", "no-lm-head"}; }
   else if (cmd == "esm-make-data") { s.values = {"out", "n", "len", "task", "seed"}; }
   return s;
 }
@@ -142,7 +142,22 @@ void open_engine(const Opts& o, Device& d) {
   eo.uppercase = !o.flag("no-uppercase");
   eo.normalize = o.flag("normalize");
   eo.window_stride = o.integer("stride", 0, 0, 1 << 20);
-  eo.weight_budget_mb = static_cast<size_t>(o.integer("weight-budget-mb", 1536, 16, 1 << 20));
+  eo.weight_budget_mb = static_cast<size_t>(o.integer("weight-budget-mb", static_cast<int>(eo.weight_budget_mb), 0, 1 << 20));
+  if (o.has("buckets")) {  // "single" = one graph of max-tokens rows (one copy of the weights), or a comma list of row lengths
+    const std::string b = o.str("buckets");
+    if (b == "single") eo.single_bucket = true;
+    else {
+      std::string cur;
+      for (char c : b + ",") {
+        if (c != ',') { cur.push_back(c); continue; }
+        char* end = nullptr;
+        const long v = std::strtol(cur.c_str(), &end, 10);
+        if (cur.empty() || end != cur.c_str() + cur.size() || v < 3 || v > nn::EsmConfig::kMaxRowTokens) fail("--buckets must be \"single\" or a comma list of row lengths between 3 and " + std::to_string(nn::EsmConfig::kMaxRowTokens) + ", not \"" + b + "\"");
+        eo.buckets.push_back(static_cast<int>(v));
+        cur.clear();
+      }
+    }
+  }
   const std::string lm = o.str("long", "truncate");
   if (lm == "truncate") eo.long_mode = EsmOptions::Long::Truncate;
   else if (lm == "window") eo.long_mode = EsmOptions::Long::Window;
@@ -175,7 +190,7 @@ std::string cli_tag(const Opts& o, const EsmEngine& e) { return e.tag() + "|pool
 
 struct Embedded {
   std::vector<EsmEmbedding> items;
-  size_t truncated = 0, tokens = 0;
+  size_t truncated = 0, tokens = 0, pool_all_windowed = 0;
   double seconds = 0;
 };
 
@@ -191,6 +206,7 @@ Embedded embed_records(EsmEngine& e, const std::vector<Rec>& recs, nn::EsmPool p
     std::vector<EsmEmbedding> part = e.embed(texts, pool, per_residue);
     for (EsmEmbedding& p : part) {
       out.truncated += p.truncated;
+      out.pool_all_windowed += p.pool_all_is_residue_mean;
       out.tokens += static_cast<size_t>(p.tokens);
       out.items.push_back(std::move(p));
     }
@@ -209,6 +225,8 @@ void print_embed_summary(const Embedded& em, size_t n, const EsmEngine& e) {
   std::printf("%zu sequences, %zu tokens in %.2fs (%.1f sequences/s; the first run includes kernel compilation), %zu graphs built, peak memory %.0f MB\n", n, em.tokens, em.seconds,
               em.seconds > 0 ? static_cast<double>(n) / em.seconds : 0.0, e.stats().graphs_built, peak_rss_mb());
   if (em.truncated) std::printf("note: %zu sequences were longer than %d tokens and were cut (use --long window to embed all of them)\n", em.truncated, e.max_tokens());
+  if (em.pool_all_windowed)
+    std::printf("note: %zu sequences were embedded in overlapping windows; for them --pool all is the mean over residues (the <cls> and end token of every window cannot be merged), the same as --pool mean\n", em.pool_all_windowed);
 }
 
 std::ofstream open_out(const std::string& path) {
@@ -497,7 +515,15 @@ int cmd_make_tiny(const Opts& o) {
   sp.seed = static_cast<uint64_t>(o.integer("seed", 1, 0, 1 << 30));
   sp.rotary = !o.flag("absolute");
   sp.lm_head = !o.flag("no-lm-head");
-  if (o.flag("dna")) {  // Nucleotide-Transformer-like vocabulary with 3-mers (the real one uses 6-mers)
+  if (o.flag("nt")) {  // the real Nucleotide Transformer v1 layout: 4107-line vocab.txt over a 4105-row table, no end token, absolute positions
+    if (o.flag("dna")) fail("give --nt or --dna, not both");
+    sp.nt_v1 = true;
+    sp.rotary = false;
+    sp.token_dropout = true;
+    sp.max_pos = o.integer("max-pos", 1002, 8, 1 << 14);
+    sp.ln_eps = 1e-12f;
+  }
+  if (o.flag("dna")) {  // a small DNA vocabulary with 3-mers and an invented layout (quick tests; --nt is the real 6-mer layout)
     sp.vocab = {"<unk>", "<pad>", "<mask>", "<cls>", "<eos>", "<bos>"};
     const std::string acgt = "ACGT";
     for (char a : acgt) for (char b : acgt) for (char c : acgt) sp.vocab.push_back(std::string{a, b, c});
@@ -505,7 +531,7 @@ int cmd_make_tiny(const Opts& o) {
     sp.token_dropout = false;
   }
   write_random_esm_model(o.need("out"), sp);
-  std::printf("wrote a random %s model (hidden %d, %d layers, %d heads) to %s\n", o.flag("dna") ? "DNA" : "protein", sp.hidden, sp.layers, sp.heads, o.need("out").c_str());
+  std::printf("wrote a random %s model (hidden %d, %d layers, %d heads) to %s\n", o.flag("nt") ? "Nucleotide Transformer v1 layout" : o.flag("dna") ? "DNA (3-mer)" : "protein", sp.hidden, sp.layers, sp.heads, o.need("out").c_str());
   return 0;
 }
 
@@ -548,13 +574,17 @@ void print_help() {
       "                 [--epochs N] [--lr X] [--wd X] [--batch N] [--val-fraction X] [--patience N] [--seed N] [--no-standardize]\n"
       "  esm-predict    --model DIR --head HEAD.safetensors --input FILE [--out FILE.tsv] [--ignore-tag]\n"
       "  esm-score      --model DIR (--sequence SEQ | --fasta FILE) (--variants A12G,K45R:L7P | --variants-file FILE | --scan) [--out FILE.tsv]\n"
-      "  esm-make-tiny  --out DIR [--hidden N] [--layers N] [--heads N] [--inter N] [--dna] [--absolute] [--no-lm-head]\n"
+      "  esm-make-tiny  --out DIR [--hidden N] [--layers N] [--heads N] [--inter N] [--nt | --dna] [--absolute] [--no-lm-head]\n"
       "  esm-make-data  --out FILE.tsv [--n N] [--len N] [--task classify|regress] [--seed N]\n"
       "model options (embed / train-head / predict / score): [--pool mean|cls|all] [--long truncate|window] [--stride N] [--max-tokens N] [--rows N] [--normalize]\n"
-      "                 [--no-uppercase] [--cpu] [--gpu-share X] [--slice-ms X] [--weight-budget-mb N]\n"
+      "                 [--no-uppercase] [--cpu] [--gpu-share X] [--slice-ms X] [--weight-budget-mb N (default 512)] [--buckets single|N,N,...]\n"
       "input: FASTA (\">name [label]\") or lines \"sequence\", \"name<TAB>sequence\"; training data \"label<TAB>sequence\"\n"
-      "--pool mean = mean over residues (without <cls>/<eos>), cls = the <cls> vector, all = mean over every token; sequences longer than the model's row\n"
-      "limit (1024 tokens for ESM-2) are truncated unless --long window is given. Variant scores are masked marginals log p(mut) - log p(wt), higher = preferred.\n");
+      "--pool mean = mean over residues (without <cls>/<eos>), cls = the <cls> vector, all = mean over every token (a sequence embedded in several --long window\n"
+      "windows has no such mean: it gets the mean over residues, and a note says so); sequences longer than the model's row limit (1024 tokens for ESM-2, 1000 for\n"
+      "Nucleotide Transformer; --max-tokens may raise it for a rotary model up to 1024, never beyond the position table of an absolute one) are truncated unless\n"
+      "--long window is given. Nucleotide Transformer v1 rows have no <eos>, as in its tokenizer. Every length bucket is a graph with its own copy of the weights:\n"
+      "--weight-budget-mb caps what the cached graphs hold (older ones are dropped first), --buckets single uses one graph of --max-tokens rows (least memory).\n"
+      "Variant scores are masked marginals log p(mut) - log p(wt), higher = preferred.\n");
 }
 
 }  // namespace

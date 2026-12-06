@@ -1,6 +1,7 @@
 #include "io/esm_tokenizer.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 
 #include "io/json.h"
@@ -84,20 +85,57 @@ std::vector<std::string> split_vocab_lines(const std::string& text) {
 
 }  // namespace
 
-EsmTokenizer EsmTokenizer::from_file(const std::string& path) { return from_text(read_file(path)); }
-EsmTokenizer EsmTokenizer::from_dir(const std::string& dir) { return from_file(dir + "/vocab.txt"); }
-EsmTokenizer EsmTokenizer::from_text(const std::string& text) {
+// "eos_token" of one JSON text: absent -> nullopt-like (found = false); null -> add = false; string / AddedToken -> that token.
+static bool eos_of(const std::string& text, const char* file, EsmEosPolicy& out) {
+  if (text.empty()) return false;
+  Json j;
+  try { j = parse_json(text); } catch (const std::exception& e) { throw std::runtime_error(std::string("esm tokenizer: ") + file + ": " + e.what()); }
+  if (j.type != Json::Type::Obj) throw std::runtime_error(std::string("esm tokenizer: ") + file + " is not a JSON object");
+  const Json* v = nullptr;
+  for (const Member& m : j.o) if (m.first == "eos_token") v = &m.second;  // the last duplicate wins, like Python's json
+  if (!v) return false;
+  if (v->type == Json::Type::Null) { out.add = false; return true; }
+  const Json* str = v;
+  if (v->type == Json::Type::Obj) str = v->get("content");
+  if (!str || str->type != Json::Type::Str || str->s.empty()) throw std::runtime_error(std::string("esm tokenizer: ") + file + ": \"eos_token\" must be null or a token string");
+  out.add = true;
+  out.token = str->s;
+  return true;
+}
+
+EsmEosPolicy parse_esm_eos_policy(const std::string& tokenizer_config_json, const std::string& special_tokens_map_json) {
+  EsmEosPolicy p;
+  // special_tokens_map.json overrides tokenizer_config.json, which overrides the constructor default
+  if (!eos_of(special_tokens_map_json, "special_tokens_map.json", p)) eos_of(tokenizer_config_json, "tokenizer_config.json", p);
+  return p;
+}
+
+EsmEosPolicy read_esm_eos_policy(const std::string& dir) {
+  constexpr std::uintmax_t kMaxConfigBytes = 16u << 20;  // a tokenizer config is a few hundred bytes; do not slurp a hostile file
+  auto slurp = [&](const char* name) {
+    const std::string path = dir + "/" + name;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return std::string();
+    if (std::filesystem::file_size(path, ec) > kMaxConfigBytes) throw std::runtime_error(std::string("esm tokenizer: ") + name + " is larger than 16 MB");
+    return read_file(path);
+  };
+  return parse_esm_eos_policy(slurp("tokenizer_config.json"), slurp("special_tokens_map.json"));
+}
+
+EsmTokenizer EsmTokenizer::from_file(const std::string& path, const EsmEosPolicy& eos) { return from_text(read_file(path), eos); }
+EsmTokenizer EsmTokenizer::from_dir(const std::string& dir) { return from_file(dir + "/vocab.txt", read_esm_eos_policy(dir)); }
+EsmTokenizer EsmTokenizer::from_text(const std::string& text, const EsmEosPolicy& eos) {
   EsmTokenizer t;
-  t.build(split_vocab_lines(text));
+  t.build(split_vocab_lines(text), eos);
   return t;
 }
-EsmTokenizer EsmTokenizer::from_tokens(const std::vector<std::string>& tokens) {
+EsmTokenizer EsmTokenizer::from_tokens(const std::vector<std::string>& tokens, const EsmEosPolicy& eos) {
   EsmTokenizer t;
-  t.build(tokens);
+  t.build(tokens, eos);
   return t;
 }
 
-void EsmTokenizer::build(std::vector<std::string> tokens) {
+void EsmTokenizer::build(std::vector<std::string> tokens, const EsmEosPolicy& eos) {
   if (tokens.empty()) throw std::runtime_error("esm vocab: no tokens");
   if (tokens.size() > kMaxTokens) throw std::runtime_error("esm vocab: too many tokens");
   tokens_ = std::move(tokens);
@@ -125,9 +163,15 @@ void EsmTokenizer::build(std::vector<std::string> tokens) {
   };
   cls_ = need("<cls>");
   pad_ = need("<pad>");
-  eos_ = need("<eos>");
   unk_ = need("<unk>");
   mask_ = need("<mask>");
+  if (auto it = id_.find("<eos>"); it != id_.end()) eos_literal_ = it->second;
+  eos_ = -1;
+  if (eos.add) {
+    auto it = id_.find(eos.token);
+    if (it == id_.end()) throw std::runtime_error("esm vocab: the end token " + eos.token + " is missing" + (eos.token == "<eos>" ? " (a folder whose tokenizer_config.json says \"eos_token\": null needs no end token)" : ""));
+    eos_ = it->second;
+  }
 }
 
 const std::string& EsmTokenizer::token(int id) const {
@@ -241,7 +285,7 @@ std::vector<std::string> EsmTokenizer::tokenize(const std::string& text) const {
 std::vector<int> EsmTokenizer::encode(const std::string& text, int max_length, bool add_special_tokens) const {
   std::vector<int> ids;
   for (const std::string& t : tokenize(text)) ids.push_back(id_of(t));
-  const size_t specials = add_special_tokens ? 2 : 0;
+  const size_t specials = add_special_tokens ? static_cast<size_t>(num_specials()) : 0;
   if (max_length > 0 && ids.size() + specials > static_cast<size_t>(max_length))
     ids.resize(static_cast<size_t>(max_length) > specials ? static_cast<size_t>(max_length) - specials : 0);
   if (!add_special_tokens) return ids;
@@ -249,13 +293,13 @@ std::vector<int> EsmTokenizer::encode(const std::string& text, int max_length, b
   row.reserve(ids.size() + 2);
   row.push_back(cls_);
   row.insert(row.end(), ids.begin(), ids.end());
-  row.push_back(eos_);
+  if (has_eos()) row.push_back(eos_);
   return row;
 }
 
 std::vector<char> EsmTokenizer::structural_ids() const {
   std::vector<char> m(tokens_.size(), 0);
-  for (int id : {cls_, pad_, eos_}) m[static_cast<size_t>(id)] = 1;
+  for (int id : {cls_, pad_, eos_, eos_literal_}) if (id >= 0) m[static_cast<size_t>(id)] = 1;
   return m;
 }
 

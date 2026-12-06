@@ -84,8 +84,9 @@ inline Fixture load(const std::string& name) {
 }
 
 // Engine tests need a model FOLDER: the fixture's config.json + model.safetensors plus a vocab.txt that gives the fixture's
-// ids their surface tokens. The 33-token models use the ESM-2 alphabet; rotary_nt (72 ids) gets <cls> <pad> <eos> <unk> <mask>,
-// the letters A C G T N and 62 three-mers, so that concatenated token strings tokenise back to the same ids.
+// ids their surface tokens. The 33-token models use the ESM-2 alphabet; rotary_nt (72 ids, a made-up DNA-like vocabulary, not the real
+// Nucleotide Transformer layout: see tests/data/esm/nt_v1) gets <cls> <pad> <eos> <unk> <mask>, the letters A C G T N and 62 three-mers,
+// so that concatenated token strings tokenise back to the same ids.
 inline std::vector<std::string> fixture_vocab(int vocab) {
   if (vocab == 33) return aic::engine::esm2_alphabet();
   std::vector<std::string> v = {"<cls>", "<pad>", "<eos>", "<unk>", "<mask>", "A", "C", "G", "T", "N"};

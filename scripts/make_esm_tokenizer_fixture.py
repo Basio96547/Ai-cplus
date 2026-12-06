@@ -4,8 +4,9 @@
 Needs the venv with transformers (/opt/aic_ref/bin/python). Writes tests/data/esm_tokenizer/:
   vocab_esm2.txt   the ESM-2 / ESM-1b alphabet (33 tokens, ids as in facebook/esm2_*)
   vocab_nt.txt     a Nucleotide-Transformer style vocabulary: 6 special tokens, A T C G N, all 4096 6-mers
-                   (the ORDER is synthetic: the real hub vocab.txt was not available offline; only the structure matters,
-                   the tokenizer reads whatever vocab.txt it is given)
+                   (the ORDER is synthetic, only the structure matters, the tokenizer reads whatever vocab.txt it is given; the REAL
+                   layout of the hub's vocab.txt - 4 specials, the 6-mers, A T C G N <eos> <bos> - and its tokenizer_config.json with
+                   "eos_token": null are covered by scripts/make_esm_nt_fixture.py)
   vocab_quirk.txt  a small vocabulary full of overlapping tokens, to exercise the corners of transformers' Trie
   cases_*.json     [{"text", "ids", "tokens" (short texts only), "cut", "ids_cut" (truncation=True, max_length=cut; omitted when equal to ids)}];
                    add_special_tokens=False is ids[1:-1] (checked by the test against encode(), no stored copy)

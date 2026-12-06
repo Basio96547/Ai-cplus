@@ -15,7 +15,9 @@ parameter go unnoticed). Behaviour with real pretrained checkpoints is NOT cover
 
 Models:
   rotary_td    ESM-2 style: rotary, token_dropout, 3 layers, 4 heads, vocab 33 with <mask> = 32, layer_norm_eps 1e-5
-  rotary_nt    Nucleotide-Transformer style: rotary, no token dropout, layer_norm_eps 1e-12, rope_theta 1000, 2 layers
+  rotary_nt    a rotary encoder with the Nucleotide-Transformer-like settings (no token dropout, layer_norm_eps 1e-12, rope_theta 1000) over a made-up
+               72-id vocabulary. It tests the encoder, NOT the NT v1 layout (v1 is absolute positions with token dropout and a 4107-line vocab.txt
+               over a 4105-row table): that one is tests/data/esm/nt_v1, scripts/make_esm_nt_fixture.py
   absolute_eln ESM-1b style: learned absolute positions, emb_layer_norm_before, 2 layers
   long_rotary  2 layers, head_dim 16, one 1024-token sequence: rotary angles up to 1023 rad
 Run:  /opt/aic_ref/bin/python scripts/make_esm_fixture.py

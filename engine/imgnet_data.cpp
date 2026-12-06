@@ -384,11 +384,13 @@ DenoiseBatch make_denoise_batch(const ImgDataset& ds, const std::vector<size_t>&
 
 SegBatch make_seg_batch(const ImgDataset& ds, const std::vector<size_t>& pool, ImgRng& rng, const nn::ImgNetConfig& cfg, bool augment) {
   need(ds.has_masks, "segmentation needs masks");
-  const int H = cfg.height, W = cfg.width, K = cfg.classes;
+  const int H = cfg.height, W = cfg.width, K = cfg.classes, L = cfg.mask_classes();
   SegBatch out;
   out.image = Tensor({cfg.batch, cfg.channels, H, W});
   const bool ce = cfg.loss == nn::ImgLoss::CrossEntropy;
-  out.target = ce ? Tensor({static_cast<int64_t>(cfg.batch) * H * W}, 255.0f) : Tensor({cfg.batch, K, H, W}, 0.0f);
+  // CE: the class id, 255 = void. BCE: one-hot over the K channels (K == 1: the foreground indicator, id 1 -> 1, id 0 -> 0), and -1
+  // in every channel of a void pixel, which the loss ignores (nn/imgnets.cpp). Void = 255 and every id >= L (the mask ids of the net).
+  out.target = ce ? Tensor({static_cast<int64_t>(cfg.batch) * H * W}, 255.0f) : Tensor({cfg.batch, K, H, W}, -1.0f);
   for (int b = 0; b < cfg.batch; ++b) {
     size_t idx;
     const io::Image& im = pick(ds, pool, rng, cfg, &idx);
@@ -402,8 +404,11 @@ SegBatch make_seg_batch(const ImgDataset& ds, const std::vector<size_t>& pool, I
     put_image(p, out.image, b);
     for (size_t i = 0; i < m.size(); ++i) {
       const int v = m[i];
-      if (ce) out.target[static_cast<size_t>(b) * m.size() + i] = v < K ? static_cast<float>(v) : 255.0f;
-      else if (v < K) out.target[(static_cast<size_t>(b) * static_cast<size_t>(K) + static_cast<size_t>(v)) * m.size() + i] = 1.0f;
+      if (ce) {
+        out.target[static_cast<size_t>(b) * m.size() + i] = v < K ? static_cast<float>(v) : 255.0f;
+      } else if (v < L) {
+        for (int k = 0; k < K; ++k) out.target[(static_cast<size_t>(b) * static_cast<size_t>(K) + static_cast<size_t>(k)) * m.size() + i] = (K == 1 ? v == 1 : v == k) ? 1.0f : 0.0f;
+      }
     }
   }
   return out;

@@ -201,7 +201,7 @@ static void test_data() {
   std::snprintf(buf, sizeof buf, "blind noise: per-sample sigma spreads over [%.1f, %.1f] for sigma in [10, 50]", lo, hi);
   check(lo >= 8 && hi <= 53 && hi - lo > 8, buf);
 
-  // seg batch: CE targets are class ids, void stays 255 -> ignored by the loss, BCE targets are one-hot with void rows all zero
+  // seg batch: CE targets are class ids, void stays 255 -> ignored by the loss, BCE targets are one-hot with -1 in every channel of a void pixel
   nn::ImgNetConfig sc = nn::imgnet_preset("unet-small");
   sc.height = sc.width = 32; sc.batch = 2; sc.classes = 3; sc.channels = 3;
   ImgDataset seg = a;  // classes 0..3, but the network has 3: id 3 is void
@@ -215,15 +215,16 @@ static void test_data() {
   ImgRng r6(1);
   const SegBatch bce = make_seg_batch(seg, {0, 1}, r6, sc, false);
   bool onehot = bce.target.numel() == 2u * 3 * 32 * 32;
-  size_t zero_rows = 0;
+  size_t void_rows = 0;
   for (size_t b2 = 0; onehot && b2 < 2; ++b2)
     for (size_t i = 0; i < 32 * 32; ++i) {
       float s = 0;
-      for (size_t k = 0; k < 3; ++k) { const float v = bce.target[(b2 * 3 + k) * 1024 + i]; onehot = onehot && (v == 0.0f || v == 1.0f); s += v; }
-      onehot = onehot && s <= 1.0f;
-      zero_rows += s == 0.0f;
+      size_t minus = 0;
+      for (size_t k = 0; k < 3; ++k) { const float v = bce.target[(b2 * 3 + k) * 1024 + i]; onehot = onehot && (v == 0.0f || v == 1.0f || v == -1.0f); s += v; minus += v == -1.0f; }
+      onehot = onehot && (minus == 0 ? s == 1.0f : minus == 3);  // one-hot, or void in all three channels
+      void_rows += minus == 3;
     }
-  check(onehot && zero_rows == void_px, "seg batch (BCE): one-hot targets, void pixels are all-zero rows (" + std::to_string(zero_rows) + ")");
+  check(onehot && void_rows == void_px, "seg batch (BCE): one-hot targets, void pixels are -1 in every channel (" + std::to_string(void_rows) + ")");
 
   // metrics
   std::vector<float> x(3 * 4 * 4, 0.5f), y = x;

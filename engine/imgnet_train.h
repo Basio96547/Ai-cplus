@@ -103,7 +103,8 @@ struct ImgModel {
   nn::ImgNetConfig cfg;             // as trained (batch / patch size of the training graph; apply_* rebuild the graph for their tile)
   std::map<std::string, Tensor> weights;
   std::string task;
-  std::string notes;
+  std::string notes;                // load_imgnet_weights_file: what the checkpoint had that the network did not use (and the reverse)
+  nn::WeightReport report;          // the same as lists: report.clean() is false when a tensor was left out or defaulted
 };
 // A checkpoint folder written by the trainers: imgnet.json + model.safetensors. Throws std::runtime_error.
 ImgModel load_imgnet_model(const std::string& dir);
@@ -125,7 +126,7 @@ io::Image apply_sr(ImgBackend& backend, const ImgModel& m, const io::Image& in, 
 io::Image apply_denoise(ImgBackend& backend, const ImgModel& m, const io::Image& in, const ApplyOptions& opt, ApplyStats* stats = nullptr);
 
 struct SegResult {
-  int width = 0, height = 0, classes = 0;
+  int width = 0, height = 0, classes = 0;   // classes: the number of label values (2 for the one-logit binary head, whose logit > 0 is label 1)
   std::vector<uint8_t> labels;      // width * height class ids
   std::vector<uint64_t> histogram;  // pixels per class
 };

@@ -79,9 +79,16 @@ struct TileNet {
     }
     tc.tile_h = cfg.height; tc.tile_w = cfg.width; tc.scale = cfg.out_scale(); tc.align = mult; tc.overlap = std::max(0, opt.overlap);
     const int radius = cfg.receptive_radius();
-    const int cap = std::max(0, (std::min(cfg.height, cfg.width) - 1) / 4);
-    tc.margin = opt.margin >= 0 ? opt.margin : std::min(radius, cap);
-    if (opt.margin < 0 && radius > cap && height > cfg.height) margin_note = radius;
+    // The margin is only discarded along an axis that is cut into several tiles (an axis the whole image fits in is one tile that
+    // keeps everything), and there it may take at most a quarter of the tile from each side, so that half of it is kept. The cap
+    // therefore comes from the tiled axes only: a short wide strip is tiled along its long axis and is capped by that tile side,
+    // not by its few rows.
+    const bool tiled_h = height > cfg.height, tiled_w = width > cfg.width;
+    int cap = radius;
+    if (tiled_h) cap = std::min(cap, std::max(0, (cfg.height - 1) / 4));
+    if (tiled_w) cap = std::min(cap, std::max(0, (cfg.width - 1) / 4));
+    tc.margin = opt.margin >= 0 ? opt.margin : cap;
+    if (opt.margin < 0 && radius > cap) margin_note = radius;
   }
 
   // chw [C,H,W] -> network output [Co,H*s,W*s]. `base` (padded, bicubic) feeds the global-residual input of SR nets.
@@ -174,9 +181,8 @@ ImgModel load_imgnet_weights_file(const nn::ImgNetConfig& cfg, const std::string
   ImgModel m;
   m.cfg = cfg;
   m.task = task;
-  nn::WeightReport rep;
-  m.weights = nn::read_imgnet_weights(shape_model(cfg), path, names, &rep);
-  m.notes = rep.text();
+  m.weights = nn::read_imgnet_weights(shape_model(cfg), path, names, &m.report);
+  m.notes = m.report.text();
   return m;
 }
 
@@ -276,10 +282,10 @@ SegResult apply_seg(ImgBackend& be, const ImgModel& m, const io::Image& in, cons
   TileNet net(be, m, src.height, src.width, opt);
   const Tensor logits = net.run(image_to_chw(to_channels(src, m.cfg.channels)), stats);  // [K,H,W]
   SegResult r;
-  r.width = src.width; r.height = src.height; r.classes = m.cfg.classes;
+  r.width = src.width; r.height = src.height; r.classes = m.cfg.mask_classes();  // the one-logit binary head labels 0 / 1: two classes
   const size_t hw = static_cast<size_t>(r.width) * static_cast<size_t>(r.height);
   r.labels.resize(hw);
-  r.histogram.assign(static_cast<size_t>(std::max(r.classes, 2)), 0);
+  r.histogram.assign(static_cast<size_t>(r.classes), 0);
   const int K = m.cfg.classes;
   for (size_t i = 0; i < hw; ++i) {
     int best = 0;

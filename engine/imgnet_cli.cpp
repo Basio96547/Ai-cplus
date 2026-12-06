@@ -69,7 +69,7 @@ const char* const kKnown[] = {
     "eval-every", "save-every", "log", "synthetic-images", "synthetic-size", "max-side", "max-mb", "d", "s", "m", "scale", "f1", "f2", "act", "depth", "features", "base",
     "levels", "classes", "norm", "upsample", "align-corners", "gn-groups", "patch", "batch", "steps", "lr", "lr-final", "warmup", "data", "mask-dir", "out", "sigma",
     "sigma-max", "augment", "model", "weights", "image", "tile", "overlap", "margin", "reference", "downscale", "add-noise", "noisy-out", "labels-out", "overlay-out", "mask",
-    "task"};
+    "task", "head-bias", "body-bias", "tail-bias"};
 
 void check_known(const Opts& o) {
   for (const auto& kv : o.kv) {
@@ -91,6 +91,7 @@ nn::ImgNetConfig net_config(const Opts& o, const std::string& default_net) {
     c.tanh_act = a == "tanh";
   }
   c.depth = o.integer("depth", c.depth); c.features = o.integer("features", c.features);
+  c.head_bias = o.flag("head-bias", c.head_bias); c.body_bias = o.flag("body-bias", c.body_bias); c.tail_bias = o.flag("tail-bias", c.tail_bias);
   c.base = o.integer("base", c.base); c.levels = o.integer("levels", c.levels); c.classes = o.integer("classes", c.classes);
   if (o.has("norm")) {
     const std::string n = o.str("norm");
@@ -215,7 +216,10 @@ ImgModel load_model(const Opts& o, const std::string& task) {
   }
   if (!o.has("net")) throw std::runtime_error("--weights needs --net NAME (and the architecture flags the file was trained with)");
   nn::ImgNetConfig c = net_config(o, o.str("net"));
-  return load_imgnet_weights_file(c, o.str("weights"), name_map_of(o), task);
+  ImgModel m = load_imgnet_weights_file(c, o.str("weights"), name_map_of(o), task);
+  // A tensor of the file the network did not take (or a default it had to keep) is not harmless: say so before the output is trusted.
+  if (!m.report.clean()) std::fprintf(stderr, "warning: %s: %s\n", o.str("weights").c_str(), m.notes.c_str());
+  return m;
 }
 
 ApplyOptions apply_options(const Opts& o) {
@@ -330,8 +334,13 @@ int cmd_apply_seg(const Opts& o) {
     if (ref.width != r.width || ref.height != r.height) {
       std::printf("the mask is %dx%d, the image %dx%d: no IoU\n", ref.width, ref.height, r.width, r.height);
     } else {
-      SegConfusion conf(m.cfg.classes);
-      for (size_t i = 0; i < r.labels.size(); ++i) conf.add(ref.index[i], r.labels[i]);
+      SegConfusion conf(r.classes);  // the label values of the net (2 for the one-logit binary head)
+      size_t not_counted = 0;
+      for (size_t i = 0; i < r.labels.size(); ++i) {
+        if (ref.index[i] >= r.classes) ++not_counted;
+        conf.add(ref.index[i], r.labels[i]);
+      }
+      if (not_counted) std::printf("note: %zu mask pixels (255 or ids >= %d) are not counted\n", not_counted, r.classes);
       std::printf("vs the mask: mean IoU %.3f, pixel accuracy %.1f%%\n", conf.miou(), 100.0 * conf.pixel_accuracy());
       std::printf("result: task=seg miou=%.4f pixel_acc=%.4f\n", conf.miou(), conf.pixel_accuracy());
     }

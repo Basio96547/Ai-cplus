@@ -150,7 +150,7 @@ struct Trainer {
     EvalOut out;
     double sum = 0, sum_base = 0;
     int n = 0;
-    SegConfusion conf(task == Task::Seg ? std::max(2, cfg.classes) : 0), conf_base(conf.classes);
+    SegConfusion conf(task == Task::Seg ? cfg.mask_classes() : 0), conf_base(conf.classes);
     const nn::ImgNetModel& em_ = *eval_model;
     for (int bi = 0; bi < batches; ++bi) {
       const size_t per_in = static_cast<size_t>(cfg.channels) * static_cast<size_t>(cfg.height) * static_cast<size_t>(cfg.width);
@@ -197,12 +197,14 @@ struct Trainer {
             int best = 0;
             float bv = y[(static_cast<size_t>(b2) * static_cast<size_t>(K)) * hw + i];
             for (int k = 1; k < K; ++k) { const float v = y[(static_cast<size_t>(b2) * static_cast<size_t>(K) + static_cast<size_t>(k)) * hw + i]; if (v > bv) { bv = v; best = k; } }
-            int truth;
+            int truth = -1;  // -1: void, not counted
             if (cfg.loss == nn::ImgLoss::CrossEntropy) { const float t = b.target[static_cast<size_t>(b2) * hw + i]; truth = t < static_cast<float>(K) ? static_cast<int>(t) : -1; }
-            else {
-              truth = -1;
+            else if (K == 1) {  // one logit = the foreground indicator: target 1 / 0, -1 = void; the label is 1 where the logit is > 0 (as apply_seg)
+              const float t = b.target[static_cast<size_t>(b2) * hw + i];
+              truth = t < 0.0f ? -1 : (t > 0.5f ? 1 : 0);
+              best = bv > 0 ? 1 : 0;
+            } else {
               for (int k = 0; k < K; ++k) if (b.target[(static_cast<size_t>(b2) * static_cast<size_t>(K) + static_cast<size_t>(k)) * hw + i] > 0.5f) { truth = k; break; }
-              if (K == 1) { truth = truth == 0 ? 1 : 0; best = bv > 0 ? 1 : 0; }
             }
             conf.add(truth, best);
             conf_base.add(truth, 0);
@@ -246,6 +248,14 @@ ImgTrainResult run_training(Task task, ImgBackend& backend, ImgTrainSpec sp, con
     fs::remove(probe, ec);
   }
   if (task == Task::Seg && cfg.classes <= 0) cfg.classes = 0;  // resolved after the data is known
+  {  // the geometry of the network is checked before any data is made: an absurd --patch / --batch must fail with its own message,
+     // not after a synthetic data set of that size was asked for (classes of a segmentation net are only known from the masks: a stand-in here)
+    nn::ImgNetConfig probe = cfg;
+    probe.with_loss = true; probe.training = true;
+    if (task == Task::Seg && probe.classes < 1) probe.classes = 2;
+    if (task == Task::Seg && probe.loss == nn::ImgLoss::CrossEntropy && probe.classes < 2) probe.loss = nn::ImgLoss::Bce;
+    nn::validate_imgnet_config(probe);
+  }
   em.stage("prepare");
   Trainer T{task, backend, sp, em, ctl, {}, {}, {}, {}, {}, nullptr, nullptr, nullptr, nullptr, {}};
   const auto t_prep = Clock::now();
@@ -272,8 +282,14 @@ ImgTrainResult run_training(Task task, ImgBackend& backend, ImgTrainSpec sp, con
   };
   if (sp.data_dir.empty()) {
     SyntheticSpec ss;
-    ss.count = sp.synthetic_images; ss.size = std::max(sp.synthetic_size, need_side + need_side / 2); ss.classes = std::max(2, cfg.classes > 0 ? cfg.classes : 4);
+    need(sp.synthetic_images <= 100000 && sp.synthetic_size <= 4096, "the built-in synthetic data makes 1..100000 images of 16..4096 px per side (--synthetic-images, --synthetic-size)");
+    ss.count = sp.synthetic_images; ss.size = std::min(4096, std::max(sp.synthetic_size, need_side + need_side / 2)); ss.classes = std::max(2, cfg.classes > 0 ? cfg.classes : 4);
     ss.seed = sp.seed; ss.masks = seg; ss.channels = cfg.channels;
+    need(ss.size >= need_side, "the training patch needs images of at least " + std::to_string(need_side) + " px on a side" + (task == Task::Sr ? " (patch x scale)" : "") +
+                                   ", but the built-in synthetic data makes at most 4096 px: use a smaller --patch" + (task == Task::Sr ? " or --scale" : "") + ", or train on photos with --data DIR");
+    const double syn_mb = static_cast<double>(ss.count + std::max(4, ss.count / 6)) * ss.size * ss.size * (cfg.channels + (seg ? 1 : 0)) / (1024.0 * 1024.0);
+    need(syn_mb <= static_cast<double>(sp.max_mb), "the synthetic data (" + std::to_string(ss.count) + " images of " + std::to_string(ss.size) + "x" + std::to_string(ss.size) + " px) would need about " +
+                                                       std::to_string(static_cast<long long>(syn_mb)) + " MB, more than --max-mb " + std::to_string(sp.max_mb) + ": use a smaller --patch, --synthetic-images or --synthetic-size");
     T.train_ds = make_synthetic(ss);
     ss.seed = sp.seed ^ 0xA5A5A5ull; ss.count = std::max(4, sp.synthetic_images / 6);
     T.val_ds = make_synthetic(ss);
@@ -309,7 +325,7 @@ ImgTrainResult run_training(Task task, ImgBackend& backend, ImgTrainSpec sp, con
   if (seg) {
     const int seen = std::max(T.train_ds.max_class, T.val_ds.max_class) + 1;
     if (cfg.classes <= 0) cfg.classes = std::max(2, seen);
-    if (seen > cfg.classes) em.log(fmt("note: the masks use class ids up to %d but the network has %d classes: the other pixels are ignored like 255", seen - 1, cfg.classes));
+    if (seen > cfg.mask_classes()) em.log(fmt("note: the masks use class ids up to %d but the network has %d classes: the other pixels are ignored like 255", seen - 1, cfg.mask_classes()));
     if (cfg.loss == nn::ImgLoss::CrossEntropy && cfg.classes < 2) cfg.loss = nn::ImgLoss::Bce;
   }
   cfg.with_loss = true;

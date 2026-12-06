@@ -187,6 +187,38 @@ ImgNetConfig imgnet_config_from_json(const io::Json& j) {
 
 // ---- graph builders ---------------------------------------------------------------------------------------------------
 
+int subpixel_deconv(Graph& g, int x, int w, int bias, int scale) {
+  constexpr int K = 9, P = 4;
+  const std::vector<int64_t> ws = g.node(w).shape;
+  if (ws.size() != 4 || ws[2] != K || ws[3] != K) throw std::invalid_argument("subpixel_deconv: the weight must be [D, C, 9, 9]");
+  if (scale < 1) throw std::invalid_argument("subpixel_deconv: scale must be >= 1");
+  if (scale == 1) return g.conv_transpose2d(x, w, bias, 1, 1, P, P, 0, 0, 1, 1, 1);
+  const int s = scale;
+  const int64_t D = ws[0], C = ws[1];
+  // Output pixel o = s*q + r takes x[q - j] * w[s*j + r + P] for every j with 0 <= s*j + r + P < K: j in [j_lo, j_hi] over all
+  // phases r, i.e. a T-tap convolution along each axis (taps u = -j) whose kernel for phase r is the s-strided sub-kernel.
+  const auto floor_div = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+  const int j_hi = floor_div(P, s);                 // phase 0 reaches furthest to the positive side
+  const int j_lo = -floor_div(P + s - 1, s);        // ceil((-(s-1) - P) / s): phase s-1 reaches furthest to the negative side
+  const int T = j_hi - j_lo + 1;
+  const int left = -(s * j_lo + P);                 // ext[e] = w[e - left], e = (j - j_lo) * s + r
+  const int right = T * s - K - left;
+  if (left < 0 || right < 0) throw std::logic_error("subpixel_deconv: inconsistent polyphase geometry");
+  // The gather ops (flip, permute) take at most 5 axes: the kernel is rebuilt one spatial axis at a time.
+  int k = g.pad_const(w, {{0, 0}, {0, 0}, {left, right}, {left, right}});  // [D, C, T*s, T*s]
+  k = g.reshape(k, {D, C, T, s, static_cast<int64_t>(T) * s});               // d, c, j - j_lo, r_h, (j - j_lo, r_w)
+  k = g.flip(k, 2);                                                         // tap t_h = j_hi - j (u = -j ascending)
+  k = g.permute(k, {1, 3, 0, 2, 4});                                        // c, r_h, d, t_h, (j - j_lo, r_w)
+  k = g.reshape(k, {C * s, D, T, T, s});                                    // (c, r_h), d, t_h, j - j_lo, r_w
+  k = g.flip(k, 3);                                                         // t_w
+  k = g.permute(k, {0, 4, 1, 2, 3});                                        // (c, r_h), r_w, d, t_h, t_w
+  k = g.reshape(k, {C * s * s, D, T, T});                                   // output channel c*s*s + r_h*s + r_w (pixel_shuffle order)
+  int b = g.reshape(bias, {C, 1});
+  b = g.reshape(g.expand(b, {C, static_cast<int64_t>(s) * s}), {C * s * s});
+  // taps cover x[q - j_hi .. q - j_lo]: pad j_hi before and -j_lo after so the output keeps H x W.
+  return g.pixel_shuffle(g.conv2d_pad(x, k, b, 1, 1, j_hi, -j_lo, j_hi, -j_lo, 1, 1, 1), s);
+}
+
 namespace {
 
 struct Builder {
@@ -247,7 +279,7 @@ void build_fsrcnn_net(Builder& b, ImgNetModel& m) {
   h = b.prelu("mid_part." + std::to_string(3 + 2 * c.m), b.conv("mid_part." + std::to_string(2 + 2 * c.m), h, c.d, 1, true));
   const int w = b.param("last_part.weight", {c.d, c.channels, 9, 9}, ParamRole::DeconvWeight, static_cast<int64_t>(c.d) * 81, static_cast<int64_t>(c.channels) * 81);
   const int bias = b.param("last_part.bias", {c.channels}, ParamRole::DeconvBias);
-  m.pred = g.conv_transpose2d(h, w, bias, c.scale, c.scale, 4, 4, c.scale - 1, c.scale - 1, 1, 1, 1);
+  m.pred = subpixel_deconv(g, h, w, bias, c.scale);
 }
 
 void build_espcn_net(Builder& b, ImgNetModel& m) {
@@ -350,8 +382,16 @@ ImgNetModel build_imgnet(const ImgNetConfig& cfg) {
       const int rows = g.reshape(g.permute(m.result, {0, 2, 3, 1}), {N * H * W, c.classes});
       m.loss = g.softmax_ce_ls(rows, m.target, 0.0f);
     } else {
+      // BCE with an ignore marker. sigmoid(x) = softmax([-x/2, x/2])[1], so the BCE of a 0 / 1 target t is exactly the 2-class cross
+      // entropy of the row [-x/2, x/2] with label t, and softmax_ce_ls already has the conventions a segmentation loss needs: a label
+      // outside [0, 2) (the -1 of a void pixel) is ignored, the mean runs over the valid rows only, and a batch without any valid
+      // row has loss 0 and gradient 0. (The fused bce_with_logits op averages over every element and takes soft targets, negative
+      // ones included, so it cannot carry an ignore marker.) The targets must be exactly 0, 1 or -1.
       m.target = g.input({N, c.classes, H, W}, "targets");
-      m.loss = g.bce_with_logits(m.result, m.target);
+      const int64_t R = N * c.classes * H * W;
+      const int col = g.reshape(m.result, {R, 1});
+      const int rows = g.concat({g.scale(col, -0.5f), g.scale(col, 0.5f)}, 1);
+      m.loss = g.softmax_ce_ls(rows, g.reshape(m.target, {R}), 0.0f);
     }
   } else {
     m.target = g.input(g.node(m.result).shape, "target");
@@ -437,27 +477,41 @@ std::string WeightReport::text() const {
   std::string t;
   if (!missing.empty()) t += "not in the file (defaults kept): " + list(missing) + ". ";
   if (!unexpected.empty()) t += "in the file but unused: " + list(unexpected) + ". ";
+  if (!hint.empty()) t += hint + ". ";
   return t.empty() ? "every tensor matched" : t;
 }
 
 std::map<std::string, Tensor> read_imgnet_weights(const ImgNetModel& m, const std::string& path, const NameMap& names, WeightReport* report) {
   const io::SafetensorsFile f(path);
   std::map<std::string, std::string> file_of;  // model name -> checkpoint name
-  std::vector<std::string> unexpected;
+  std::vector<std::string> unexpected, unused_biases, unused_bias_names;
+  // the names a checkpoint tensor may stand for, in the order they are tried: through the name map, then without a leading wrapper prefix
+  auto candidates = [&](const std::string& nm) {
+    std::vector<std::string> c{names.apply(nm)};
+    for (const char* pre : {"module.", "model.", "net."}) {
+      const std::string p = pre;
+      if (nm.compare(0, p.size(), p) == 0) c.push_back(names.apply(nm.substr(p.size())));
+    }
+    return c;
+  };
+  auto is_bias_of_biasless_conv = [&](const std::string& cand) {
+    if (cand.size() <= 5 || cand.compare(cand.size() - 5, 5, ".bias") != 0) return false;
+    const auto w = m.params.find(cand.substr(0, cand.size() - 5) + ".weight");
+    if (w == m.params.end()) return false;
+    for (const ParamInfo& pi : m.infos) if (pi.node == w->second) return pi.role == ParamRole::ConvWeight || pi.role == ParamRole::DeconvWeight;
+    return false;
+  };
   for (const auto& [nm, info] : f.tensors()) {
     (void)info;
     if (nm.size() >= 19 && nm.compare(nm.size() - 19, 19, "num_batches_tracked") == 0) continue;
-    std::string cand = names.apply(nm);
-    if (!m.params.count(cand)) {
-      for (const char* pre : {"module.", "model.", "net."}) {
-        const std::string p = pre;
-        if (nm.compare(0, p.size(), p) == 0) {
-          const std::string stripped = names.apply(nm.substr(p.size()));
-          if (m.params.count(stripped)) { cand = stripped; break; }
-        }
-      }
+    std::string cand;
+    const std::vector<std::string> options = candidates(nm);
+    for (const std::string& o : options) if (m.params.count(o)) { cand = o; break; }
+    if (cand.empty()) {
+      unexpected.push_back(nm);
+      for (const std::string& o : options) if (is_bias_of_biasless_conv(o)) { unused_biases.push_back(nm); unused_bias_names.push_back(o); break; }
+      continue;
     }
-    if (!m.params.count(cand)) { unexpected.push_back(nm); continue; }
     // (not need(cond, msg-with-file_of[cand]): the message would be built first on some compilers and operator[] would insert the key)
     if (const auto dup = file_of.find(cand); dup != file_of.end()) throw std::runtime_error("two checkpoint tensors map to '" + cand + "': " + dup->second + " and " + nm + " (check the name map)");
     file_of[cand] = nm;
@@ -496,7 +550,26 @@ std::map<std::string, Tensor> read_imgnet_weights(const ImgNetModel& m, const st
     for (size_t i = 0; i < t.numel(); ++i) need(std::isfinite(t[i]), "checkpoint tensor " + it->second + " contains NaN or inf");
     out[p.name] = std::move(t);
   }
-  if (report) { report->missing = missing; report->unexpected = unexpected; }
+  WeightReport rep;
+  rep.missing = missing; rep.unexpected = unexpected; rep.unused_biases = unused_biases;
+  if (!unused_biases.empty()) {
+    const size_t nb = unused_biases.size();
+    rep.hint = std::to_string(nb) + (nb > 1 ? " of them are biases" : " of them is the bias") + " of convolutions this network was built without: dropping " + (nb > 1 ? "them" : "it") +
+               " changes the output (not even in front of a BatchNorm is such a bias redundant: the running mean has absorbed it)";
+    if (m.cfg.kind == ImgNetKind::Dncnn) {
+      bool head = false, body = false, tail = false;
+      for (const std::string& n : unused_bias_names) {
+        if (n == "dncnn.0.bias") head = true;
+        else if (n == "dncnn." + std::to_string(3 * m.cfg.depth - 4) + ".bias") tail = true;
+        else body = true;
+      }
+      std::string flags;
+      for (const auto& [on, name] : {std::pair<bool, const char*>{head, "head"}, {body, "body"}, {tail, "tail"}})
+        if (on) flags += std::string(flags.empty() ? "" : ", ") + name + "_bias (--" + name + "-bias 1)";
+      rep.hint += ". Set " + flags;
+    }
+  }
+  if (report) *report = rep;
   if (!hard_missing.empty()) {
     WeightReport r; r.missing = hard_missing; r.unexpected = unexpected;
     throw std::runtime_error("checkpoint " + path + " lacks tensors of this network (" + r.text() + "). Wrong network settings, or a port with other names: use --name-map");

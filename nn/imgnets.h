@@ -4,6 +4,8 @@
 //
 //   FSRCNN  super resolution (Dong et al. 2016): 5x5 feature extraction, 1x1 shrink, m 3x3 mapping layers, 1x1 expand, 9x9
 //           transposed convolution that upscales. FSRCNN(d=56, s=12, m=4) is the published model, FSRCNN-s is d=32, s=5, m=1.
+//           The checkpoint tensor stays the ConvTranspose2d weight [d, C, 9, 9]; the graph evaluates it in the polyphase
+//           (sub-pixel) form, see subpixel_deconv.
 //   ESPCN   super resolution (Shi et al. 2016): 5x5 conv, 3x3 conv, 3x3 conv to C*r^2 channels, sub-pixel convolution
 //           (pixel_shuffle). The paper uses tanh; relu is selectable.
 //   DnCNN   denoising (Zhang et al. 2017): conv+ReLU, (depth-2) x conv+BN+ReLU, conv; residual learning: the network
@@ -12,7 +14,10 @@
 //           (conv3x3 same padding, norm, ReLU, twice), `levels` x [maxpool2, DoubleConv], `levels` x [upsample, concat the
 //           skip, DoubleConv], 1x1 head. Upsampling is bilinear (align_corners) or a 2x2 stride-2 transposed convolution;
 //           the norm is BatchNorm or GroupNorm. Per-pixel softmax cross entropy (labels outside [0, classes) are ignored,
-//           the usual 255 "void" marker) or BCE-with-logits.
+//           the usual 255 "void" marker) or BCE-with-logits (one-hot targets, -1 in every channel = void = ignored, see
+//           ImgNetModel::target). classes == 1 is the binary head: ONE logit that is the foreground indicator (target 1 where
+//           the mask id is 1, 0 where it is 0), label 1 where the logit is > 0; use bce for it. Mask / label images of such a
+//           net hold the ids 0 and 1 (ImgNetConfig::mask_classes()).
 //
 // Image size and batch are fixed per graph (static shapes). Larger inputs: engine/tile.h (overlapped tiles with blending).
 //
@@ -94,6 +99,8 @@ struct ImgNetConfig {
   bool is_sr() const { return kind == ImgNetKind::Fsrcnn || kind == ImgNetKind::Espcn; }
   int out_scale() const { return is_sr() ? scale : 1; }
   int out_channels() const { return kind == ImgNetKind::Unet ? classes : channels; }
+  // Number of class ids a mask / label image of a U-Net holds: `classes`, but 2 for the one-logit binary head (background 0, foreground 1).
+  int mask_classes() const { return classes < 2 ? 2 : classes; }
   bool has_batchnorm() const { return kind == ImgNetKind::Dncnn || (kind == ImgNetKind::Unet && norm == UnetNorm::Batch); }
   // Rows of padding-free context a pixel of the output depends on (receptive-field radius in INPUT pixels): used by the
   // tiler to size the margin that is discarded at every tile border.
@@ -126,7 +133,8 @@ struct ImgNetModel {
   ImgNetConfig cfg;
   int input = -1;     // [N,C,H,W]
   int base = -1;      // [N,C,Ho,Wo] only with cfg.base_input
-  int target = -1;    // with_loss: SR / denoising: the clean image [N,C,Ho,Wo]; U-Net CrossEntropy: [N*H*W] class ids; Bce: [N,K,H,W] 0/1
+  int target = -1;    // with_loss: SR / denoising: the clean image [N,C,Ho,Wo]; U-Net CrossEntropy: [N*H*W] class ids (outside [0,K) = void);
+                      // Bce: [N,K,H,W] 0 / 1, with -1 in all K channels of a void pixel (ignored: no gradient, not in the mean)
   int pred = -1;      // the network output: SR: image [N,C,Ho,Wo] (before + base); DnCNN: the predicted noise; U-Net: logits [N,K,H,W]
   int result = -1;    // what the user wants: SR image, DnCNN: input - pred (the denoised image), U-Net: logits
   int loss = -1;      // [1]; -1 without with_loss
@@ -140,6 +148,16 @@ struct ImgNetModel {
 };
 
 ImgNetModel build_imgnet(const ImgNetConfig& cfg);
+
+// ConvTranspose2d(kernel 9x9, stride `scale`, padding 4, output_padding scale-1) of x [N,D,H,W] with the PyTorch weight
+// w [D,C,9,9] and bias [C] -> [N,C,H*scale,W*scale], evaluated as the equivalent polyphase (sub-pixel) network: ONE ordinary
+// T x T convolution (T = 4 for scale 3) to C*scale^2 channels followed by pixel_shuffle. The kernel is rebuilt from `w` inside
+// the graph (zero pad, reshape, flip, permute), so weights, gradients and checkpoints are those of the transposed convolution.
+// A direct transposed convolution at stride s spends (s^2 - 1)/s^2 of its multiply-adds on inserted zeros, which the OpenCL
+// implicit-GEMM kernel pays in full (about 85x slower than the CPU executor at real size on PoCL); this form is ~40x faster
+// there and 2x faster on the CPU executor, with the same result up to float summation order. scale == 1 is the plain call.
+int subpixel_deconv(Graph& g, int x, int w, int bias, int scale);
+
 inline ImgNetModel build_fsrcnn(ImgNetConfig c) { c.kind = ImgNetKind::Fsrcnn; return build_imgnet(c); }
 inline ImgNetModel build_espcn(ImgNetConfig c) { c.kind = ImgNetKind::Espcn; return build_imgnet(c); }
 inline ImgNetModel build_dncnn(ImgNetConfig c) { c.kind = ImgNetKind::Dncnn; return build_imgnet(c); }
@@ -164,7 +182,13 @@ NameMap name_map_preset(const std::string& name);
 struct WeightReport {
   std::vector<std::string> missing;     // model parameters the file does not have (a missing BN running stat keeps its default)
   std::vector<std::string> unexpected;  // file tensors no model parameter took
+  // The part of `unexpected` that is the bias of a convolution this configuration has no bias for (DnCNN head_bias / body_bias /
+  // tail_bias are false): dropping it changes the output (a bias in front of an inference-mode BatchNorm is absorbed by the running
+  // mean, it is not redundant), so text() says which flag to set.
+  std::vector<std::string> unused_biases;
+  std::string hint;                     // what to do about unused_biases (empty when there are none)
   std::string text() const;
+  bool clean() const { return missing.empty() && unexpected.empty(); }
 };
 // Loads every parameter by name (after the NameMap and the automatic removal of a leading "module." / "model." / "net."
 // when the plain name is absent). F32 / F16 / BF16 files work. Throws std::runtime_error on a shape mismatch (naming both

@@ -13,6 +13,10 @@
 //         [--eval-patches N] [--eval-every N] [--log N] [--synthetic-images N] [--synthetic-size N] [--max-side N]
 //   Architecture flags (also needed to load a foreign checkpoint with --weights FILE.safetensors --net NAME [--name-map ...]):
 //         --d --s --m (FSRCNN)  --f1 --f2 --act tanh|relu (ESPCN)  --depth --features (DnCNN)  --base --levels --classes (U-Net)
+//         --head-bias 0|1 --body-bias 0|1 --tail-bias 0|1 (DnCNN conv biases; default 1 / 0 / 1: a checkpoint whose convs in front of
+//         the BatchNorm have biases, like some ports of KAIR's DnCNN, needs --body-bias 1; a checkpoint tensor the network did not take
+//         is reported as a warning on stderr)
+//   --classes 1 (with --loss bce) is the binary U-Net: one logit, mask ids 0 / 1, label 1 where the logit is > 0.
 // Without --data the built-in synthetic generator is used, so every command runs without any dataset.
 #include <string>
 

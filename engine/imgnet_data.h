@@ -14,7 +14,9 @@
 //   * Denoising: x = clean + N(0, sigma/255) with sigma drawn per sample from [sigma, sigma_max] (DnCNN-B style blind training
 //     when sigma_max > sigma). Not clipped and not quantised (the usual protocol).
 //   * Segmentation: masks are PNGs whose pixel value is the class id (palette or gray, io/png_indexed.h); 255 and every id
-//     >= classes are "void" and ignored by the loss. Photo and mask are cropped and flipped / rotated together.
+//     >= classes are "void" and ignored by the loss (CE: label 255; BCE: -1 in every channel of the one-hot target). A net with
+//     classes == 1 (one logit, BCE) is binary: mask ids 0 (background) and 1 (foreground), the logit is the foreground
+//     indicator, everything else is void. Photo and mask are cropped and flipped / rotated together.
 //   * Masks are looked up by file stem: images/a.jpg <-> masks/a.png (or the same folder with `_mask`, `_label` / `-mask` suffix).
 #include <cmath>
 #include <cstdint>
@@ -85,7 +87,7 @@ struct SrBatch { Tensor lr, hr, base; };
 SrBatch make_sr_batch(const ImgDataset& ds, const std::vector<size_t>& pool, ImgRng& rng, const nn::ImgNetConfig& cfg, bool augment);
 struct DenoiseBatch { Tensor noisy, clean; };
 DenoiseBatch make_denoise_batch(const ImgDataset& ds, const std::vector<size_t>& pool, ImgRng& rng, const nn::ImgNetConfig& cfg, bool augment, double sigma, double sigma_max);
-struct SegBatch { Tensor image, target; };  // target: [N*H*W] class ids (CE) or [N,K,H,W] one-hot (BCE)
+struct SegBatch { Tensor image, target; };  // target: [N*H*W] class ids, 255 = void (CE) or [N,K,H,W] one-hot, -1 in all channels = void (BCE)
 SegBatch make_seg_batch(const ImgDataset& ds, const std::vector<size_t>& pool, ImgRng& rng, const nn::ImgNetConfig& cfg, bool augment);
 
 // Smallest image side the batch builders need for `cfg` (SR: patch * scale; others: patch).

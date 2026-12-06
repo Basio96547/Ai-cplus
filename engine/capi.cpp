@@ -279,7 +279,7 @@ aic_embedder* aic_embedder_open(aic_session* s, const char* spec_json, char* err
     const std::string model = str(j, "model");
     if (model.empty()) throw std::runtime_error("\"model\" is required");
     EmbedOptions o;
-    o.max_len = int_in(j, "max_len", o.max_len, 3, 8192);
+    o.max_len = int_in(j, "max_len", kDefaultEmbedMaxLen, 3, 8192);
     o.rows = int_in(j, "rows", o.rows, 3, 1 << 16);
     o.normalize = flag(j, "normalize", true);
     auto es = std::make_shared<EmbedderState>();

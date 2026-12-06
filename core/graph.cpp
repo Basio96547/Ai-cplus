@@ -76,6 +76,11 @@ const char* op_name(Op op) {
     case Op::CtcLoss: return "CtcLoss";        case Op::CtcLossGrad: return "CtcLossGrad";
     case Op::RnnSeq: return "RnnSeq";          case Op::RnnSeqGrad: return "RnnSeqGrad";
     AIC_XATTN_OP_CASES return xattn_op_name(op);  // ---- xattn ----
+    // ---- encoder backward ----
+    case Op::LayerNormGradX: return "LayerNormGradX";    case Op::LayerNormGradGamma: return "LayerNormGradGamma";
+    case Op::GeluGrad: return "GeluGrad";                case Op::AttnBidirLse: return "AttnBidirLse";
+    case Op::AttnBidirGradQ: return "AttnBidirGradQ";    case Op::AttnBidirGradK: return "AttnBidirGradK";
+    case Op::AttnBidirGradV: return "AttnBidirGradV";
   }
   return "?";
 }

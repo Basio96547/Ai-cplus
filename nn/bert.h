@@ -15,6 +15,7 @@ namespace aic::nn {
 
 struct BertConfig {
   int vocab = 0, hidden = 384, layers = 12, heads = 12, inter = 1536, max_pos = 512;
+  int type_vocab = 2;       // rows of the token-type table (BERT 2, XLM-R 1); only the training build (nn/bert_train.h) reads it
   int pos_offset = 0;       // 0 for BERT; 2 for RoBERTa / XLM-R (position ids start after the padding index)
   float ln_eps = 1e-12f;
   int batch = 1, seq = 128; // the graph is static: batch*seq rows
@@ -32,6 +33,7 @@ struct BertModel {
 };
 
 BertModel build_bert(const BertConfig& cfg);
+// The training build of the same encoder (trainable subsets, LoRA, task heads) is in nn/bert_train.h.
 
 // Reads config.json of a BERT / XLM-R checkpoint. Throws a readable error for anything the encoder does not
 // implement (other activations, relative positions, ...) instead of silently computing something else.

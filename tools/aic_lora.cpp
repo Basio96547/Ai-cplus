@@ -21,6 +21,9 @@
 //
 // Sentence embeddings (multilingual MiniLM / e5-small folder: config.json, model.safetensors, tokenizer.json):
 //   aic_lora embed        --model DIR (--text TEXT | --file FILE) [--prefix "query: "] [--max-len N] [--normalize 1|0] [--out FILE.json]
+//                         [--delta DIR: use the encoder fine-tuned by train-encoder (also for memory-add / memory-search / embed-eval);
+//                          texts are then cut at the seq it was trained with, like predict-encoder does, unless --max-len says otherwise;
+//                          a memory file is bound to the exact weights of that folder, not to its name]
 //                         prints the vectors' head and, for several texts, the cosine similarity of every pair
 //   aic_lora memory-add   --model DIR --memory FILE --file FILE [--passage-prefix P] [--reindex 1]   (lines: id<TAB>text, or just text)
 //   aic_lora memory-search --model DIR --memory FILE --query TEXT [--k 5] [--min-score S] [--query-prefix P]
@@ -32,6 +35,8 @@
 // Speech recognition (Whisper tiny / base / small, multilingual and .en; see engine/whisper_cli.cpp):
 //   aic_lora transcribe --model DIR (--wav FILE | --tone SECONDS) [--language ar] [--task transcribe|translate] [--max-new N] [--device gpu|cpu]
 //   aic_lora make-tiny-whisper --out DIR        (a small random checkpoint for smoke tests)
+// BERT-family encoder fine-tuning (classification / NER / contrastive embeddings), see engine/encoder_train_cli.h:
+//   aic_lora train-encoder --model DIR --task cls|ner|embed --data FILE [--out DIR] ...    aic_lora predict-encoder --model DIR --result DIR --text TEXT
 //
 // DIR holds config.json, model.safetensors, vocab.json, merges.txt (a Hugging Face model folder).
 #include <chrono>
@@ -70,6 +75,7 @@
 #include "nn/llama.h"
 #include "nn/lora_io.h"
 #include "runtime/thermal.h"
+#include "engine/encoder_train_cli.h"
 #include <sys/resource.h>
 #include <thread>
 #include "engine/ocr_cli.h"
@@ -362,9 +368,11 @@ bool is_e5(const std::string& model_dir) {
 
 EmbedOptions embed_options(const Args& a) {
   EmbedOptions o;
-  o.max_len = static_cast<int>(a.num("max-len", o.max_len));
+  if (a.has("max-len") && a.num("max-len", 0) < 3) throw std::runtime_error("--max-len must be at least 3 (<s>, one token, </s>)");
+  o.max_len = static_cast<int>(a.num("max-len", o.max_len));  // absent: 128, or with --delta the seq the result was trained with
   o.rows = static_cast<int>(a.num("rows", o.rows));
   o.normalize = a.num("normalize", 1) != 0;
+  o.delta_dir = a.str("delta");  // a train-encoder result folder: the fine-tuned encoder
   return o;
 }
 
@@ -505,6 +513,7 @@ void usage() {
                "  aic_lora imgprep  --image FILE --preset imagenet|clip|half|raw01 [--size N] --out FILE.f32\n"
                "  aic_lora train-ocr / predict-ocr   text-line OCR (CRNN + CTC), see engine/ocr_cli.h\n"
                "  aic_lora imgcls-train --model DIR --data TSV|FOLDER [--out DIR] [--mode head|full]  |  imgcls-predict --model DIR --image FILE ...  (see engine/imgcls_cli.h)\n");
+  std::fprintf(stderr, "%s", aic::engine::encoder_usage());
 }
 
 }  // namespace
@@ -516,6 +525,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && (std::string(argv[1]) == "transcribe" || std::string(argv[1]) == "make-tiny-whisper"))  // Whisper speech recognition: engine/whisper_cli.cpp
       return aic::engine::whisper_cli(std::vector<std::string>(argv + 1, argv + argc), std::cout, std::cerr);
     if (argc >= 2 && std::string(argv[1]).rfind("imgcls-", 0) == 0) return engine::imgcls_cli(argc, argv);  // imgcls-train / imgcls-predict (engine/imgcls_cli.h)
+    if (argc >= 2 && aic::engine::is_encoder_command(argv[1])) return aic::engine::run_encoder_command(argc, argv);  // own flag parser (--cpu has no value)
     const Args a = parse_args(argc, argv);
     if (a.mode == "make-tiny") return cmd_make_tiny(a);
     if (a.mode == "thermal") return cmd_thermal();

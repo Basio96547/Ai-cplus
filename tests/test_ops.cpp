@@ -331,7 +331,7 @@ static void test_encoder_errors() {
   ok(std::strcmp(op_name(Op::LayerNorm), "LayerNorm") == 0 && std::strcmp(op_name(Op::Gelu), "Gelu") == 0 && std::strcmp(op_name(Op::AttnBidir), "AttnBidir") == 0,
      "op_name knows LayerNorm, Gelu, AttnBidir");
 
-  // autodiff: a trainable value upstream of an encoder op must stop with an error naming the op, never a wrong gradient
+  // autodiff: a trainable value upstream of an encoder op gets its gradient through the op's backward rule
   auto upstream = [&](const char* which) {
     Graph h;
     const int xi = h.input({4, 8}, "x"), w = h.param({8, 8}, "w"), lb = h.input({4}, "labels");
@@ -343,9 +343,14 @@ static void test_encoder_errors() {
     const int loss = h.softmax_ce(y, lb);
     return std::pair<Graph, int>(std::move(h), loss);
   };
+  // (the three encoder ops had no backward when this test was written and autodiff had to stop with an error; they have one now
+  // (compiler/autodiff_encoder.cpp, tests/test_encoder_grad.cpp), so the same graphs must now compile to a gradient of w)
   for (const char* op : {"LayerNorm", "Gelu", "AttnBidir"}) {
     auto [h, loss] = upstream(op);
-    ok(throws_rt([&] { compile(h, loss); }, op), std::string("autodiff reaching ") + op + " throws runtime_error naming it");
+    bool compiled = true;
+    Program pr;
+    try { pr = compile(h, loss); } catch (const std::exception&) { compiled = false; }
+    ok(compiled && pr.param_grads.size() == 1 && h.node(pr.param_grads[0].first).name == "w", std::string("autodiff reaching ") + op + " now yields a gradient for the trainable weight");
   }
   // a frozen encoder in front of a trainable head is the real use: autodiff never reaches the encoder ops
   {

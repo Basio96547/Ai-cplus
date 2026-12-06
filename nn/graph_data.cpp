@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "io/json.h"
+#include "nn/line_source.h"
 
 namespace aic::nn {
 
@@ -81,18 +81,22 @@ void GraphData::validate() const {
     if (src[k] < 0 || src[k] >= num_nodes || dst[k] < 0 || dst[k] >= num_nodes) fail("edge " + std::to_string(k) + " (" + std::to_string(src[k]) + " -> " + std::to_string(dst[k]) + ") has a node id outside [0, N)");
 }
 
-GraphData parse_graph(const std::string& text) {
+namespace {
+
+// The one parser behind parse_graph / load_graph / read_graph_header. With `header_only` it stops after the header line (nothing is
+// allocated, the arrays stay empty); `file_bytes` receives the size of the input.
+GraphData parse_lines(LineSource& src, bool header_only, uint64_t* file_bytes) {
   GraphData g;
   bool have_magic = false, have_header = false;
   std::vector<char> seen;
   int64_t n_seen = 0;
-  size_t line_no = 0, pos = 0;
-  while (pos < text.size()) {
-    size_t eol = text.find('\n', pos);
-    if (eol == std::string::npos) eol = text.size();
-    std::string_view line(text.data() + pos, eol - pos);
-    pos = eol + 1;
+  size_t line_no = 0;
+  std::string_view line;
+  for (;;) {
+    const int got = src.next(line, kMaxLineBytes);
+    if (got == 0) break;
     ++line_no;
+    if (got < 0) fail_line(line_no, "the line is longer than " + std::to_string(kMaxLineBytes >> 20) + " MiB");
     if (const size_t h = line.find('#'); h != std::string_view::npos) line = line.substr(0, h);
     const std::vector<std::string_view> tk = tokens(line);
     if (tk.empty()) continue;
@@ -105,14 +109,18 @@ GraphData parse_graph(const std::string& text) {
       g.num_features = to_int(tk[3], line_no, "feature count");
       g.num_classes = to_int(tk[5], line_no, "class count");
       if (g.num_nodes > kMaxNodes || g.num_features > kMaxFeatures || g.num_classes > kMaxClasses) fail_line(line_no, "N, F or C exceeds the limits 2^24, 2^16, 2^20");
-      // every node line holds at least F numbers of 2 bytes plus a prefix: a header claiming more than the text can hold is corrupt
-      if (static_cast<uint64_t>(g.num_nodes) * (2 * static_cast<uint64_t>(g.num_features) + 8) > text.size()) fail_line(line_no, "the header announces more nodes than the file can hold");
+      // every node line holds at least F numbers of 2 bytes plus a prefix: a header claiming more than the file can hold is corrupt
+      const uint64_t total = src.total_bytes();
+      if (total == 0) fail_line(line_no, "the size of the input is unknown (a pipe?): the loader needs a regular file or a string");
+      if (static_cast<uint64_t>(g.num_nodes) * (2 * static_cast<uint64_t>(g.num_features) + 8) > total) fail_line(line_no, "the header announces more nodes than the file can hold");
+      if (file_bytes) *file_bytes = total;
+      have_header = true;
+      if (header_only) return g;
       const size_t n = static_cast<size_t>(g.num_nodes);
       g.x.assign(n * static_cast<size_t>(g.num_features), 0.0f);
       g.y.assign(n, -1);
       g.train.assign(n, 0); g.val.assign(n, 0); g.test.assign(n, 0);
       seen.assign(n, 0);
-      have_header = true;
     } else if (tk[0] == "n") {
       if (tk.size() != 4 + static_cast<size_t>(g.num_features)) fail_line(line_no, "a node line needs 'n <id> <label> <split>' and exactly F = " + std::to_string(g.num_features) + " feature values");
       const int64_t id = to_int(tk[1], line_no, "node id");
@@ -147,10 +155,31 @@ GraphData parse_graph(const std::string& text) {
     while (seen[static_cast<size_t>(first)]) ++first;
     fail("only " + std::to_string(n_seen) + " of " + std::to_string(g.num_nodes) + " nodes are listed (first missing: " + std::to_string(first) + ")");
   }
+  // the edge arrays grew by doubling: hand the slack back, so that the memory of the graph is what its size says
+  g.src.shrink_to_fit();
+  g.dst.shrink_to_fit();
   return g;
 }
 
-GraphData load_graph(const std::string& path) { return parse_graph(io::read_file(path)); }
+}  // namespace
+
+GraphData parse_graph(const std::string& text) {
+  StringLines src(text);
+  return parse_lines(src, false, nullptr);
+}
+
+GraphData load_graph(const std::string& path) {
+  FileLines src(path, "graph");
+  return parse_lines(src, false, nullptr);
+}
+
+GraphHeader read_graph_header(const std::string& path) {
+  FileLines src(path, "graph");
+  GraphHeader h;
+  const GraphData g = parse_lines(src, true, &h.file_bytes);
+  h.num_nodes = g.num_nodes; h.num_features = g.num_features; h.num_classes = g.num_classes;
+  return h;
+}
 
 std::string to_text(const GraphData& g) {
   g.validate();

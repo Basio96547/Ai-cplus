@@ -1,9 +1,11 @@
 #include "io/json.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 namespace aic::io {
 
@@ -133,9 +135,22 @@ Json parse_json(const std::string& text) {
 std::string read_file(const std::string& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw std::runtime_error("cannot open " + path);
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  // Read in blocks into one string sized from the file (a stringstream would hold the text twice, and swallow a failed allocation
+  // by setting a bit and returning what it had: a truncated file that parses into a misleading error). A read error or an
+  // allocation failure is reported as such.
+  std::string out;
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(path, ec) && !ec) {
+    const auto size = std::filesystem::file_size(path, ec);
+    if (!ec) out.reserve(static_cast<size_t>(size));
+  }
+  std::vector<char> buf(size_t{1} << 16);
+  while (f) {
+    f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    out.append(buf.data(), static_cast<size_t>(f.gcount()));
+  }
+  if (f.bad()) throw std::runtime_error("cannot read " + path);
+  return out;
 }
 
 }  // namespace aic::io

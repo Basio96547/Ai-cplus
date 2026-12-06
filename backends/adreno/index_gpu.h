@@ -42,7 +42,7 @@ class IndexGpu {
   void go(const char* kernel, std::initializer_list<cl::Arg> args, size_t count);
   // out[r,:] = sum over row r of a[e,:] (* b[e,:] when mul)
   void row_sum(const Plan& p, int F, cl::cl_mem a, cl::cl_mem b, bool mul, cl::cl_mem out);
-  void row_max(const Plan& p, int F, cl::cl_mem src, cl::cl_mem val, cl::cl_mem arg);
+  void row_max(const Plan& p, int F, cl::cl_mem src, cl::cl_mem val, cl::cl_mem cnt);
   void softmax_stats(const Plan& p, int H, cl::cl_mem x, cl::cl_mem m, cl::cl_mem z);
 
   const Graph& g_;

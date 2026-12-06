@@ -106,11 +106,11 @@ void IndexGpu::row_sum(const Plan& p, int F, cl_mem a, cl_mem b, bool mul, cl_me
   go("ix_sum_heavy", {F, p.n_heavy, p.heavy_row, p.heavy_c0, part_a_, out}, static_cast<size_t>(p.n_heavy) * static_cast<size_t>(F));
 }
 
-void IndexGpu::row_max(const Plan& p, int F, cl_mem src, cl_mem val, cl_mem arg) {
-  go("ix_max_light", {F, I(p.bound), kIndexChunk, p.offsets, p.perm, src, val, arg}, static_cast<size_t>(p.bound) * static_cast<size_t>(F));
+void IndexGpu::row_max(const Plan& p, int F, cl_mem src, cl_mem val, cl_mem cnt) {
+  go("ix_max_light", {F, I(p.bound), kIndexChunk, p.offsets, p.perm, src, val, cnt}, static_cast<size_t>(p.bound) * static_cast<size_t>(F));
   if (p.n_chunks == 0) return;
   go("ix_max_chunk", {F, p.n_chunks, p.chunk_beg, p.chunk_end, p.perm, src, part_a_, part_b_}, static_cast<size_t>(p.n_chunks) * static_cast<size_t>(F));
-  go("ix_max_heavy", {F, p.n_heavy, p.heavy_row, p.heavy_c0, part_a_, part_b_, val, arg}, static_cast<size_t>(p.n_heavy) * static_cast<size_t>(F));
+  go("ix_max_heavy", {F, p.n_heavy, p.heavy_row, p.heavy_c0, part_a_, part_b_, val, cnt}, static_cast<size_t>(p.n_heavy) * static_cast<size_t>(F));
 }
 
 void IndexGpu::softmax_stats(const Plan& p, int H, cl_mem x, cl_mem m, cl_mem z) {
@@ -153,8 +153,8 @@ void IndexGpu::run(int id, const Node& n, const std::vector<cl_mem>& buf) {
     }
     case Op::SegmentMaxGrad: {  // src, seg, dy
       const Plan& p = plans_.at({n.in[1], n.attr[0]});
-      row_max(p, I(n.shape[1]), in(0), stat_b_, stat_a_);  // stat_a_ = index of the first maximal entry
-      go("ix_max_grad", {I(n.shape[0]), I(n.shape[1]), n.attr[0], in(1), stat_a_, in(2), out}, cnt);
+      row_max(p, I(n.shape[1]), in(0), stat_b_, stat_a_);  // stat_b_ = the maxima, stat_a_ = how many entries attain each
+      go("ix_max_grad", {I(n.shape[0]), I(n.shape[1]), n.attr[0], in(1), in(0), stat_b_, stat_a_, in(2), out}, cnt);
       break;
     }
     case Op::MaskedFill: go("ix_masked_fill", {I(cnt), n.attr[0], n.fattr, in(0), in(1), out}, cnt); break;

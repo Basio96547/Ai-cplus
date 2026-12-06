@@ -14,7 +14,9 @@
 // are decimal floats (NaN / inf are rejected). For an undirected graph list both directions or call make_undirected().
 // Every error (bad header, a node listed twice, an id out of range, a short line, trailing garbage) throws
 // std::runtime_error naming the line. The loader allocates in proportion to the text it was given, never to numbers that
-// the header merely claims, and rejects N > 2^24, F > 2^16, C > 2^20.
+// the header merely claims (a header that needs more bytes than the file has is rejected before anything is allocated), and
+// rejects N > 2^24, F > 2^16, C > 2^20. load_graph STREAMS the file (nn/line_source.h): its memory is the parsed graph and one
+// line, not a copy of the file text. A line may be at most 16 MiB.
 //
 // How the pieces fit a GCN layer  h' = relu( scatter_add( gather_rows(h W, src) * norm_weight, dst ) ):
 //   auto nw = gcn_normalize(N, g.src, g.dst);        // edges incl. self loops + symmetric weights 1/sqrt(d_i d_j)
@@ -42,6 +44,13 @@ struct GraphData {
 
 GraphData parse_graph(const std::string& text);
 GraphData load_graph(const std::string& path);
+// The sizes in the header line of a file, read (and validated like load_graph does) without reading the rest: lets a caller refuse a
+// graph that cannot fit its memory before a single feature value is parsed. file_bytes: size of the file.
+struct GraphHeader {
+  int64_t num_nodes = 0, num_features = 0, num_classes = 0;
+  uint64_t file_bytes = 0;
+};
+GraphHeader read_graph_header(const std::string& path);
 std::string to_text(const GraphData& g);   // the inverse of parse_graph (round-trips exactly)
 
 // Adds the reverse of every edge that has none (no duplicates are created, nothing is removed).

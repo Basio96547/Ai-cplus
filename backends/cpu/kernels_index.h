@@ -18,7 +18,7 @@ void segment_softmax(const float* x, const float* seg, float* y, int64_t E, int6
 void segment_softmax_grad(const float* y, const float* dy, const float* seg, float* dx, int64_t E, int64_t H, int64_t n_seg);
 // out[s,:] = max over the entries of segment s (0 for an empty segment).
 void segment_max(const float* src, const float* seg, float* out, int64_t E, int64_t F, int64_t n_seg);
-// The gradient of a segment goes to its first entry (lowest entry id) that attains the maximum, in every column.
+// The gradient of a (segment, column) is split evenly among all the entries that attain its maximum (torch scatter_reduce "amax").
 void segment_max_grad(const float* src, const float* seg, const float* dy, float* dsrc, int64_t E, int64_t F, int64_t n_seg);
 // Masks hold exactly 0 or 1 (non-zero counts as set); the flag of element i is mask[i / inner].
 void masked_fill(const float* x, const float* mask, float value, float* y, int64_t n, int64_t inner);

@@ -62,55 +62,60 @@ __kernel void ix_sum_heavy(const int F, const int NH, __global const int* hrow, 
   out[(size_t)hrow[h] * (size_t)F + (size_t)f] = s;
 }
 
-// ---- segment max with the index of the first maximal entry (ties: lowest entry id, as on the CPU) ----------------
-// val[r,f] = max, arg[r,f] = entry id of its first occurrence as a float (-1 and value 0 for an empty row).
+// ---- segment max with the number of entries that attain it (ties share the gradient evenly, as on the CPU) -----
+// val[r,f] = max, cnt[r,f] = how many entries of the row equal it, as a float (value 0 and count 0 for an empty row).
 __kernel void ix_max_light(const int F, const int B, const int C, __global const int* off, __global const int* perm,
-                           __global const float* src, __global float* val, __global float* arg) {
+                           __global const float* src, __global float* val, __global float* cnt) {
   const size_t id = get_global_id(0);
   if (id >= (size_t)B * (size_t)F) return;
   const int r = (int)(id / (size_t)F), f = (int)(id % (size_t)F);
   const int lo = off[r], hi = off[r + 1];
   if (hi - lo > C) return;
-  float best = 0.0f; int bi = -1;
+  float best = 0.0f; int n = 0;
   for (int j = lo; j < hi; ++j) {
     const float v = src[(size_t)perm[j] * (size_t)F + (size_t)f];
-    if (bi < 0 || v > best) { best = v; bi = perm[j]; }
+    if (n == 0 || v > best) { best = v; n = 1; }
+    else if (v == best) ++n;
   }
-  val[id] = best; arg[id] = (float)bi;
+  val[id] = best; cnt[id] = (float)n;
 }
 __kernel void ix_max_chunk(const int F, const int T, __global const int* cbeg, __global const int* cend, __global const int* perm,
-                           __global const float* src, __global float* pval, __global float* parg) {
+                           __global const float* src, __global float* pval, __global float* pcnt) {
   const size_t id = get_global_id(0);
   if (id >= (size_t)T * (size_t)F) return;
   const int c = (int)(id / (size_t)F), f = (int)(id % (size_t)F);
-  float best = 0.0f; int bi = -1;
+  float best = 0.0f; int n = 0;
   for (int j = cbeg[c]; j < cend[c]; ++j) {
     const float v = src[(size_t)perm[j] * (size_t)F + (size_t)f];
-    if (bi < 0 || v > best) { best = v; bi = perm[j]; }
+    if (n == 0 || v > best) { best = v; n = 1; }
+    else if (v == best) ++n;
   }
-  pval[id] = best; parg[id] = (float)bi;
+  pval[id] = best; pcnt[id] = (float)n;
 }
 __kernel void ix_max_heavy(const int F, const int NH, __global const int* hrow, __global const int* hc0, __global const float* pval,
-                           __global const float* parg, __global float* val, __global float* arg) {
+                           __global const float* pcnt, __global float* val, __global float* cnt) {
   const size_t id = get_global_id(0);
   if (id >= (size_t)NH * (size_t)F) return;
   const int h = (int)(id / (size_t)F), f = (int)(id % (size_t)F);
-  float best = 0.0f; float bi = -1.0f;
+  float best = 0.0f; float n = 0.0f;
   for (int c = hc0[h]; c < hc0[h + 1]; ++c) {
-    const float v = pval[(size_t)c * (size_t)F + (size_t)f];
-    if (bi < 0.0f || v > best) { best = v; bi = parg[(size_t)c * (size_t)F + (size_t)f]; }  // strict: the earlier chunk wins ties
+    const float v = pval[(size_t)c * (size_t)F + (size_t)f], k = pcnt[(size_t)c * (size_t)F + (size_t)f];
+    if (n == 0.0f || v > best) { best = v; n = k; }
+    else if (v == best) n += k;
   }
   const size_t o = (size_t)hrow[h] * (size_t)F + (size_t)f;
-  val[o] = best; arg[o] = bi;
+  val[o] = best; cnt[o] = n;
 }
-// dsrc[e,f] = dy[seg[e],f] if e is the first maximal entry of its segment in column f, else 0.
-__kernel void ix_max_grad(const int E, const int F, const int B, __global const float* seg, __global const float* arg,
-                          __global const float* dy, __global float* dsrc) {
+// dsrc[e,f] = dy[seg[e],f] / cnt[seg[e],f] if e attains the maximum of its segment in column f (all the entries that tie share the
+// gradient evenly, the torch scatter_reduce("amax") / PyG convention), else 0. A NaN maximum equals nothing: no gradient.
+__kernel void ix_max_grad(const int E, const int F, const int B, __global const float* seg, __global const float* src,
+                          __global const float* val, __global const float* cnt, __global const float* dy, __global float* dsrc) {
   const size_t id = get_global_id(0);
   if (id >= (size_t)E * (size_t)F) return;
   const int e = (int)(id / (size_t)F), f = (int)(id % (size_t)F);
   const int r = ix_row(seg[e], B);
-  dsrc[id] = (r >= 0 && arg[(size_t)r * (size_t)F + (size_t)f] == (float)e) ? dy[(size_t)r * (size_t)F + (size_t)f] : 0.0f;
+  const size_t o = (size_t)r * (size_t)F + (size_t)f;
+  dsrc[id] = (r >= 0 && src[id] == val[o]) ? dy[o] / cnt[o] : 0.0f;
 }
 
 // ---- segment softmax statistics: m = max, z = sum exp(x - m) per (segment, column); z = 0 when the max is -inf --------

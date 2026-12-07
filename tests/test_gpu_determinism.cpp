@@ -1,0 +1,210 @@
+// aic:gpu
+// Is a kernel (or the queue) non-deterministic on this device? On an Adreno 830 a repeated ESM forward pass differed from the first one
+// in exactly one token row per event (test_esm_determinism_gpu: first differing node = a LayerNorm row whose inputs were bit-identical),
+// and the differences vanished when the host waited after every node. This test isolates the cause without the graph executor:
+//   1. SELF    one kernel launched back to back many times with the same inputs into distinct output buffers; every output must be
+//              bit-identical to the first (a race inside the kernel, or a hardware fault, shows as odd launches / odd rows)
+//   2. CHAIN   scale_k(x, +-1) -> kernel, alternating the sign: a kernel that is odd in its input (LayerNorm with gamma 1, beta 0; a GEMM)
+//              must give exactly +-y. A launch that starts before the previous one finished, or reads stale data, breaks that
+//              (stale = the other sign), so this catches queue-ordering / cache-coherence problems that SELF cannot
+//   3. every test again with a host wait (clFinish) after each launch
+// Environment: AIC_STRESS_SECONDS=n  seconds per sub-test (default 4);  AIC_GPU_PRIORITY=normal  skip the low-priority context hint
+// (the hint lets the display preempt the training: if preemption corrupts a work-group, the failures disappear with "normal").
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "backends/adreno/adreno_executor.h"
+#include "backends/adreno/cl_api.h"
+
+using namespace aic;
+using clk = std::chrono::steady_clock;
+
+static int g_fail = 0;
+static double budget_s() { const char* e = std::getenv("AIC_STRESS_SECONDS"); return e && std::atof(e) > 0 ? std::atof(e) : 4.0; }
+static size_t up(size_t v, size_t m) { return (v + m - 1) / m * m; }
+
+struct Bufs {
+  cl::Device& dev;
+  std::vector<cl::cl_mem> all;
+  explicit Bufs(cl::Device& d) : dev(d) {}
+  ~Bufs() { for (cl::cl_mem m : all) dev.release(m); }
+  cl::cl_mem make(size_t floats) { cl::cl_mem m = dev.alloc(floats * 4); all.push_back(m); return m; }
+  cl::cl_mem upload(const std::vector<float>& v) { cl::cl_mem m = make(v.size()); dev.write(m, v.data(), v.size() * 4); return m; }
+};
+
+static std::vector<float> randv(size_t n, uint64_t seed, float scale = 1.0f) {
+  std::vector<float> v(n);
+  uint64_t s = seed * 0x9E3779B97F4A7C15ull + 1;
+  for (auto& x : v) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+    x = (static_cast<float>(s >> 40) / static_cast<float>(1 << 24) - 0.5f) * 2.0f * scale;
+  }
+  return v;
+}
+
+// One launch of the kernel under test: reads the shared inputs and the "src" buffer (chains) and writes `out`.
+struct Case {
+  std::string name;
+  size_t out_floats = 0, row_floats = 1;      // output size, and the length of one row (for "bad rows")
+  std::function<void(cl::Device&, cl::cl_mem src, cl::cl_mem out)> launch;
+  size_t src_floats = 0;                      // size of the chain source (0: kernel has fixed inputs)
+  bool odd = false;                           // f(-x) == -f(x) exactly: usable in a CHAIN
+};
+
+struct Outcome { size_t launches = 0, bad_launches = 0, bad_rows = 0, rounds = 0; };
+
+static size_t bad_rows(const float* a, const float* b, size_t floats, size_t row) {
+  if (std::memcmp(a, b, floats * 4) == 0) return 0;
+  size_t n = 0;
+  for (size_t r = 0; r * row < floats; ++r)
+    if (std::memcmp(a + r * row, b + r * row, std::min(row, floats - r * row) * 4) != 0) ++n;
+  return n ? n : 1;
+}
+
+// chain == false: SELF. chain == true: CHAIN (needs c.odd and c.src_floats).
+static Outcome run_case(cl::Device& dev, const Case& c, bool chain, bool sync_each) {
+  Outcome o;
+  Bufs b(dev);
+  const int kLaunches = 24;
+  std::vector<cl::cl_mem> outs;
+  for (int i = 0; i < kLaunches; ++i) outs.push_back(b.make(c.out_floats));
+  cl::cl_mem src = nullptr, tmp = nullptr;
+  if (chain) {
+    src = b.upload(randv(c.src_floats, 3));
+    tmp = b.make(c.src_floats);
+  } else if (c.src_floats) {
+    src = b.upload(randv(c.src_floats, 3));
+  }
+  std::vector<float> ref(c.out_floats), got(c.out_floats);
+  bool have_ref = false;
+  const auto t0 = clk::now();
+  do {
+    for (int i = 0; i < kLaunches; ++i) {
+      if (chain) {
+        dev.launch("scale_k", {static_cast<int>(c.src_floats), src, (i % 2 == 0) ? 1.0f : -1.0f, tmp}, {up(c.src_floats, 64)}, {64});
+        if (sync_each) dev.finish();
+        c.launch(dev, tmp, outs[static_cast<size_t>(i)]);
+      } else {
+        c.launch(dev, src, outs[static_cast<size_t>(i)]);
+      }
+      if (sync_each) dev.finish();
+    }
+    for (int i = 0; i < kLaunches; ++i) {
+      dev.read(outs[static_cast<size_t>(i)], got.data(), c.out_floats * 4);
+      if (!have_ref) { ref = got; have_ref = true; }  // launch 0 of round 0: the +1 sign
+      float sign = 1.0f;
+      if (chain && i % 2 == 1) sign = -1.0f;
+      // compare against +-ref bit for bit: negate `got` back (exact), then memcmp
+      if (sign < 0) for (auto& x : got) x = -x;
+      ++o.launches;
+      const size_t br = bad_rows(got.data(), ref.data(), c.out_floats, c.row_floats);
+      if (br) { ++o.bad_launches; o.bad_rows += br; }
+    }
+    ++o.rounds;
+  } while (std::chrono::duration<double>(clk::now() - t0).count() < budget_s());
+  return o;
+}
+
+static void report(const char* mode, const Case& c, const Outcome& o) {
+  const bool ok = o.bad_launches == 0;
+  if (!ok) ++g_fail;
+  std::printf("  %s %-5s %-34s %6zu launches, %4zu differ (%zu bad rows)\n", ok ? "ok  " : "FAIL", mode, c.name.c_str(), o.launches, o.bad_launches, o.bad_rows);
+}
+
+int main() {
+  std::unique_ptr<cl::Device> devp;
+  try {
+    devp = std::make_unique<cl::Device>();
+  } catch (const std::exception& e) {
+    std::printf("no OpenCL device: %s\n", e.what());
+    return 2;
+  }
+  cl::Device& dev = *devp;
+  std::printf("device: %s, GPU priority: %s, %.0f s per sub-test\n", dev.name().c_str(), dev.priority_status().c_str(), budget_s());
+  Bufs keep(dev);
+  std::vector<Case> cases;
+
+  // LayerNorm of 4096 rows (8 sequences of 512 tokens), the two ESM widths; gamma 1, beta 0: odd in x
+  for (int H : {320, 480}) {
+    const int R = 4096;
+    cl::cl_mem gamma = keep.upload(std::vector<float>(static_cast<size_t>(H), 1.0f));
+    cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
+    Case c;
+    c.name = "layernorm [4096," + std::to_string(H) + "]";
+    c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true;
+    c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("layernorm", {R, H, 1e-5f, src, gamma, beta, out}, {static_cast<size_t>(R) * 256}, {256}); };
+    cases.push_back(c);
+  }
+  // elementwise kernels as the executor launches them: global = up(n, 64), local 64
+  {
+    const int R = 4096, N = 480;
+    const size_t n = static_cast<size_t>(R) * N;
+    cl::cl_mem bias = keep.upload(randv(N, 5));
+    cl::cl_mem other = keep.upload(randv(n, 6));
+    Case a;
+    a.name = "add_bias [4096,480]"; a.out_floats = n; a.row_floats = N; a.src_floats = n;
+    a.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("add_bias", {R, N, src, bias, out}, {up(n, 64)}, {64}); };
+    cases.push_back(a);
+    Case g;
+    g.name = "gelu [4096,480]"; g.out_floats = n; g.row_floats = N; g.src_floats = n;
+    g.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("gelu", {static_cast<int>(n), src, out}, {up(n, 64)}, {64}); };
+    cases.push_back(g);
+    Case ad;
+    ad.name = "add [4096,480] (residual)"; ad.out_floats = n; ad.row_floats = N; ad.src_floats = n; ad.odd = false;
+    ad.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("add", {static_cast<int>(n), src, other, out}, {up(n, 64)}, {64}); };
+    cases.push_back(ad);
+  }
+  // the 8x4-blocked GEMM, fp32 and fp16 weights (A^T [K][M], B [K][N]); odd in A
+  for (bool half : {false, true}) {
+    const int M = 4096, K = 480, N = 480;
+    cl::cl_mem w;
+    if (half) {
+      std::vector<float> wf = randv(static_cast<size_t>(K) * N, 7, 0.1f);
+      std::vector<uint16_t> wh(wf.size());
+      for (size_t i = 0; i < wf.size(); ++i) wh[i] = float_to_half(wf[i]);
+      w = keep.make((wh.size() * 2 + 3) / 4);
+      dev.write(w, wh.data(), wh.size() * 2);
+    } else {
+      w = keep.upload(randv(static_cast<size_t>(K) * N, 7, 0.1f));
+    }
+    Case c;
+    c.name = std::string("gemm_blocked") + (half ? "_h" : "") + " [4096,480]x[480,480]";
+    c.out_floats = static_cast<size_t>(M) * N; c.row_floats = N; c.src_floats = static_cast<size_t>(K) * M; c.odd = true;
+    const size_t gx = N / 4, gy = M / 8;
+    const bool loc = gx % 16 == 0 && gy % 16 == 0;
+    c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) {
+      d.launch(half ? "gemm_blocked_h" : "gemm_blocked", {M, K, N, src, w, out}, {gx, gy}, loc ? std::vector<size_t>{16, 16} : std::vector<size_t>{});
+    };
+    cases.push_back(c);
+  }
+  // bidirectional attention, 2 sequences x 512 tokens, 20 heads of 24 (esm2_t12_35M); one 64-lane group per (row, head)
+  {
+    const int R = 1024, T = 512, H = 20, D = 24;
+    const size_t n = static_cast<size_t>(R) * H * D;
+    cl::cl_mem k = keep.upload(randv(n, 8)), v = keep.upload(randv(n, 9));
+    cl::cl_mem lens = keep.upload(std::vector<float>{512.0f, 512.0f});
+    Case c;
+    c.name = "attn_bidir [1024 rows, 20 heads x 24]"; c.out_floats = n; c.row_floats = static_cast<size_t>(H) * D; c.src_floats = n;
+    c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("attn_bidir", {R, T, H, D, src, k, v, lens, out}, {static_cast<size_t>(R) * H * 64}, {64}); };
+    cases.push_back(c);
+  }
+
+  for (bool sync_each : {false, true}) {
+    std::printf("%s\n", sync_each ? "[with a host wait after every launch]" : "[launches queued back to back]");
+    for (const Case& c : cases) report("SELF", c, run_case(dev, c, false, sync_each));
+    for (const Case& c : cases)
+      if (c.odd) report("CHAIN", c, run_case(dev, c, true, sync_each));
+  }
+  if (g_fail) { std::printf("\n%d FAILED\n", g_fail); return 1; }
+  std::printf("\nall passed\n");
+  return 0;
+}

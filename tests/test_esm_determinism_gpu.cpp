@@ -7,6 +7,8 @@
 // every run differs (a race inside a kernel). Variants separate the usual suspects: fp16 frozen weights, per-node synchronisation
 // (profile mode), and the batch size (which decides which GEMM kernel is taken).
 //   AIC_DIAG_QUICK=1  only esm2_t6_8M at batch 2 (a PC without a GPU)
+//   AIC_DIAG_BRIEF=1  three variants per model (engine configuration, synchronised, every node kept)
+//   AIC_GPU_PRIORITY=normal  create the context without the low-priority hint
 // The check at the end is the contract: the repeated forward of the engine's own configuration must be bit-identical.
 #include <algorithm>
 #include <chrono>
@@ -132,19 +134,24 @@ static bool run_variant(cl::Device& dev, const std::string& dir, const char* mod
     std::printf("\n");
   }
   if (v.keep_all) {
-    int shown = 0;
-    for (size_t ki = 2; ki < keep.size() && shown < 6; ++ki) {
+    int shown = 0, nodes_bad = 0;
+    for (size_t ki = 2; ki < keep.size(); ++ki) {
       const Diff a = diff(got[0][ki], got[1][ki]), b = diff(got[1][ki], got[2][ki]);
       if (a.bad == 0 && b.bad == 0) continue;
+      ++nodes_bad;
+      if (shown >= 1) continue;  // only the FIRST diverging node is the cause; the rest is its propagation
       const Node& n = graph.node(keep[ki]);
-      std::printf("      first diverging node #%d %s \"%s\" shape [", keep[ki], op_name(n.op), n.name.c_str());
+      const int64_t cols = n.shape.empty() ? 1 : n.shape.back();
+      std::printf("      FIRST diverging node #%d %s \"%s\" shape [", keep[ki], op_name(n.op), n.name.c_str());
       for (size_t d = 0; d < n.shape.size(); ++d) std::printf("%s%lld", d ? "," : "", static_cast<long long>(n.shape[d]));
-      std::printf("] inputs:");
+      std::printf("], inputs:");
       for (int i : n.in) std::printf(" #%d(%s)", i, op_name(graph.node(i).op));
-      std::printf("\n          run1 vs run2: %zu elements differ (max |d| %.3g, first at %zu);  run2 vs run3: %zu differ\n", a.bad, a.max_abs, a.first, b.bad);
+      std::printf("\n          run1 vs run2: %zu elements differ (max |d| %.3g, first at row %lld col %lld);  run2 vs run3: %zu differ (first at row %lld)\n", a.bad, a.max_abs,
+                  static_cast<long long>(a.first / cols), static_cast<long long>(a.first % cols), b.bad, static_cast<long long>(b.first / cols));
       ++shown;
     }
-    if (!shown) std::printf("      every kept intermediate value is bit-identical across the three runs\n");
+    if (!nodes_bad) std::printf("      every kept intermediate value is bit-identical across the three runs\n");
+    else std::printf("      %d kept nodes differ in all (the later ones carry the first one's difference forward)\n", nodes_bad);
   }
   return p01.bad == 0 && p12.bad == 0 && h01.bad == 0 && h12.bad == 0;
 }
@@ -163,7 +170,11 @@ int main() {
   std::vector<Model> models;
   models.push_back({"esm2_t6_8M", spec_8m()});
   if (!quick) models.push_back({"esm2_t12_35M", spec_35m()});
+  const bool brief = std::getenv("AIC_DIAG_BRIEF") != nullptr;
   const std::vector<Variant> variants = quick ? std::vector<Variant>{{"batch 2, keep all", true, 2, true, false}}
+                                      : brief ? std::vector<Variant>{{"engine configuration: batch 8, fp16 weights", true, 8, false, false},
+                                                                     {"batch 8, fp16 weights, sync after every node", true, 8, false, true},
+                                                                     {"batch 2, fp16 weights, every node kept", true, 2, true, false}}
                                               : std::vector<Variant>{{"engine configuration: batch 8, fp16 weights", true, 8, false, false},
                                                                      {"batch 8, fp32 weights", false, 8, false, false},
                                                                      {"batch 8, fp16 weights, sync after every node", true, 8, false, true},

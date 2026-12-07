@@ -12,6 +12,8 @@ OUT="${TMPDIR:-/tmp}/aicplus-build"; mkdir -p "$OUT"
 aic_compile $CORE_SRC $ADRENO_SRC $ENGINE_SRC
 LIBOBJS="$OBJS"
 TESTS="${*:-$GPU_TESTS}"
+# test_gpu is the probe that decides whether an OpenCL device can be opened: build it even when only other tests were named
+case " $TESTS " in *" test_gpu "*) ;; *) TESTS="test_gpu $TESTS" ;; esac
 for t in $TESTS; do
   echo "== building $t"
   aic_compile tests/$t.cpp

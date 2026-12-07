@@ -83,6 +83,9 @@ Device::Device() {
   char nm[256] = {};
   a.GetDeviceInfo(dev_, kDevName, sizeof nm - 1, nm, nullptr);
   name_ = nm;
+  char drv[256] = {};
+  a.GetDeviceInfo(dev_, 0x102D /*CL_DRIVER_VERSION*/, sizeof drv - 1, drv, nullptr);
+  driver_ = drv;
   cl_uint bits = 0;
   a.GetDeviceInfo(dev_, kDevAlign, sizeof bits, &bits, nullptr);
   // The reported value is in bits; some drivers report nonsense, so never go below 256 B.
@@ -123,7 +126,9 @@ Device::Device() {
   for (size_t i = 0; i < srcs.size(); ++i) lens[i] = std::strlen(srcs[i]);
   prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(srcs.size()), srcs.data(), lens.data(), &err);
   check(err, "clCreateProgramWithSource");
-  if (a.Build(prog_, 1, &dev_, "", nullptr, nullptr) != 0) {
+  // AIC_CL_BUILD_OPTIONS (e.g. -cl-opt-disable) lets a test tell a compiler problem from a kernel problem
+  const char* build_opts = std::getenv("AIC_CL_BUILD_OPTIONS");
+  if (a.Build(prog_, 1, &dev_, build_opts ? build_opts : "", nullptr, nullptr) != 0) {
     std::string log(16384, '\0');
     a.BuildInfo(prog_, dev_, kBuildLog, log.size(), log.data(), nullptr);
     throw std::runtime_error("kernel build failed: " + log);

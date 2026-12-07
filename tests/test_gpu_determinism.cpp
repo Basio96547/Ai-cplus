@@ -126,17 +126,23 @@ static void report(const char* mode, const Case& c, const Outcome& o) {
 }
 
 // Pure local-memory reduction: G groups of W lanes, two exact integer tree sums each; returns launches and wrong groups.
-static Outcome run_micro(cl::Device& dev, size_t W) {
+static Outcome run_micro(cl::Device& dev, size_t W, bool two = false) {
   const int G = 8192;
-  std::vector<float> want(static_cast<size_t>(G) * 2), got(want.size());
+  const size_t per = two ? 4 : 2;  // floats per group in the output
+  std::vector<float> want(static_cast<size_t>(G) * per), got(want.size());
   for (int g = 0; g < G; ++g) {
-    float a = 0, b = 0;
-    for (size_t l = 0; l < W; ++l) { a += static_cast<float>((l * 7 + static_cast<size_t>(g) * 3) % 13); b += static_cast<float>((l * 5 + static_cast<size_t>(g)) % 11); }
-    want[static_cast<size_t>(g) * 2] = a; want[static_cast<size_t>(g) * 2 + 1] = b;
+    const size_t gg = static_cast<size_t>(g);
+    float a = 0, b = 0, a2 = 0, b2 = 0;
+    for (size_t l = 0; l < W; ++l) {
+      a += static_cast<float>((l * 7 + gg * 3) % 13); b += static_cast<float>((l * 5 + gg) % 11);
+      a2 += static_cast<float>((l * 3 + gg * 5) % 7); b2 += static_cast<float>((l * 9 + gg * 2) % 17);
+    }
+    if (two) { want[gg * 4] = a; want[gg * 4 + 1] = a2; want[gg * 4 + 2] = b; want[gg * 4 + 3] = b2; }
+    else { want[gg * 2] = a; want[gg * 2 + 1] = b; }
   }
   Bufs b(dev);
   cl::cl_mem out = b.make(want.size());
-  const std::string kn = "diag_red_w" + std::to_string(W);
+  const std::string kn = std::string(two ? "diag_red2_w" : "diag_red_w") + std::to_string(W);
   Outcome o;
   const auto t0 = clk::now();
   do {
@@ -145,7 +151,11 @@ static Outcome run_micro(cl::Device& dev, size_t W) {
       dev.read(out, got.data(), got.size() * 4);
       ++o.launches;
       size_t bad = 0;
-      for (int g = 0; g < G; ++g) if (got[static_cast<size_t>(g) * 2] != want[static_cast<size_t>(g) * 2] || got[static_cast<size_t>(g) * 2 + 1] != want[static_cast<size_t>(g) * 2 + 1]) ++bad;
+      for (int g = 0; g < G; ++g) {
+        bool wrong = false;
+        for (size_t k = 0; k < per; ++k) wrong = wrong || got[static_cast<size_t>(g) * per + k] != want[static_cast<size_t>(g) * per + k];
+        if (wrong) ++bad;
+      }
       if (bad) { ++o.bad_launches; o.bad_rows += bad; }
     }
     ++o.rounds;
@@ -163,7 +173,8 @@ int main() {
     return 2;
   }
   cl::Device& dev = *devp;
-  std::printf("device: %s, GPU priority: %s, %.0f s per sub-test\n", dev.name().c_str(), dev.priority_status().c_str(), budget_s());
+  std::printf("device: %s, driver \"%s\", GPU priority: %s, %.0f s per sub-test\n", dev.name().c_str(), dev.driver_version().c_str(), dev.priority_status().c_str(), budget_s());
+  if (const char* bo = std::getenv("AIC_CL_BUILD_OPTIONS")) std::printf("  kernels built with options: %s\n", bo);
   for (const char* k : {"layernorm", "attn_bidir", "gemm_blocked", "add", "dln_w64", "dln_w256", "dln_w512"}) {
     const cl::Device::KernelLimits kl = dev.kernel_limits(k);
     std::printf("  kernel %-14s max work-group %zu, preferred multiple (wave size) %zu\n", k, kl.max_group, kl.preferred_multiple);
@@ -189,7 +200,7 @@ int main() {
     cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
     struct V { const char* kernel; size_t w; };
     for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
-                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}}) {
+                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}}) {
       Case c;
       c.name = std::string(v.kernel) + " [4096,480]";
       c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;
@@ -266,6 +277,10 @@ int main() {
     for (size_t w : {32, 64, 128, 256, 512}) {
       Case c; c.name = "diag_red_w" + std::to_string(w) + " (8192 groups)";
       report("MICRO", c, run_micro(dev, w));
+    }
+    for (size_t w : {128, 256}) {
+      Case c; c.name = "diag_red2_w" + std::to_string(w) + " (float2 local, 8192 groups)";
+      report("MICRO", c, run_micro(dev, w, true));
     }
   }
   if (g_fail) { std::printf("\n%d FAILED\n", g_fail); return 1; }

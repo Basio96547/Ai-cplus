@@ -86,5 +86,55 @@ DIAG_RED(diag_red_w64, 64)
 DIAG_RED(diag_red_w128, 128)
 DIAG_RED(diag_red_w256, 256)
 DIAG_RED(diag_red_w512, 512)
+
+// Scalar-float LayerNorm, 256 lanes: three plain float tree sums (sum, sum of residuals, sum of squares) instead of two float2 ones.
+// dln_w256_f1 reuses one local array; dln_w256_f1sep gives every phase its own (as MNN does).
+inline float dsumf(__local float* red, float v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+inline float dsumf_nr(__local float* red, float v) {  // no trailing barrier: the caller uses a different array next
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  return red[0];
+}
+#define DIAG_LN_F1(NAME, SEP) \
+__kernel void NAME(const int R, const int H, const float eps, __global const float* x, __global const float* gamma, \
+                   __global const float* beta, __global float* y) { \
+  const int r = get_group_id(0); if (r >= R) return; \
+  const int l = get_local_id(0); \
+  __local float ra[256]; __local float rb[256]; __local float rc[256]; \
+  __global const float* xr = x + (size_t)r * H; \
+  float s = 0.0f; for (int j = l; j < H; j += 256) s += xr[j]; \
+  const float mean = (SEP ? dsumf_nr(ra, s) : dsumf(ra, s)) / (float)H; \
+  float sd = 0.0f, sq = 0.0f; \
+  for (int j = l; j < H; j += 256) { const float d = xr[j] - mean; sd += d; sq += d * d; } \
+  const float c = (SEP ? dsumf_nr(rb, sd) : dsumf(ra, sd)) / (float)H; \
+  const float q = (SEP ? dsumf_nr(rc, sq) : dsumf(ra, sq)) / (float)H; \
+  const float rs = rsqrt(fmax(q - c * c, 0.0f) + eps); \
+  for (int j = l; j < H; j += 256) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j]; \
+}
+DIAG_LN_F1(dln_w256_f1, 0)
+DIAG_LN_F1(dln_w256_f1sep, 1)
+
+// The micro reduction again with a float2 local element (what ln_sum2 uses): out has 4 floats per group (two float2 sums)
+#define DIAG_RED2(NAME, W) \
+__kernel void NAME(const int G, __global float* out) { \
+  const int g = get_group_id(0); if (g >= G) return; \
+  const int l = get_local_id(0); \
+  __local float2 red[W]; \
+  red[l] = (float2)((float)((l * 7 + g * 3) % 13), (float)((l * 3 + g * 5) % 7)); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float2 a = red[0]; barrier(CLK_LOCAL_MEM_FENCE); \
+  red[l] = (float2)((float)((l * 5 + g) % 11), (float)((l * 9 + g * 2) % 17)); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float2 b = red[0]; barrier(CLK_LOCAL_MEM_FENCE); \
+  if (l == 0) { out[4 * g] = a.x; out[4 * g + 1] = a.y; out[4 * g + 2] = b.x; out[4 * g + 3] = b.y; } \
+}
+DIAG_RED2(diag_red2_w128, 128)
+DIAG_RED2(diag_red2_w256, 256)
 )CLC";
 }  // namespace aic::cl

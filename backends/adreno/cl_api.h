@@ -66,6 +66,7 @@ class Device {
   Device& operator=(const Device&) = delete;
 
   const std::string& name() const { return name_; }
+  const std::string& driver_version() const { return driver_; }  // CL_DRIVER_VERSION: Qualcomm's compiler / driver tag
   size_t sub_buffer_align_bytes() const { return align_bytes_; }
   cl_mem alloc(size_t bytes);
   cl_mem sub_buffer(cl_mem parent, size_t byte_offset, size_t bytes);
@@ -98,7 +99,7 @@ class Device {
   cl_platform_id plat_ = nullptr;
   cl_program prog_ = nullptr;
   std::map<std::string, cl_kernel> kernels_;
-  std::string name_;
+  std::string name_, driver_;
   std::string priority_ = "normal";
   size_t align_bytes_ = 128;
   size_t max_alloc_ = 0;

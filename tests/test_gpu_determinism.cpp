@@ -8,6 +8,9 @@
 //              must give exactly +-y. A launch that starts before the previous one finished, or reads stale data, breaks that
 //              (stale = the other sign), so this catches queue-ordering / cache-coherence problems that SELF cannot
 //   3. every test again with a host wait (clFinish) after each launch
+//   4. VARIANTS  copies of the LayerNorm kernel with another group width / barrier / volatile pointer / sequential sum, and a pure
+//              local-memory reduction (exact integer sums, no global reads), to tell which ingredient makes a kernel go wrong
+//              (kernels_diag_src.cpp, built because this program sets AIC_DIAG_KERNELS)
 // Environment: AIC_STRESS_SECONDS=n  seconds per sub-test (default 4);  AIC_GPU_PRIORITY=normal  skip the low-priority context hint
 // (the hint lets the display preempt the training: if preemption corrupts a work-group, the failures disappear with "normal").
 #include <algorithm>
@@ -29,7 +32,8 @@ using namespace aic;
 using clk = std::chrono::steady_clock;
 
 static int g_fail = 0;
-static double budget_s() { const char* e = std::getenv("AIC_STRESS_SECONDS"); return e && std::atof(e) > 0 ? std::atof(e) : 4.0; }
+static double g_scale = 1.0;  // the variants run longer: a rare fault needs a few thousand launches to show
+static double budget_s() { const char* e = std::getenv("AIC_STRESS_SECONDS"); return g_scale * (e && std::atof(e) > 0 ? std::atof(e) : 4.0); }
 static size_t up(size_t v, size_t m) { return (v + m - 1) / m * m; }
 
 struct Bufs {
@@ -58,6 +62,7 @@ struct Case {
   std::function<void(cl::Device&, cl::cl_mem src, cl::cl_mem out)> launch;
   size_t src_floats = 0;                      // size of the chain source (0: kernel has fixed inputs)
   bool odd = false;                           // f(-x) == -f(x) exactly: usable in a CHAIN
+  bool variant = false;                       // a diagnostic variant: SELF only, queued only
 };
 
 struct Outcome { size_t launches = 0, bad_launches = 0, bad_rows = 0, rounds = 0; };
@@ -120,7 +125,36 @@ static void report(const char* mode, const Case& c, const Outcome& o) {
   std::printf("  %s %-5s %-34s %6zu launches, %4zu differ (%zu bad rows)\n", ok ? "ok  " : "FAIL", mode, c.name.c_str(), o.launches, o.bad_launches, o.bad_rows);
 }
 
+// Pure local-memory reduction: G groups of W lanes, two exact integer tree sums each; returns launches and wrong groups.
+static Outcome run_micro(cl::Device& dev, size_t W) {
+  const int G = 8192;
+  std::vector<float> want(static_cast<size_t>(G) * 2), got(want.size());
+  for (int g = 0; g < G; ++g) {
+    float a = 0, b = 0;
+    for (size_t l = 0; l < W; ++l) { a += static_cast<float>((l * 7 + static_cast<size_t>(g) * 3) % 13); b += static_cast<float>((l * 5 + static_cast<size_t>(g)) % 11); }
+    want[static_cast<size_t>(g) * 2] = a; want[static_cast<size_t>(g) * 2 + 1] = b;
+  }
+  Bufs b(dev);
+  cl::cl_mem out = b.make(want.size());
+  const std::string kn = "diag_red_w" + std::to_string(W);
+  Outcome o;
+  const auto t0 = clk::now();
+  do {
+    for (int i = 0; i < 16; ++i) {
+      dev.launch(kn.c_str(), {G, out}, {static_cast<size_t>(G) * W}, {W});
+      dev.read(out, got.data(), got.size() * 4);
+      ++o.launches;
+      size_t bad = 0;
+      for (int g = 0; g < G; ++g) if (got[static_cast<size_t>(g) * 2] != want[static_cast<size_t>(g) * 2] || got[static_cast<size_t>(g) * 2 + 1] != want[static_cast<size_t>(g) * 2 + 1]) ++bad;
+      if (bad) { ++o.bad_launches; o.bad_rows += bad; }
+    }
+    ++o.rounds;
+  } while (std::chrono::duration<double>(clk::now() - t0).count() < budget_s());
+  return o;
+}
+
 int main() {
+  setenv("AIC_DIAG_KERNELS", "1", 1);  // build the kernels of kernels_diag_src.cpp into the program
   std::unique_ptr<cl::Device> devp;
   try {
     devp = std::make_unique<cl::Device>();
@@ -130,6 +164,10 @@ int main() {
   }
   cl::Device& dev = *devp;
   std::printf("device: %s, GPU priority: %s, %.0f s per sub-test\n", dev.name().c_str(), dev.priority_status().c_str(), budget_s());
+  for (const char* k : {"layernorm", "attn_bidir", "gemm_blocked", "add", "dln_w64", "dln_w256", "dln_w512"}) {
+    const cl::Device::KernelLimits kl = dev.kernel_limits(k);
+    std::printf("  kernel %-14s max work-group %zu, preferred multiple (wave size) %zu\n", k, kl.max_group, kl.preferred_multiple);
+  }
   Bufs keep(dev);
   std::vector<Case> cases;
 
@@ -143,6 +181,23 @@ int main() {
     c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true;
     c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("layernorm", {R, H, 1e-5f, src, gamma, beta, out}, {static_cast<size_t>(R) * 256}, {256}); };
     cases.push_back(c);
+  }
+  // LayerNorm variants (kernels_diag_src.cpp), H = 480: the width, the barrier and the way the lanes meet are what changes
+  {
+    const int R = 4096, H = 480;
+    cl::cl_mem gamma = keep.upload(std::vector<float>(static_cast<size_t>(H), 1.0f));
+    cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
+    struct V { const char* kernel; size_t w; };
+    for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
+                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}}) {
+      Case c;
+      c.name = std::string(v.kernel) + " [4096,480]";
+      c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;
+      const std::string kn = v.kernel;
+      const size_t w = v.w;
+      c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch(kn.c_str(), {R, H, 1e-5f, src, gamma, beta, out}, {static_cast<size_t>(R) * w}, {w}); };
+      cases.push_back(c);
+    }
   }
   // elementwise kernels as the executor launches them: global = up(n, 64), local 64
   {
@@ -200,9 +255,18 @@ int main() {
 
   for (bool sync_each : {false, true}) {
     std::printf("%s\n", sync_each ? "[with a host wait after every launch]" : "[launches queued back to back]");
-    for (const Case& c : cases) report("SELF", c, run_case(dev, c, false, sync_each));
+    for (const Case& c : cases) if (!c.variant) report("SELF", c, run_case(dev, c, false, sync_each));
     for (const Case& c : cases)
-      if (c.odd) report("CHAIN", c, run_case(dev, c, true, sync_each));
+      if (c.odd && !c.variant) report("CHAIN", c, run_case(dev, c, true, sync_each));
+    if (sync_each) break;
+    g_scale = 2.0;
+    std::printf("[LayerNorm variants, queued back to back; dln_w256 is a copy of the failing production kernel]\n");
+    for (const Case& c : cases) if (c.variant) report("SELF", c, run_case(dev, c, false, false));
+    std::printf("[pure local-memory reduction, 8192 groups per launch, exact integer sums]\n");
+    for (size_t w : {32, 64, 128, 256, 512}) {
+      Case c; c.name = "diag_red_w" + std::to_string(w) + " (8192 groups)";
+      report("MICRO", c, run_micro(dev, w));
+    }
   }
   if (g_fail) { std::printf("\n%d FAILED\n", g_fail); return 1; }
   std::printf("\nall passed\n");

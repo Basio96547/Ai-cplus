@@ -1,0 +1,90 @@
+// OpenCL C diagnostic kernels, built into the program only when AIC_DIAG_KERNELS is set (tests/test_gpu_determinism.cpp sets it).
+// They exist to find out WHY the 256-lane LayerNorm of kernels_src.cpp returns a wrong row once in ~600 launches on an Adreno 830
+// while the 64-lane attention reductions never do: copies of that kernel with a different group width, a stronger barrier, a
+// volatile local pointer and a sequential lane-0 sum, plus a reduction micro-kernel with no global reads at all whose integer
+// sums are exact, so any wrong group is a local-memory / barrier failure and nothing else. Uses LNW-independent macros only.
+namespace aic::cl {
+extern const char* const kDiagKernelSource;
+const char* const kDiagKernelSource = R"CLC(
+#define DBAR_L barrier(CLK_LOCAL_MEM_FENCE)
+#define DBAR_LG barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
+
+// tree sum of one float2 per lane over W lanes, the same steps as ln_sum2
+#define DIAG_SUM_TREE(NAME, W, BAR) \
+inline float2 NAME(__local float2* red, float2 v) { \
+  const int l = get_local_id(0); \
+  red[l] = v; BAR; \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; BAR; } \
+  const float2 r = red[0]; BAR; return r; \
+}
+DIAG_SUM_TREE(dsum_t32, 32, DBAR_L)
+DIAG_SUM_TREE(dsum_t64, 64, DBAR_L)
+DIAG_SUM_TREE(dsum_t128, 128, DBAR_L)
+DIAG_SUM_TREE(dsum_t256, 256, DBAR_L)
+DIAG_SUM_TREE(dsum_t256_fence, 256, DBAR_LG)
+DIAG_SUM_TREE(dsum_t512, 512, DBAR_L)
+// one barrier, then lane 0 adds everything in order: no step depends on a previous step's barrier
+inline float2 dsum_seq256(__local float2* red, float2 v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  if (l == 0) { float2 a = red[0]; for (int i = 1; i < 256; ++i) a += red[i]; red[0] = a; }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const float2 r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+// the tree again, through a volatile pointer (the compiler may not keep local values in registers across the barrier)
+inline float2 dsum_vol256(__local float2* red_in, float2 v) {
+  volatile __local float2* red = red_in;
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) { const float2 a = red[l], b = red[l + o]; red[l] = a + b; } barrier(CLK_LOCAL_MEM_FENCE); }
+  const float2 r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+}
+
+// the forward LayerNorm of kernels_src.cpp with the reduction SUM and W lanes per row
+#define DIAG_LN(NAME, W, SUM) \
+__kernel void NAME(const int R, const int H, const float eps, __global const float* x, __global const float* gamma, \
+                   __global const float* beta, __global float* y) { \
+  const int r = get_group_id(0); if (r >= R) return; \
+  const int l = get_local_id(0); \
+  __local float2 red[W]; \
+  __global const float* xr = x + (size_t)r * H; \
+  float s = 0.0f; for (int j = l; j < H; j += W) s += xr[j]; \
+  const float mean = SUM(red, (float2)(s, 0.0f)).x / (float)H; \
+  float sd = 0.0f, sq = 0.0f; \
+  for (int j = l; j < H; j += W) { const float d = xr[j] - mean; sd += d; sq += d * d; } \
+  const float2 t = SUM(red, (float2)(sd, sq)); \
+  const float c = t.x / (float)H; \
+  const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps); \
+  for (int j = l; j < H; j += W) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j]; \
+}
+DIAG_LN(dln_w32, 32, dsum_t32)
+DIAG_LN(dln_w64, 64, dsum_t64)
+DIAG_LN(dln_w128, 128, dsum_t128)
+DIAG_LN(dln_w256, 256, dsum_t256)
+DIAG_LN(dln_w256_fence, 256, dsum_t256_fence)
+DIAG_LN(dln_w256_seq, 256, dsum_seq256)
+DIAG_LN(dln_w256_vol, 256, dsum_vol256)
+DIAG_LN(dln_w512, 512, dsum_t512)
+
+// Pure local-memory reduction, no global reads: two tree sums of small integers per group (exact in float). Group g, lane l holds
+// (l*7 + g*3) % 13 in the first sum and (l*5 + g) % 11 in the second; out[2g], out[2g+1] are the totals.
+#define DIAG_RED(NAME, W) \
+__kernel void NAME(const int G, __global float* out) { \
+  const int g = get_group_id(0); if (g >= G) return; \
+  const int l = get_local_id(0); \
+  __local float red[W]; \
+  red[l] = (float)((l * 7 + g * 3) % 13); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float a = red[0]; barrier(CLK_LOCAL_MEM_FENCE); \
+  red[l] = (float)((l * 5 + g) % 11); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float b = red[0]; barrier(CLK_LOCAL_MEM_FENCE); \
+  if (l == 0) { out[2 * g] = a; out[2 * g + 1] = b; } \
+}
+DIAG_RED(diag_red_w32, 32)
+DIAG_RED(diag_red_w64, 64)
+DIAG_RED(diag_red_w128, 128)
+DIAG_RED(diag_red_w256, 256)
+DIAG_RED(diag_red_w512, 512)
+)CLC";
+}  // namespace aic::cl

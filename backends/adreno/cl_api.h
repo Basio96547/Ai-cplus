@@ -28,6 +28,7 @@ struct Api {
   cl_int (*Build)(cl_program, cl_uint, const cl_device_id*, const char*, void*, void*);
   cl_int (*BuildInfo)(cl_program, cl_device_id, cl_uint, size_t, void*, size_t*);
   cl_kernel (*CreateKernel)(cl_program, const char*, cl_int*);
+  cl_int (*KernelWGInfo)(cl_kernel, cl_device_id, cl_uint, size_t, void*, size_t*);  // clGetKernelWorkGroupInfo
   cl_int (*SetArg)(cl_kernel, cl_uint, size_t, const void*);
   cl_int (*Enqueue)(cl_command_queue, cl_kernel, cl_uint, const size_t*, const size_t*, const size_t*, cl_uint, const cl_event*, cl_event*);
   cl_int (*Read)(cl_command_queue, cl_mem, cl_bool, size_t, size_t, void*, cl_uint, const cl_event*, cl_event*);
@@ -84,6 +85,10 @@ class Device {
   // How the context was created w.r.t. GPU priority: "low" (driver accepted a low-priority hint),
   // "normal" (not requested / AIC_GPU_PRIORITY=normal) or "normal (low priority rejected by driver)".
   const std::string& priority_status() const { return priority_; }
+  // What the compiled kernel allows on this device: the largest work-group, and the multiple the hardware prefers (the wave /
+  // subgroup size on Adreno). 0 when the driver does not answer.
+  struct KernelLimits { size_t max_group = 0, preferred_multiple = 0; };
+  KernelLimits kernel_limits(const char* kernel);
 
  private:
   void* lib_ = nullptr;
@@ -98,6 +103,7 @@ class Device {
   size_t align_bytes_ = 128;
   size_t max_alloc_ = 0;
   size_t launches_ = 0;
+  cl_kernel kernel(const char* name);  // compiled lazily, cached
 };
 
 }  // namespace aic::cl

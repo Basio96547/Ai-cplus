@@ -20,6 +20,7 @@ extern const char* const kCtcKernelSource;  // kernels_ctc_src.cpp (---- ctc ---
 extern const char* const kRnnKernelSource;  // kernels_rnn_src.cpp (---- rnn ----)
 extern const char* const kXAttnKernelSource;  // kernels_xattn_src.cpp (---- xattn ----)
 extern const char* const kEncoderKernelSource;  // kernels_encoder_src.cpp (encoder backward; uses LNW / WG / MAXD / wg_sum of kKernelSource)
+extern const char* const kDiagKernelSource;  // kernels_diag_src.cpp (device self-test kernels, built only when AIC_DIAG_KERNELS is set)
 
 namespace {
 void check(cl_int e, const char* what) {
@@ -44,7 +45,7 @@ Api load_api(void*& handle) {
   BIND(GetPlatformIDs, "clGetPlatformIDs"); BIND(GetDeviceIDs, "clGetDeviceIDs"); BIND(GetDeviceInfo, "clGetDeviceInfo");
   BIND(CreateContext, "clCreateContext"); BIND(CreateQueue, "clCreateCommandQueue"); BIND(CreateBuffer, "clCreateBuffer");
   BIND(CreateSubBuffer, "clCreateSubBuffer"); BIND(CreateProgram, "clCreateProgramWithSource"); BIND(Build, "clBuildProgram");
-  BIND(BuildInfo, "clGetProgramBuildInfo"); BIND(CreateKernel, "clCreateKernel"); BIND(SetArg, "clSetKernelArg");
+  BIND(BuildInfo, "clGetProgramBuildInfo"); BIND(CreateKernel, "clCreateKernel"); BIND(KernelWGInfo, "clGetKernelWorkGroupInfo"); BIND(SetArg, "clSetKernelArg");
   BIND(Enqueue, "clEnqueueNDRangeKernel"); BIND(Read, "clEnqueueReadBuffer"); BIND(Write, "clEnqueueWriteBuffer");
   BIND(Finish, "clFinish"); BIND(Flush, "clFlush"); BIND(Marker, "clEnqueueMarkerWithWaitList"); BIND(EventInfo, "clGetEventInfo"); BIND(ReleaseEvent, "clReleaseEvent"); BIND(ReleaseMem, "clReleaseMemObject"); BIND(ReleaseKernel, "clReleaseKernel");
   BIND(ReleaseProgram, "clReleaseProgram"); BIND(ReleaseQueue, "clReleaseCommandQueue"); BIND(ReleaseContext, "clReleaseContext");
@@ -116,10 +117,11 @@ Device::Device() {
   q_ = a.CreateQueue(ctx_, dev_, 0, &err);
   check(err, "clCreateCommandQueue");
   // one program from every kernel source (each family's kernels carry their own prefix, all names are unique)
-  const char* srcs[] = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */, kIndexKernelSource /* index */, kKernelSourceVision /* vision */, kLossKernelSource /* loss */, kCtcKernelSource /* ctc */, kRnnKernelSource /* rnn */, kXAttnKernelSource /* xattn */, kEncoderKernelSource /* encoder backward */};
-  size_t lens[sizeof srcs / sizeof srcs[0]];
-  for (size_t i = 0; i < sizeof srcs / sizeof srcs[0]; ++i) lens[i] = std::strlen(srcs[i]);
-  prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(sizeof srcs / sizeof srcs[0]), srcs, lens, &err);
+  std::vector<const char*> srcs = {kKernelSource, kTensorKernelSource /* tensor */, conv_kernel_source() /* conv */, kIndexKernelSource /* index */, kKernelSourceVision /* vision */, kLossKernelSource /* loss */, kCtcKernelSource /* ctc */, kRnnKernelSource /* rnn */, kXAttnKernelSource /* xattn */, kEncoderKernelSource /* encoder backward */};
+  if (std::getenv("AIC_DIAG_KERNELS")) srcs.push_back(kDiagKernelSource);  // tests/test_gpu_determinism.cpp: variants of the reduction kernels
+  std::vector<size_t> lens(srcs.size());
+  for (size_t i = 0; i < srcs.size(); ++i) lens[i] = std::strlen(srcs[i]);
+  prog_ = a.CreateProgram(ctx_, static_cast<cl_uint>(srcs.size()), srcs.data(), lens.data(), &err);
   check(err, "clCreateProgramWithSource");
   if (a.Build(prog_, 1, &dev_, "", nullptr, nullptr) != 0) {
     std::string log(16384, '\0');
@@ -173,27 +175,42 @@ void Device::finish() {
   check(a.Finish(q_), "clFinish");  // already complete: returns at once, surfaces any deferred error
 }
 
+cl_kernel Device::kernel(const char* name) {
+  auto it = kernels_.find(name);
+  if (it == kernels_.end()) {
+    cl_int err = 0;
+    cl_kernel k = Api::get().CreateKernel(prog_, name, &err);
+    if (err) throw std::runtime_error(std::string("clCreateKernel failed for ") + name);
+    it = kernels_.emplace(name, k).first;
+  }
+  return it->second;
+}
+
+Device::KernelLimits Device::kernel_limits(const char* name) {
+  KernelLimits k;
+  size_t v = 0;
+  const cl_kernel kern = kernel(name);
+  if (Api::get().KernelWGInfo(kern, dev_, 0x11B0 /*CL_KERNEL_WORK_GROUP_SIZE*/, sizeof v, &v, nullptr) == 0) k.max_group = v;
+  v = 0;
+  if (Api::get().KernelWGInfo(kern, dev_, 0x11B3 /*CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE*/, sizeof v, &v, nullptr) == 0) k.preferred_multiple = v;
+  return k;
+}
+
 void Device::launch(const char* name, std::initializer_list<Arg> args, std::vector<size_t> global, std::vector<size_t> local,
                     std::vector<size_t> offset) {
   const Api& a = Api::get();
   for (size_t g : global) if (g == 0) return;  // empty tensors: a zero-sized NDRange is an OpenCL error, and there is nothing to compute
   ++launches_;
-  auto it = kernels_.find(name);
-  if (it == kernels_.end()) {
-    cl_int err = 0;
-    cl_kernel k = a.CreateKernel(prog_, name, &err);
-    if (err) throw std::runtime_error(std::string("clCreateKernel failed for ") + name);
-    it = kernels_.emplace(name, k).first;
-  }
+  const cl_kernel kern = kernel(name);
   cl_uint idx = 0;
   for (const Arg& g : args) {
     cl_int e = 0;
-    if (g.kind == Arg::Mem) e = a.SetArg(it->second, idx++, sizeof(cl_mem), &g.m);
-    else if (g.kind == Arg::Int) e = a.SetArg(it->second, idx++, sizeof(int), &g.i);
-    else e = a.SetArg(it->second, idx++, sizeof(float), &g.f);
+    if (g.kind == Arg::Mem) e = a.SetArg(kern, idx++, sizeof(cl_mem), &g.m);
+    else if (g.kind == Arg::Int) e = a.SetArg(kern, idx++, sizeof(int), &g.i);
+    else e = a.SetArg(kern, idx++, sizeof(float), &g.f);
     check(e, name);
   }
-  check(a.Enqueue(q_, it->second, static_cast<cl_uint>(global.size()), offset.empty() ? nullptr : offset.data(), global.data(), local.empty() ? nullptr : local.data(), 0, nullptr, nullptr), name);
+  check(a.Enqueue(q_, kern, static_cast<cl_uint>(global.size()), offset.empty() ? nullptr : offset.data(), global.data(), local.empty() ? nullptr : local.data(), 0, nullptr, nullptr), name);
 }
 
 }  // namespace aic::cl

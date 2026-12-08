@@ -66,6 +66,7 @@ struct Case {
   size_t src_floats = 0;                      // size of the chain source (0: kernel has fixed inputs)
   bool odd = false;                           // f(-x) == -f(x) exactly: usable in a CHAIN
   bool variant = false;                       // a diagnostic variant: SELF only, queued only
+  bool repro = false;                         // keeps the old reused-array pattern on purpose: differences are expected, not counted
 };
 
 struct Outcome { size_t launches = 0, bad_launches = 0, bad_rows = 0, rounds = 0; };
@@ -124,8 +125,9 @@ static Outcome run_case(cl::Device& dev, const Case& c, bool chain, bool sync_ea
 
 static void report(const char* mode, const Case& c, const Outcome& o) {
   const bool ok = o.bad_launches == 0;
-  if (!ok) ++g_fail;
-  std::printf("  %s %-5s %-34s %6zu launches, %4zu differ (%zu bad rows)\n", ok ? "ok  " : "FAIL", mode, c.name.c_str(), o.launches, o.bad_launches, o.bad_rows);
+  if (!ok && !c.repro) ++g_fail;
+  std::printf("  %s %-5s %-34s %6zu launches, %4zu differ (%zu bad rows)\n", ok ? "ok  " : (c.repro ? "seen" : "FAIL"), mode, c.name.c_str(), o.launches,
+              o.bad_launches, o.bad_rows);
 }
 
 // Pure local-memory reduction: G groups of W lanes, two exact integer tree sums each; returns launches and wrong groups.
@@ -257,13 +259,15 @@ int main() {
     const int R = 4096, H = 480;
     cl::cl_mem gamma = keep.upload(std::vector<float>(static_cast<size_t>(H), 1.0f));
     cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
-    struct V { const char* kernel; size_t w; };
-    for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
-                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}, V{"dln_w256_sepT", 256},
+    // repro = true: one array reused by both sums with only a barrier in between (the pattern that failed on the Adreno 830);
+    // "seen" marks a difference there, which documents the driver issue rather than a bug in the kernels the executor runs.
+    struct V { const char* kernel; size_t w; bool repro = false; };
+    for (const V& v : {V{"dln_w32", 32, true}, V{"dln_w64", 64, true}, V{"dln_w128", 128, true}, V{"dln_w256", 256, true}, V{"dln_w256_fence", 256, true}, V{"dln_w256_seq", 256, true},
+                       V{"dln_w256_vol", 256, true}, V{"dln_w512", 512, true}, V{"dln_w256_f1", 256, true}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}, V{"dln_w256_sepT", 256},
                        V{"dln_w256_slot", 256}, V{"dln_w256_consume", 256}, V{"dln_w256_self", 256}}) {
       Case c;
       c.name = std::string(v.kernel) + " [4096,480]";
-      c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;
+      c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true; c.repro = v.repro;
       const std::string kn = v.kernel;
       const size_t w = v.w;
       c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch(kn.c_str(), {R, H, 1e-5f, src, gamma, beta, out}, {static_cast<size_t>(R) * w}, {w}); };

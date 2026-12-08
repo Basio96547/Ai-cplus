@@ -30,7 +30,7 @@ inline float ctc_rsum(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = CTC_LW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 // number of target ids of this sample that are not integers in [0,C) or equal the blank (the same for every lane)
 inline int ctc_bad_targets(__local float* red, __global const float* trow, int Sb, int C, int blank) {

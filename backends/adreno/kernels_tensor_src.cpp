@@ -257,6 +257,7 @@ __kernel void tn_softmax(const int rows, const int cols, const int islog, __glob
   barrier(CLK_LOCAL_MEM_FENCE);
   for (int s = 32; s > 0; s >>= 1) { if (l < s) red[l] = fmax(red[l], red[l + s]); barrier(CLK_LOCAL_MEM_FENCE); }
   m = red[0];
+  red[l] = m;  // see ce_max in kernels_src.cpp
   barrier(CLK_LOCAL_MEM_FENCE);
   float sum = 0.0f;
   for (int c = l; c < cols; c += 64) sum += exp(xr[c] - m);

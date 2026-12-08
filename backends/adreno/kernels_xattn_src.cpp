@@ -20,13 +20,13 @@ inline float xa_wg_max(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = XA_WG / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 inline float xa_wg_sum(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = XA_WG / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 // Real keys of sequence b: the float count rounded and clamped to 0..Tk (NaN = 0), the same rule as xattn_valid_keys() on the CPU.
 inline int xa_nv(__global const float* lens, const int flags, const int b, const int Tk) {

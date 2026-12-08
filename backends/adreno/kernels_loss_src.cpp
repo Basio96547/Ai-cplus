@@ -16,13 +16,13 @@ inline float loss_rsum(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = LOSS_LW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 inline float loss_rmax(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = LOSS_LW / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 // A label is a class id when 0 <= lab < V (NaN is not): anything else is ignored.
 inline int loss_lab_ok(float lab, int V) { return lab >= 0.0f && lab < (float)V; }

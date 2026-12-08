@@ -260,7 +260,7 @@ int main() {
     struct V { const char* kernel; size_t w; };
     for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
                        V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}, V{"dln_w256_sepT", 256},
-                       V{"dln_w256_slot", 256}, V{"dln_w256_consume", 256}}) {
+                       V{"dln_w256_slot", 256}, V{"dln_w256_consume", 256}, V{"dln_w256_self", 256}}) {
       Case c;
       c.name = std::string(v.kernel) + " [4096,480]";
       c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;

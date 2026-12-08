@@ -124,17 +124,23 @@ __kernel void reduce_sum_scale(const int n, const float scale, __global const fl
 }
 // Softmax cross-entropy over wide rows (vocab-sized): one 256-lane work-group per row.
 #define CEW 256
+// Reused reduction arrays: every lane STORES the total it read (red[l] = r) before the barrier that lets the next reduction
+// overwrite red. On an Adreno 830 (compiler E031.47) a 256-lane group that only read red[0], hit the barrier and then had lane 0
+// write the next sum into red[0] returned a wrong total about once in 500 launches of 4096 groups: the read looks still in flight
+// at the barrier. Storing the value makes the load complete first; that variant never failed (dln_w256_consume in
+// kernels_diag_src.cpp, tests/test_gpu_determinism.cpp). Lane 0 writes back the bits red[0] already holds. (Skipping lane 0 with
+// if (l) is not an option: PoCL 5 then miscomputed the loss kernels.)
 inline float ce_max(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = CEW / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;
 }
 inline float ce_sum(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = CEW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 __kernel void ce_rows(const int B, const int C, __global const float* lg, __global const float* lab, __global float* rowloss) {
   const int b = get_group_id(0); if (b >= B) return;
@@ -363,13 +369,13 @@ inline float wg_max(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = WG / 2; o > 0; o >>= 1) { if (l < o) red[l] = fmax(red[l], red[l + o]); barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 inline float wg_sum(__local float* red, float v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = WG / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  const float r = red[0]; red[l] = r; barrier(CLK_LOCAL_MEM_FENCE); return r;  // see ce_max
 }
 // Shared by attn_fwd / attn_lse: softmax statistics of one (row, head). Leaves exp(score - max) in p[0..t].
 inline void att_probs(const int id, const int R, const int T, const int H, const int KV, const int D, __global const float* q,

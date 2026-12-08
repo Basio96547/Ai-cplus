@@ -26,6 +26,7 @@ inline float vis_wg_sum(float v, __local float* red) {
     barrier(CLK_LOCAL_MEM_FENCE);
   }
   const float t = red[0];
+  red[l] = t;  // the load must complete before the barrier: see ce_max in kernels_src.cpp
   barrier(CLK_LOCAL_MEM_FENCE);  // red may be reused by the next reduction
   return t;
 }

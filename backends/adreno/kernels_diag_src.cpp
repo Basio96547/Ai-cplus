@@ -240,6 +240,16 @@ inline float2 dsum_consume256(__local float2* red, __local float2* sink, float2 
   barrier(CLK_LOCAL_MEM_FENCE);
   return r;
 }
+// self: the production fix (ce_max etc.): every lane stores the total back into its own slot of red before the barrier
+inline float2 dsum_self256(__local float2* red, float2 v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float2 r = red[0];
+  red[l] = r;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  return r;
+}
 #define DIAG_LN_ONE(NAME, NRED, SUMCALL1, SUMCALL2) \
 __kernel void NAME(const int R, const int H, const float eps, __global const float* x, __global const float* gamma, \
                    __global const float* beta, __global float* y) { \
@@ -258,5 +268,6 @@ __kernel void NAME(const int R, const int H, const float eps, __global const flo
 }
 DIAG_LN_ONE(dln_w256_slot, 257, dsum_slot256(red, (float2)(s, 0.0f)), dsum_slot256(red, (float2)(sd, sq)))
 DIAG_LN_ONE(dln_w256_consume, 256, dsum_consume256(red, sink, (float2)(s, 0.0f)), dsum_consume256(red, sink, (float2)(sd, sq)))
+DIAG_LN_ONE(dln_w256_self, 256, dsum_self256(red, (float2)(s, 0.0f)), dsum_self256(red, (float2)(sd, sq)))
 )CLC";
 }  // namespace aic::cl

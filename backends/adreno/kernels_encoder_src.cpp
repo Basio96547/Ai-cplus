@@ -16,13 +16,13 @@ const char* const kEncoderKernelSource = R"CLC(
 __kernel void ln_stats(const int R, const int H, const float eps, __global const float* x, __global float* stats) {
   const int r = get_group_id(0); if (r >= R) return;
   const int l = get_local_id(0);
-  __local float2 red[LNW];
+  __local float2 red_m[LNW], red_v[LNW];  // one array per sum (see ln_sum2 in kernels_src.cpp)
   __global const float* xr = x + (size_t)r * H;
   float s = 0.0f; for (int j = l; j < H; j += LNW) s += xr[j];
-  const float mean = ln_sum2(red, (float2)(s, 0.0f)).x / (float)H;
+  const float mean = ln_sum2(red_m, (float2)(s, 0.0f)).x / (float)H;
   float sd = 0.0f, sq = 0.0f;
   for (int j = l; j < H; j += LNW) { const float d = xr[j] - mean; sd += d; sq += d * d; }
-  const float2 t = ln_sum2(red, (float2)(sd, sq));
+  const float2 t = ln_sum2(red_v, (float2)(sd, sq));
   const float c = t.x / (float)H;
   if (l == 0) {
     stats[(size_t)r * 3] = mean;
@@ -35,14 +35,14 @@ __kernel void layernorm_gx(const int R, const int H, const float eps, __global c
                            __global const float* dy, __global float* dx) {
   const int r = get_group_id(0); if (r >= R) return;
   const int l = get_local_id(0);
-  __local float2 red[LNW];
+  __local float2 red_m[LNW], red_v[LNW], red_g[LNW];  // one array per sum (see ln_sum2 in kernels_src.cpp)
   __global const float* xr = x + (size_t)r * H;
   __global const float* dr = dy + (size_t)r * H;
   float s = 0.0f; for (int j = l; j < H; j += LNW) s += xr[j];
-  const float mean = ln_sum2(red, (float2)(s, 0.0f)).x / (float)H;
+  const float mean = ln_sum2(red_m, (float2)(s, 0.0f)).x / (float)H;
   float sd = 0.0f, sq = 0.0f;
   for (int j = l; j < H; j += LNW) { const float d = xr[j] - mean; sd += d; sq += d * d; }
-  const float2 t = ln_sum2(red, (float2)(sd, sq));
+  const float2 t = ln_sum2(red_v, (float2)(sd, sq));
   const float c = t.x / (float)H;
   const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps);
   float a = 0.0f, b = 0.0f;
@@ -50,7 +50,7 @@ __kernel void layernorm_gx(const int R, const int H, const float eps, __global c
     const float xh = ((xr[j] - mean) - c) * rs, dxh = dr[j] * gamma[j];
     a += dxh; b += dxh * xh;
   }
-  const float2 u = ln_sum2(red, (float2)(a, b));
+  const float2 u = ln_sum2(red_g, (float2)(a, b));
   const float ma = u.x / (float)H, mb = u.y / (float)H;
   for (int j = l; j < H; j += LNW) {
     const float xh = ((xr[j] - mean) - c) * rs, dxh = dr[j] * gamma[j];

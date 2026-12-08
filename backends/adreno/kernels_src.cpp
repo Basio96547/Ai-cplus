@@ -563,24 +563,30 @@ __kernel void attn_gv(const int R, const int T, const int H, const int KV, const
 // float mean is from the true one (rounding in the long first sum), and removing it keeps nearly constant rows
 // (BERT's eps is 1e-12) from turning that rounding into an offset amplified by 1/sqrt(eps). Not the E[x^2]-E[x]^2 shortcut:
 // sum(d^2)/H - c^2 only subtracts a term that is tiny next to the variance.
+//
+// Local memory: every ln_sum2 call gets its OWN array and no array is written again after its total was read. On an Adreno 830
+// (compiler E031.47) a 256-lane group that reused one array (total read by every lane, barrier, next sum written into the same
+// array) returned a wrong row about once in 500 launches of 4096 rows, although the barrier makes that reuse legal OpenCL;
+// with one array per sum, 128 lanes or fewer, it never did (tests/test_gpu_determinism.cpp, kernels_diag_src.cpp). Hence no
+// trailing barrier: nothing that follows writes the array.
 #define LNW 256
 inline float2 ln_sum2(__local float2* red, float2 v) {
   const int l = get_local_id(0);
   red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
   for (int o = LNW / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
-  const float2 r = red[0]; barrier(CLK_LOCAL_MEM_FENCE); return r;
+  return red[0];
 }
 __kernel void layernorm(const int R, const int H, const float eps, __global const float* x, __global const float* gamma,
                         __global const float* beta, __global float* y) {
   const int r = get_group_id(0); if (r >= R) return;
   const int l = get_local_id(0);
-  __local float2 red[LNW];
+  __local float2 red_m[LNW], red_v[LNW];  // one array per sum (see ln_sum2)
   __global const float* xr = x + (size_t)r * H;
   float s = 0.0f; for (int j = l; j < H; j += LNW) s += xr[j];
-  const float mean = ln_sum2(red, (float2)(s, 0.0f)).x / (float)H;
+  const float mean = ln_sum2(red_m, (float2)(s, 0.0f)).x / (float)H;
   float sd = 0.0f, sq = 0.0f;
   for (int j = l; j < H; j += LNW) { const float d = xr[j] - mean; sd += d; sq += d * d; }
-  const float2 t = ln_sum2(red, (float2)(sd, sq));
+  const float2 t = ln_sum2(red_v, (float2)(sd, sq));
   const float c = t.x / (float)H;
   const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps);
   for (int j = l; j < H; j += LNW) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j];

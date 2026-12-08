@@ -216,5 +216,47 @@ __kernel void NAME(const int G, const int K, const int zero, __global float* out
 DIAG_TILE(dtile_single_w256, 256, 0)
 DIAG_TILE(dtile_double_w256, 256, 1)
 DIAG_TILE(dtile_single_w64, 64, 0)
+
+// ---- which part of the reuse goes wrong? ----
+// sepT: one array per sum but WITH the trailing barrier (is the barrier after the read harmful by itself?)
+DIAG_LN_SEP(dln_w256_sepT, 256, dsum_t256)
+// slot: one array, the total broadcast through an extra element red[W] that the next sum's lanes do not write
+inline float2 dsum_slot256(__local float2* red, float2 v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  if (l == 0) red[256] = red[0];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  return red[256];
+}
+// consume: one array, reuse after the trailing barrier, but the total is STORED (into another array) before that barrier, so the
+// load must have returned before the wave reaches it (a load still in flight at the barrier is the suspected mechanism)
+inline float2 dsum_consume256(__local float2* red, __local float2* sink, float2 v) {
+  const int l = get_local_id(0);
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE);
+  for (int o = 128; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); }
+  const float2 r = red[0];
+  sink[l] = r;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  return r;
+}
+#define DIAG_LN_ONE(NAME, NRED, SUMCALL1, SUMCALL2) \
+__kernel void NAME(const int R, const int H, const float eps, __global const float* x, __global const float* gamma, \
+                   __global const float* beta, __global float* y) { \
+  const int r = get_group_id(0); if (r >= R) return; \
+  const int l = get_local_id(0); \
+  __local float2 red[NRED]; __local float2 sink[256]; \
+  __global const float* xr = x + (size_t)r * H; \
+  float s = 0.0f; for (int j = l; j < H; j += 256) s += xr[j]; \
+  const float mean = SUMCALL1.x / (float)H; \
+  float sd = 0.0f, sq = 0.0f; \
+  for (int j = l; j < H; j += 256) { const float d = xr[j] - mean; sd += d; sq += d * d; } \
+  const float2 t = SUMCALL2; \
+  const float c = t.x / (float)H; \
+  const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps); \
+  for (int j = l; j < H; j += 256) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j]; \
+}
+DIAG_LN_ONE(dln_w256_slot, 257, dsum_slot256(red, (float2)(s, 0.0f)), dsum_slot256(red, (float2)(sd, sq)))
+DIAG_LN_ONE(dln_w256_consume, 256, dsum_consume256(red, sink, (float2)(s, 0.0f)), dsum_consume256(red, sink, (float2)(sd, sq)))
 )CLC";
 }  // namespace aic::cl

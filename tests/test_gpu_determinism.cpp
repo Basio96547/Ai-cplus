@@ -238,6 +238,20 @@ int main() {
     c.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("layernorm", {R, H, 1e-5f, src, gamma, beta, out}, {static_cast<size_t>(R) * 256}, {256}); };
     cases.push_back(c);
   }
+  // LayerNorm backward, production kernels (kernels_encoder_src.cpp): row statistics and dx; dx is odd in dy
+  {
+    const int R = 4096, H = 480;
+    const size_t n = static_cast<size_t>(R) * H;
+    cl::cl_mem x = keep.upload(randv(n, 11)), gamma = keep.upload(randv(static_cast<size_t>(H), 12));
+    Case st;
+    st.name = "ln_stats [4096,480]"; st.out_floats = static_cast<size_t>(R) * 3; st.row_floats = 3; st.src_floats = n;
+    st.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("ln_stats", {R, H, 1e-5f, src, out}, {static_cast<size_t>(R) * 256}, {256}); };
+    cases.push_back(st);
+    Case gx;
+    gx.name = "layernorm_gx [4096,480]"; gx.out_floats = n; gx.row_floats = static_cast<size_t>(H); gx.src_floats = n; gx.odd = true;
+    gx.launch = [=](cl::Device& d, cl::cl_mem src, cl::cl_mem out) { d.launch("layernorm_gx", {R, H, 1e-5f, x, gamma, src, out}, {static_cast<size_t>(R) * 256}, {256}); };
+    cases.push_back(gx);
+  }
   // LayerNorm variants (kernels_diag_src.cpp), H = 480: the width, the barrier and the way the lanes meet are what changes
   {
     const int R = 4096, H = 480;
@@ -245,7 +259,8 @@ int main() {
     cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
     struct V { const char* kernel; size_t w; };
     for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
-                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}}) {
+                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}, V{"dln_w256_sepT", 256},
+                       V{"dln_w256_slot", 256}, V{"dln_w256_consume", 256}}) {
       Case c;
       c.name = std::string(v.kernel) + " [4096,480]";
       c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;

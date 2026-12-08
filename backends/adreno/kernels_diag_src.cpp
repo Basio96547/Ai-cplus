@@ -136,5 +136,85 @@ __kernel void NAME(const int G, __global float* out) { \
 }
 DIAG_RED2(diag_red2_w128, 128)
 DIAG_RED2(diag_red2_w256, 256)
+
+// ---- candidates for the fix: float2 tree, a separate local array per phase and no trailing barrier ----
+#define DIAG_SUM_TREE_NR(NAME, W) \
+inline float2 NAME(__local float2* red, float2 v) { \
+  const int l = get_local_id(0); \
+  red[l] = v; barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) red[l] += red[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  return red[0]; \
+}
+DIAG_SUM_TREE_NR(dsum_nr128, 128)
+DIAG_SUM_TREE_NR(dsum_nr256, 256)
+#define DIAG_LN_SEP(NAME, W, SUM) \
+__kernel void NAME(const int R, const int H, const float eps, __global const float* x, __global const float* gamma, \
+                   __global const float* beta, __global float* y) { \
+  const int r = get_group_id(0); if (r >= R) return; \
+  const int l = get_local_id(0); \
+  __local float2 ra[W]; __local float2 rb[W]; \
+  __global const float* xr = x + (size_t)r * H; \
+  float s = 0.0f; for (int j = l; j < H; j += W) s += xr[j]; \
+  const float mean = SUM(ra, (float2)(s, 0.0f)).x / (float)H; \
+  float sd = 0.0f, sq = 0.0f; \
+  for (int j = l; j < H; j += W) { const float d = xr[j] - mean; sd += d; sq += d * d; } \
+  const float2 t = SUM(rb, (float2)(sd, sq)); \
+  const float c = t.x / (float)H; \
+  const float rs = rsqrt(fmax(t.y / (float)H - c * c, 0.0f) + eps); \
+  for (int j = l; j < H; j += W) y[(size_t)r * H + j] = ((xr[j] - mean) - c) * rs * gamma[j] + beta[j]; \
+}
+DIAG_LN_SEP(dln_w256_sep2, 256, dsum_nr256)
+DIAG_LN_SEP(dln_w128_sep2, 128, dsum_nr128)
+
+// ---- wave skew micro-tests: do the barriers protect a local array that is reused? ----
+// dly(n, zero) is a dependent integer chain of n steps that returns 0 (zero is 0 at run time, so the compiler cannot drop it):
+// lanes of different waves are made to arrive at, and leave, a barrier at different times, as the uneven loads of LayerNorm do.
+inline int dly(int n, int zero) { int t = n; for (int i = 0; i < n; ++i) t = t * 1664525 + 1013904223 + (t >> 3); return t & zero; }
+// Two exact tree sums per group (the LayerNorm shape). The first result is READ late by the higher waves (they delay before
+// reading red[0]); a fast wave 0 may then start the second phase. REUSE: same array; TWO: another array; DBL: the upper half of a
+// 2W array; TRAIL: barrier after the broadcast read. Out: one (a, b) pair per wave leader (lane 64 * w).
+#define DIAG_SKEW(NAME, W, SZA, SZB, USEB, OFF, TRAIL) \
+__kernel void NAME(const int G, const int K, const int zero, __global float* out) { \
+  const int g = get_group_id(0); if (g >= G) return; \
+  const int l = get_local_id(0); \
+  __local float rA[SZA]; __local float rB[SZB]; \
+  __local float* r1 = rA; __local float* r2 = USEB ? rB : (rA + OFF); \
+  r1[l] = (float)((l * 7 + g * 3) % 13) + (float)dly(((W - 1 - l) >> 6) * K, zero); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) r1[l] += r1[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float a = r1[dly((l >> 6) * K, zero)]; \
+  if (TRAIL) barrier(CLK_LOCAL_MEM_FENCE); \
+  r2[l] = (float)((l * 5 + g) % 11) + (float)dly(((W - 1 - l) >> 6) * K, zero); barrier(CLK_LOCAL_MEM_FENCE); \
+  for (int o = W / 2; o > 0; o >>= 1) { if (l < o) r2[l] += r2[l + o]; barrier(CLK_LOCAL_MEM_FENCE); } \
+  const float b = r2[dly((l >> 6) * K, zero)]; \
+  barrier(CLK_LOCAL_MEM_FENCE); \
+  if ((l & 63) == 0) { out[(g * (W / 64) + (l >> 6)) * 2] = a; out[(g * (W / 64) + (l >> 6)) * 2 + 1] = b; } \
+}
+DIAG_SKEW(dskew_reuse_trail_w256, 256, 256, 1, 0, 0, 1)
+DIAG_SKEW(dskew_two_w256, 256, 256, 256, 1, 0, 0)
+DIAG_SKEW(dskew_dbl_w256, 256, 512, 1, 0, 256, 0)
+DIAG_SKEW(dskew_reuse_notrail_w256, 256, 256, 1, 0, 0, 0)
+DIAG_SKEW(dskew_reuse_trail_w64, 64, 64, 1, 0, 0, 1)
+DIAG_SKEW(dskew_reuse_notrail_w64, 64, 64, 1, 0, 0, 0)
+
+// Tile loop (the pattern of the convolution / GEMM tile kernels): 24 iterations of "store a tile, barrier, read another lane's
+// element, barrier". DBL alternates two tiles and has one barrier per iteration. Lanes of the higher waves read late.
+#define DIAG_TILE(NAME, W, DBL) \
+__kernel void NAME(const int G, const int K, const int zero, __global float* out) { \
+  const int g = get_group_id(0); if (g >= G) return; \
+  const int l = get_local_id(0); \
+  __local float t0[W]; __local float t1[W]; \
+  float acc = 0.0f; \
+  for (int it = 0; it < 24; ++it) { \
+    __local float* t = (DBL && (it & 1)) ? t1 : t0; \
+    t[l] = (float)((l * 3 + g + it * 5) % 17) + (float)dly(((W - 1 - l) >> 6) * K, zero); \
+    barrier(CLK_LOCAL_MEM_FENCE); \
+    acc += t[(l + 1 + it + dly((l >> 6) * K, zero)) % W]; \
+    if (!DBL) barrier(CLK_LOCAL_MEM_FENCE); \
+  } \
+  out[(size_t)g * W + l] = acc; \
+}
+DIAG_TILE(dtile_single_w256, 256, 0)
+DIAG_TILE(dtile_double_w256, 256, 1)
+DIAG_TILE(dtile_single_w64, 64, 0)
 )CLC";
 }  // namespace aic::cl

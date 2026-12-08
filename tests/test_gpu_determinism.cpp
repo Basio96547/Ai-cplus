@@ -8,6 +8,8 @@
 //              must give exactly +-y. A launch that starts before the previous one finished, or reads stale data, breaks that
 //              (stale = the other sign), so this catches queue-ordering / cache-coherence problems that SELF cannot
 //   3. every test again with a host wait (clFinish) after each launch
+//   AIC_SKEW_SCALE=0.02  scale the delay chains of the skew tests (a CPU device runs them serially)
+//   AIC_STRESS_SECTIONS=k  only some sections: s (SELF / CHAIN), v (LayerNorm variants), m (micro reductions), k (wave-skew micro-tests)
 //   4. VARIANTS  copies of the LayerNorm kernel with another group width / barrier / volatile pointer / sequential sum, and a pure
 //              local-memory reduction (exact integer sums, no global reads), to tell which ingredient makes a kernel go wrong
 //              (kernels_diag_src.cpp, built because this program sets AIC_DIAG_KERNELS)
@@ -32,6 +34,7 @@ using namespace aic;
 using clk = std::chrono::steady_clock;
 
 static int g_fail = 0;
+static bool section(char c) { const char* e = std::getenv("AIC_STRESS_SECTIONS"); return !e || std::strchr(e, c) != nullptr; }  // s v m k (default: all)
 static double g_scale = 1.0;  // the variants run longer: a rare fault needs a few thousand launches to show
 static double budget_s() { const char* e = std::getenv("AIC_STRESS_SECONDS"); return g_scale * (e && std::atof(e) > 0 ? std::atof(e) : 4.0); }
 static size_t up(size_t v, size_t m) { return (v + m - 1) / m * m; }
@@ -163,6 +166,48 @@ static Outcome run_micro(cl::Device& dev, size_t W, bool two = false) {
   return o;
 }
 
+// Wave-skew micro-tests (kernels_diag_src.cpp): SKEW kernels write (a, b) per wave leader, TILE kernels one float per lane.
+static Outcome run_skew(cl::Device& dev, const std::string& kn, size_t W, int K, bool tile) {
+  const int G = 4096;
+  const size_t waves = W / 64;
+  std::vector<float> want, got;
+  if (!tile) {
+    want.resize(static_cast<size_t>(G) * waves * 2);
+    for (int g = 0; g < G; ++g) {
+      float a = 0, b = 0;
+      for (size_t l = 0; l < W; ++l) { a += static_cast<float>((l * 7 + static_cast<size_t>(g) * 3) % 13); b += static_cast<float>((l * 5 + static_cast<size_t>(g)) % 11); }
+      for (size_t w = 0; w < waves; ++w) { want[(static_cast<size_t>(g) * waves + w) * 2] = a; want[(static_cast<size_t>(g) * waves + w) * 2 + 1] = b; }
+    }
+  } else {
+    want.resize(static_cast<size_t>(G) * W);
+    for (int g = 0; g < G; ++g)
+      for (size_t l = 0; l < W; ++l) {
+        float acc = 0;
+        for (size_t it = 0; it < 24; ++it) { const size_t src = (l + 1 + it) % W; acc += static_cast<float>((src * 3 + static_cast<size_t>(g) + it * 5) % 17); }
+        want[static_cast<size_t>(g) * W + l] = acc;
+      }
+  }
+  got.resize(want.size());
+  const size_t per = want.size() / static_cast<size_t>(G);
+  Bufs b(dev);
+  cl::cl_mem out = b.make(want.size());
+  Outcome o;
+  const auto t0 = clk::now();
+  do {
+    for (int i = 0; i < 8; ++i) {
+      dev.launch(kn.c_str(), {G, K, 0, out}, {static_cast<size_t>(G) * W}, {W});
+      dev.read(out, got.data(), got.size() * 4);
+      ++o.launches;
+      size_t bad = 0;
+      for (int g = 0; g < G; ++g)
+        if (std::memcmp(&got[static_cast<size_t>(g) * per], &want[static_cast<size_t>(g) * per], per * 4) != 0) ++bad;
+      if (bad) { ++o.bad_launches; o.bad_rows += bad; }
+    }
+    ++o.rounds;
+  } while (std::chrono::duration<double>(clk::now() - t0).count() < budget_s());
+  return o;
+}
+
 int main() {
   setenv("AIC_DIAG_KERNELS", "1", 1);  // build the kernels of kernels_diag_src.cpp into the program
   std::unique_ptr<cl::Device> devp;
@@ -200,7 +245,7 @@ int main() {
     cl::cl_mem beta = keep.upload(std::vector<float>(static_cast<size_t>(H), 0.0f));
     struct V { const char* kernel; size_t w; };
     for (const V& v : {V{"dln_w32", 32}, V{"dln_w64", 64}, V{"dln_w128", 128}, V{"dln_w256", 256}, V{"dln_w256_fence", 256}, V{"dln_w256_seq", 256},
-                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}}) {
+                       V{"dln_w256_vol", 256}, V{"dln_w512", 512}, V{"dln_w256_f1", 256}, V{"dln_w256_f1sep", 256}, V{"dln_w256_sep2", 256}, V{"dln_w128_sep2", 128}}) {
       Case c;
       c.name = std::string(v.kernel) + " [4096,480]";
       c.out_floats = static_cast<size_t>(R) * H; c.row_floats = static_cast<size_t>(H); c.src_floats = c.out_floats; c.odd = true; c.variant = true;
@@ -265,22 +310,43 @@ int main() {
   }
 
   for (bool sync_each : {false, true}) {
-    std::printf("%s\n", sync_each ? "[with a host wait after every launch]" : "[launches queued back to back]");
-    for (const Case& c : cases) if (!c.variant) report("SELF", c, run_case(dev, c, false, sync_each));
-    for (const Case& c : cases)
-      if (c.odd && !c.variant) report("CHAIN", c, run_case(dev, c, true, sync_each));
+    if (!section('s') && !(section('v') || section('m') || section('k'))) break;
+    if (section('s')) std::printf("%s\n", sync_each ? "[with a host wait after every launch]" : "[launches queued back to back]");
+    if (section('s')) {
+      for (const Case& c : cases) if (!c.variant) report("SELF", c, run_case(dev, c, false, sync_each));
+      for (const Case& c : cases)
+        if (c.odd && !c.variant) report("CHAIN", c, run_case(dev, c, true, sync_each));
+    }
     if (sync_each) break;
     g_scale = 2.0;
-    std::printf("[LayerNorm variants, queued back to back; dln_w256 is a copy of the failing production kernel]\n");
-    for (const Case& c : cases) if (c.variant) report("SELF", c, run_case(dev, c, false, false));
-    std::printf("[pure local-memory reduction, 8192 groups per launch, exact integer sums]\n");
-    for (size_t w : {32, 64, 128, 256, 512}) {
-      Case c; c.name = "diag_red_w" + std::to_string(w) + " (8192 groups)";
-      report("MICRO", c, run_micro(dev, w));
+    if (section('v')) {
+      std::printf("[LayerNorm variants, queued back to back; dln_w256 is a copy of the failing production kernel]\n");
+      for (const Case& c : cases) if (c.variant) report("SELF", c, run_case(dev, c, false, false));
     }
-    for (size_t w : {128, 256}) {
-      Case c; c.name = "diag_red2_w" + std::to_string(w) + " (float2 local, 8192 groups)";
-      report("MICRO", c, run_micro(dev, w, true));
+    if (section('m')) {
+      std::printf("[pure local-memory reduction, 8192 groups per launch, exact integer sums]\n");
+      for (size_t w : {32, 64, 128, 256, 512}) {
+        Case c; c.name = "diag_red_w" + std::to_string(w) + " (8192 groups)";
+        report("MICRO", c, run_micro(dev, w));
+      }
+      for (size_t w : {128, 256}) {
+        Case c; c.name = "diag_red2_w" + std::to_string(w) + " (float2 local, 8192 groups)";
+        report("MICRO", c, run_micro(dev, w, true));
+      }
+    }
+    if (section('k')) {
+      g_scale = 1.0;
+      std::printf("[wave-skew micro-tests: K = delay steps per wave index; a reused local array must stay correct]\n");
+      struct Sk { const char* kernel; size_t w; bool tile; };
+      for (const Sk& sk : {Sk{"dskew_reuse_trail_w256", 256, false}, Sk{"dskew_reuse_notrail_w256", 256, false}, Sk{"dskew_two_w256", 256, false},
+                           Sk{"dskew_dbl_w256", 256, false}, Sk{"dskew_reuse_trail_w64", 64, false}, Sk{"dskew_reuse_notrail_w64", 64, false},
+                           Sk{"dtile_single_w256", 256, true}, Sk{"dtile_double_w256", 256, true}, Sk{"dtile_single_w64", 64, true}})
+        for (int K0 : {0, 200, 3000}) {
+          const char* ks = std::getenv("AIC_SKEW_SCALE");  // a PC CPU runs the delay chains serially: scale them down there
+          const int K = ks ? static_cast<int>(K0 * std::atof(ks)) : K0;
+          Case c; c.name = std::string(sk.kernel) + " K=" + std::to_string(K);
+          report("SKEW", c, run_skew(dev, sk.kernel, sk.w, K, sk.tile));
+        }
     }
   }
   if (g_fail) { std::printf("\n%d FAILED\n", g_fail); return 1; }
